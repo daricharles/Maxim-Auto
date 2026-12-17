@@ -7,11 +7,13 @@ from app.db.models.engagement import (
     EngagementModel,
     TargetModel,
 )
+from app.db.models.policy import ScopeExclusionModel
 
 __all__ = [
     "AppPreferencesModel",
     "AuditEventModel",
     "AuthorizationRecordModel",
     "EngagementModel",
+    "ScopeExclusionModel",
     "TargetModel",
 ]

@@ -5,7 +5,16 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, UTCDateTime
@@ -19,6 +28,10 @@ class EngagementModel(Base):
         CheckConstraint(
             "status IN ('draft', 'active', 'completed', 'archived')",
             name="valid_status",
+        ),
+        CheckConstraint(
+            "redirect_policy IN ('deny', 'allow_in_scope')",
+            name="valid_redirect_policy",
         ),
         Index("ix_engagements_status_created", "status", "created_at"),
     )
@@ -35,6 +48,18 @@ class EngagementModel(Base):
         nullable=False,
         default="draft",
         server_default="draft",
+    )
+    allow_private_targets: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("0"),
+    )
+    redirect_policy: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="deny",
+        server_default="deny",
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
@@ -82,6 +107,10 @@ class AuthorizationRecordModel(Base):
 
     __tablename__ = "authorization_records"
     __table_args__ = (
+        CheckConstraint(
+            "valid_from IS NULL OR valid_until IS NULL OR valid_until > valid_from",
+            name="valid_date_window",
+        ),
         Index("ix_authorization_records_engagement_created", "engagement_id", "created_at"),
     )
 
@@ -101,5 +130,6 @@ class AuthorizationRecordModel(Base):
     valid_from: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     valid_until: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)

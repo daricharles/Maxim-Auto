@@ -9,6 +9,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.exceptions import ConflictError
 from app.db.models.engagement import AuthorizationRecordModel
 from app.domain.engagements import AuthorizationRecord
 
@@ -24,6 +25,7 @@ def _to_domain(model: AuthorizationRecordModel) -> AuthorizationRecord:
         notes=model.notes,
         created_at=model.created_at,
         updated_at=model.updated_at,
+        revoked_at=model.revoked_at,
     )
 
 
@@ -83,6 +85,20 @@ class AuthorizationRepository(Protocol):
         notes: str | None = None,
         notes_provided: bool = False,
         updated_at: datetime,
+        commit: bool = True,
+    ) -> AuthorizationRecord | None: ...
+
+    async def list_all_for_engagement(
+        self,
+        engagement_id: str,
+    ) -> list[AuthorizationRecord]: ...
+
+    async def revoke_for_engagement(
+        self,
+        engagement_id: str,
+        authorization_id: str,
+        *,
+        revoked_at: datetime,
         commit: bool = True,
     ) -> AuthorizationRecord | None: ...
 
@@ -193,6 +209,10 @@ class SQLAlchemyAuthorizationRepository:
         row = (await self._session.execute(stmt)).scalar_one_or_none()
         if row is None:
             return None
+        if row.revoked_at is not None:
+            raise ConflictError(
+                "Revoked authorization records are immutable and cannot be updated or reactivated."
+            )
 
         if authorization_reference_provided:
             row.authorization_reference = authorization_reference
@@ -205,6 +225,50 @@ class SQLAlchemyAuthorizationRepository:
         if notes_provided:
             row.notes = notes
         row.updated_at = _normalize_utc(updated_at)
+
+        if commit:
+            await self._session.commit()
+            await self._session.refresh(row)
+        else:
+            await self._session.flush()
+        return _to_domain(row)
+
+    async def list_all_for_engagement(
+        self,
+        engagement_id: str,
+    ) -> list[AuthorizationRecord]:
+        stmt = (
+            select(AuthorizationRecordModel)
+            .where(AuthorizationRecordModel.engagement_id == engagement_id)
+            .order_by(
+                AuthorizationRecordModel.created_at.asc(),
+                AuthorizationRecordModel.id.asc(),
+            )
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [_to_domain(row) for row in rows]
+
+    async def revoke_for_engagement(
+        self,
+        engagement_id: str,
+        authorization_id: str,
+        *,
+        revoked_at: datetime,
+        commit: bool = True,
+    ) -> AuthorizationRecord | None:
+        stmt = select(AuthorizationRecordModel).where(
+            AuthorizationRecordModel.id == authorization_id,
+            AuthorizationRecordModel.engagement_id == engagement_id,
+        )
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            return None
+        if row.revoked_at is not None:
+            raise ConflictError("Authorization record is already revoked.")
+
+        utc_revoked = _normalize_utc(revoked_at)
+        row.revoked_at = utc_revoked
+        row.updated_at = utc_revoked
 
         if commit:
             await self._session.commit()

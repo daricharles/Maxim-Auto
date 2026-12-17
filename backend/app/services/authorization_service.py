@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-from app.core.exceptions import NotFoundError, ValidationAppError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
 from app.domain.audit import AuditOutcome
 from app.domain.engagements import AuthorizationRecord
 from app.repositories.authorization_repository import AuthorizationRepository
@@ -189,6 +189,10 @@ class AuthorizationService:
         )
         if existing is None:
             raise NotFoundError("Authorization record not found.")
+        if existing.revoked_at is not None:
+            raise ConflictError(
+                "Revoked authorization records are immutable and cannot be updated or reactivated."
+            )
 
         cleaned_ref = (
             _clean_optional_text(
@@ -287,3 +291,66 @@ class AuthorizationService:
             },
         )
         return updated
+
+    async def revoke_authorization(
+        self,
+        engagement_id: str,
+        authorization_id: str,
+        *,
+        now: datetime | None = None,
+        actor: str = "local_user",
+        source: str = "desktop_api",
+    ) -> AuthorizationRecord:
+        """Explicitly and permanently revoke an engagement-owned authorization record."""
+        await self._require_engagement(engagement_id)
+        existing = await self._authorization_repository.get_by_id_for_engagement(
+            engagement_id,
+            authorization_id,
+        )
+        if existing is None:
+            raise NotFoundError("Authorization record not found.")
+        if existing.revoked_at is not None:
+            raise ConflictError("Authorization record is already revoked.")
+
+        revoked_ts = _normalize_optional_utc(now) or datetime.now(UTC)
+
+        try:
+            revoked = await self._authorization_repository.revoke_for_engagement(
+                engagement_id,
+                authorization_id,
+                revoked_at=revoked_ts,
+                commit=False,
+            )
+            if revoked is None:
+                raise NotFoundError("Authorization record not found.")
+
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="policy.authorization_revoked",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="authorization_record",
+                    resource_id=revoked.id,
+                    metadata={
+                        "engagement_id": revoked.engagement_id,
+                        "revoked_at": revoked.revoked_at.isoformat()
+                        if revoked.revoked_at is not None
+                        else None,
+                    },
+                    commit=False,
+                )
+
+            await self._authorization_repository.commit()
+        except Exception:
+            await self._authorization_repository.rollback()
+            raise
+
+        logger.info(
+            "Authorization record revoked",
+            extra={
+                "record_id": revoked.id,
+                "engagement_id": revoked.engagement_id,
+            },
+        )
+        return revoked

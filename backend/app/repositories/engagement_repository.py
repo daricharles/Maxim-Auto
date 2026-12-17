@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models.engagement import EngagementModel
-from app.domain.engagements import EngagementRecord, EngagementStatus
+from app.domain.engagements import EngagementRecord, EngagementStatus, RedirectPolicy
 
 
 def _to_domain(model: EngagementModel) -> EngagementRecord:
@@ -21,6 +21,8 @@ def _to_domain(model: EngagementModel) -> EngagementRecord:
         status=EngagementStatus(model.status),
         created_at=model.created_at,
         updated_at=model.updated_at,
+        allow_private_targets=bool(model.allow_private_targets),
+        redirect_policy=RedirectPolicy(model.redirect_policy),
     )
 
 
@@ -61,6 +63,16 @@ class EngagementRepository(Protocol):
         description: str | None = None,
         description_provided: bool = False,
         status: EngagementStatus | None = None,
+        updated_at: datetime,
+        commit: bool = True,
+    ) -> EngagementRecord | None: ...
+
+    async def update_policy_settings(
+        self,
+        engagement_id: str,
+        *,
+        allow_private_targets: bool | None = None,
+        redirect_policy: RedirectPolicy | None = None,
         updated_at: datetime,
         commit: bool = True,
     ) -> EngagementRecord | None: ...
@@ -152,6 +164,33 @@ class SQLAlchemyEngagementRepository:
             row.description = description
         if status is not None:
             row.status = status.value
+        row.updated_at = _normalize_utc(updated_at)
+
+        if commit:
+            await self._session.commit()
+            await self._session.refresh(row)
+        else:
+            await self._session.flush()
+        return _to_domain(row)
+
+    async def update_policy_settings(
+        self,
+        engagement_id: str,
+        *,
+        allow_private_targets: bool | None = None,
+        redirect_policy: RedirectPolicy | None = None,
+        updated_at: datetime,
+        commit: bool = True,
+    ) -> EngagementRecord | None:
+        stmt = select(EngagementModel).where(EngagementModel.id == engagement_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            return None
+
+        if allow_private_targets is not None:
+            row.allow_private_targets = allow_private_targets
+        if redirect_policy is not None:
+            row.redirect_policy = redirect_policy.value
         row.updated_at = _normalize_utc(updated_at)
 
         if commit:

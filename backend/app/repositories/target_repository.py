@@ -63,6 +63,11 @@ class TargetRepository(Protocol):
         offset: int = 0,
     ) -> tuple[list[TargetRecord], int]: ...
 
+    async def list_all_for_engagement(
+        self,
+        engagement_id: str,
+    ) -> list[TargetRecord]: ...
+
     async def update_for_engagement(
         self,
         engagement_id: str,
@@ -157,6 +162,18 @@ class SQLAlchemyTargetRepository:
         )
         rows = (await self._session.execute(rows_stmt)).scalars().all()
         return ([_to_domain(row) for row in rows], total)
+
+    async def list_all_for_engagement(
+        self,
+        engagement_id: str,
+    ) -> list[TargetRecord]:
+        stmt = (
+            select(TargetModel)
+            .where(TargetModel.engagement_id == engagement_id)
+            .order_by(TargetModel.created_at.asc(), TargetModel.id.asc())
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [_to_domain(row) for row in rows]
 
     async def update_for_engagement(
         self,

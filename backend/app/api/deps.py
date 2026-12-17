@@ -15,11 +15,14 @@ from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.repositories.authorization_repository import SQLAlchemyAuthorizationRepository
 from app.repositories.engagement_repository import SQLAlchemyEngagementRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
+from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
 from app.repositories.target_repository import SQLAlchemyTargetRepository
 from app.services.audit_service import AuditService
 from app.services.authorization_service import AuthorizationService
+from app.services.engagement_policy.service import EngagementPolicyService
 from app.services.engagement_service import EngagementService
 from app.services.preferences_service import PreferencesService
+from app.services.scope_exclusion_service import ScopeExclusionService
 from app.services.target_service import TargetService
 
 
@@ -89,6 +92,34 @@ def get_authorization_service(
     engagement_repo = SQLAlchemyEngagementRepository(session)
     audit_service = AuditService(SQLAlchemyAuditRepository(session))
     return AuthorizationService(auth_repo, engagement_repo, audit_service=audit_service)
+
+
+def get_scope_exclusion_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> ScopeExclusionService:
+    """Provide a ScopeExclusionService bound to the current request session."""
+    exclusion_repo = SQLAlchemyScopeExclusionRepository(session)
+    engagement_repo = SQLAlchemyEngagementRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    return ScopeExclusionService(exclusion_repo, engagement_repo, audit_service=audit_service)
+
+
+def get_engagement_policy_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> EngagementPolicyService:
+    """Provide an EngagementPolicyService bound to the current request session."""
+    engagement_repo = SQLAlchemyEngagementRepository(session)
+    target_repo = SQLAlchemyTargetRepository(session)
+    auth_repo = SQLAlchemyAuthorizationRepository(session)
+    exclusion_repo = SQLAlchemyScopeExclusionRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    return EngagementPolicyService(
+        engagement_repo,
+        target_repo,
+        auth_repo,
+        exclusion_repo,
+        audit_service=audit_service,
+    )
 
 
 def require_api_token(

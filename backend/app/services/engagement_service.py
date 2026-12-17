@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from app.core.exceptions import NotFoundError, ValidationAppError
 from app.domain.audit import AuditOutcome
-from app.domain.engagements import EngagementRecord, EngagementStatus
+from app.domain.engagements import EngagementRecord, EngagementStatus, RedirectPolicy
 from app.repositories.engagement_repository import EngagementRepository
 from app.services.audit_service import AuditService
 
@@ -200,6 +200,102 @@ class EngagementService:
                 "engagement_id": updated.id,
                 "changed_fields": changed_fields,
                 "status": updated.status.value,
+            },
+        )
+        return updated
+
+    async def update_policy_settings(
+        self,
+        engagement_id: str,
+        *,
+        allow_private_targets: bool | None = None,
+        allow_private_targets_provided: bool = False,
+        redirect_policy: RedirectPolicy | None = None,
+        redirect_policy_provided: bool = False,
+        actor: str = "local_user",
+        source: str = "desktop_api",
+    ) -> EngagementRecord:
+        if not (allow_private_targets_provided or redirect_policy_provided):
+            raise ValidationAppError(
+                "At least one policy setting (allow_private_targets or redirect_policy) "
+                "must be provided."
+            )
+
+        existing = await self._repository.get_by_id(engagement_id)
+        if existing is None:
+            raise NotFoundError("Engagement not found.")
+
+        next_private: bool | None = None
+        if allow_private_targets_provided:
+            if not isinstance(allow_private_targets, bool):
+                raise ValidationAppError("allow_private_targets must be a boolean.")
+            next_private = allow_private_targets
+
+        next_redirect: RedirectPolicy | None = None
+        if redirect_policy_provided:
+            if redirect_policy is None:
+                raise ValidationAppError("redirect_policy must not be null.")
+            next_redirect = redirect_policy
+
+        try:
+            updated = await self._repository.update_policy_settings(
+                engagement_id,
+                allow_private_targets=next_private,
+                redirect_policy=next_redirect,
+                updated_at=datetime.now(UTC),
+                commit=False,
+            )
+            if updated is None:
+                raise NotFoundError("Engagement not found.")
+
+            if self._audit_service is not None:
+                if (
+                    allow_private_targets_provided
+                    and updated.allow_private_targets != existing.allow_private_targets
+                ):
+                    await self._audit_service.record_event(
+                        event_type="policy.engagement_private_targets_updated",
+                        actor=actor,
+                        source=source,
+                        outcome=AuditOutcome.SUCCESS,
+                        resource_type="engagement",
+                        resource_id=updated.id,
+                        metadata={
+                            "previous_allow_private_targets": existing.allow_private_targets,
+                            "allow_private_targets": updated.allow_private_targets,
+                        },
+                        commit=False,
+                    )
+
+                if (
+                    redirect_policy_provided
+                    and updated.redirect_policy is not existing.redirect_policy
+                ):
+                    await self._audit_service.record_event(
+                        event_type="policy.engagement_redirect_policy_updated",
+                        actor=actor,
+                        source=source,
+                        outcome=AuditOutcome.SUCCESS,
+                        resource_type="engagement",
+                        resource_id=updated.id,
+                        metadata={
+                            "previous_redirect_policy": existing.redirect_policy.value,
+                            "redirect_policy": updated.redirect_policy.value,
+                        },
+                        commit=False,
+                    )
+
+            await self._repository.commit()
+        except Exception:
+            await self._repository.rollback()
+            raise
+
+        logger.info(
+            "Engagement policy settings updated",
+            extra={
+                "engagement_id": updated.id,
+                "allow_private_targets": updated.allow_private_targets,
+                "redirect_policy": updated.redirect_policy.value,
             },
         )
         return updated

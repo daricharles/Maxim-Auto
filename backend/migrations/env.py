@@ -17,6 +17,7 @@ from app.db.models import (  # noqa: F401 — ensure model metadata loads
     AuditEventModel,
     AuthorizationRecordModel,
     EngagementModel,
+    ScopeExclusionModel,
     TargetModel,
 )
 from app.db.session import _ensure_sqlite_parent_dir

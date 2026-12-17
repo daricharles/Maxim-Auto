@@ -7,6 +7,13 @@ from datetime import datetime
 from enum import StrEnum
 
 
+class RedirectPolicy(StrEnum):
+    """Closed engagement-level HTTP redirect handling policy."""
+
+    DENY = "deny"
+    ALLOW_IN_SCOPE = "allow_in_scope"
+
+
 class EngagementStatus(StrEnum):
     """Controlled lifecycle status of a security engagement."""
 
@@ -35,6 +42,8 @@ class EngagementRecord:
     status: EngagementStatus
     created_at: datetime
     updated_at: datetime
+    allow_private_targets: bool = False
+    redirect_policy: RedirectPolicy = RedirectPolicy.DENY
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,3 +78,4 @@ class AuthorizationRecord:
     notes: str | None
     created_at: datetime
     updated_at: datetime
+    revoked_at: datetime | None = None
