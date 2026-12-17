@@ -1,0 +1,42 @@
+{
+  "name": "cybersentinel-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "CyberSentinelAI desktop frontend built with React 19, TypeScript 5.9, Vite 7, MUI 7, and Crystalline",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "build": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "tauri": "cd .. && ./frontend/node_modules/.bin/tauri"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@mui/material": "^7.3.11",
+    "@tauri-apps/api": "^2.13.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.8"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@tauri-apps/cli": "^2.13.1",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^31.3.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2"
+  }
+}

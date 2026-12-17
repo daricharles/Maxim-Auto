@@ -22,17 +22,17 @@ Status definitions:
 | **Python 3.13** | **Missing** | Not installed; not available in Ubuntu 26.04 default `apt` repos (`Unable to locate package python3.13`) |
 | **SQLite (Python stdlib)** | Installed and working | Python `sqlite3` module linked to SQLite `3.46.1` |
 | **SQLite CLI (`sqlite3`)** | **Missing** | Optional CLI inspection tool not installed (apt candidate: `3.46.1-9ubuntu0.5`) |
-| **Node.js** | Installed (NVM) | `v26.13.1` via `~/.nvm/versions/node/v26.13.1` (requires sourcing `~/.nvm/nvm.sh` in non-interactive shells) |
+| **Node.js** | Installed (NVM) | `v26.13.1` (`lts/lithium`) via `~/.nvm/versions/node/v26.13.1` (source `~/.nvm/nvm.sh` in non-interactive shells) |
 | **npm** | Installed (NVM) | `11.20.0` via NVM |
-| **Rust (`rustc`)** | **Missing** | Not in apt or `~/.cargo/bin` (required for Tauri 2) |
-| **Cargo (`cargo`)** | **Missing** | Not in apt or `~/.cargo/bin` (required for Tauri 2) |
+| **Rust (`rustc`)** | Installed and working | `rustc 1.100.1` (`~/.cargo/bin/rustc`, stable toolchain via `rustup 1.29.4`) |
+| **Cargo (`cargo`)** | Installed and working | `cargo 1.100.1` (`~/.cargo/bin/cargo`) |
 | **Docker CLI** | Installed and working | Docker Engine Community `29.10.2`, Buildx `v0.39.1`, Compose plugin `v5.8.1` |
 | **Docker Daemon** | Installed and working | Connected to Docker Engine `29.10.2` (AppArmor `default`, seccomp `builtin`, `cgroupns`) |
 | **Docker User Permissions** | Installed and working | User `destiny` is in group `docker` (`gid=973`); non-root `docker info` succeeds |
 | **pkg-config** | Installed and working | `pkg-config` (`pkgconf`) `2.5.1` |
 | **GTK 3 dev (`gtk+-3.0`)** | Installed and working | `libgtk-3-dev` `3.24.52` |
-| **WebKitGTK 4.1 dev** | **Missing** | `libwebkit2gtk-4.1-dev` not installed (apt candidate: `2.52.6-0ubuntu0.26.04.2`; required for Tauri 2) |
-| **Additional Tauri 2 Linux Dev Libs** | **Missing** | `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev` not installed (all available in Ubuntu 26.04 apt) |
+| **WebKitGTK 4.1 dev (`webkit2gtk-4.1`)** | Installed and working | `libwebkit2gtk-4.1-dev` `2.52.6` |
+| **Tauri 2 Linux Dev Libs** | Installed and working | `ayatana-appindicator3-0.1` (`0.5.94`), `librsvg-2.0` (`2.61.3`), `openssl` (`3.5.5`) |
 | **Build Toolchain** | Installed and working | `build-essential` `12.12ubuntu2.26.04.2` |
 | **Claude CLI** | Installed and working | `/home/destiny/.local/bin/claude` (`2.1.351 (Claude Code)`) |
 | **Memory** | Verified (constrained) | 22 GiB total, ~5.7–6.4 GiB currently available, 4.0 GiB swap |
@@ -123,23 +123,72 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ---
 
-## 5. Planned Development Commands
+## 5. Development, Build & Desktop Launch Commands
 
-*(Commands apply once respective phases are scaffolded; do not run before Phase 1/2.)*
+### Shell Environment Setup
+
+Ensure NVM (Node 26 LTS) and Cargo (Rust) are on `PATH`, and cap Cargo build jobs to 2 on this workstation:
 
 ```bash
-# Ensure NVM Node/npm is loaded in non-interactive shells
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-
-# Resource-conscious Rust/Tauri compilation (prevents RAM/CPU saturation on 4-core host)
+source "$HOME/.cargo/env"
 export CARGO_BUILD_JOBS=2
+```
 
-# Backend virtual environment creation (Phase 1)
-python3 -m venv backend/.venv
+### Backend (FastAPI — Phase 1)
+
+See `backend/README.md` for complete backend instructions:
+
+```bash
+cd /home/destiny/Maxim-Auto
 source backend/.venv/bin/activate
+cd backend
+alembic upgrade head
+uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
 
-# Design-system verification scripts (available now, read-only)
+### Frontend (React 19 + TypeScript 5.9 + Vite 7 + MUI 7 — Phase 2B)
+
+See `frontend/README.md` for full frontend rules:
+
+```bash
+cd /home/destiny/Maxim-Auto/frontend
+npm install
+
+# Development server (loopback only: http://127.0.0.1:5173)
+npm run dev
+
+# Verification checks
+npm run typecheck
+npm run lint
+npm test
+
+# Production frontend bundle (outputs to frontend/dist/)
+npm run build
+```
+
+### Tauri 2 Desktop Application
+
+Run with `CARGO_BUILD_JOBS=2` to prevent RAM/CPU saturation during Rust compilation:
+
+```bash
+cd /home/destiny/Maxim-Auto/frontend
+
+# Launch Tauri 2 desktop window in development mode (starts Vite automatically)
+CARGO_BUILD_JOBS=2 npm run tauri -- dev
+
+# Build debug desktop binary without packaging installers
+CARGO_BUILD_JOBS=2 npm run tauri -- build --debug --no-bundle
+
+# Build production desktop bundles (.deb / .AppImage)
+CARGO_BUILD_JOBS=2 npm run tauri -- build
+```
+
+### Design-System Verification (Read-Only)
+
+```bash
+cd /home/destiny/Maxim-Auto
 python3 bv-redesign/scripts/contrast_check.py bv-redesign/assets/tokens.css --root .
 ```
 
@@ -152,6 +201,6 @@ python3 bv-redesign/scripts/contrast_check.py bv-redesign/assets/tokens.css --ro
    - Cap default tool containers to `512m` RAM and `1.0` CPU (`CYBERSENTINEL_DEFAULT_CONTAINER_MEMORY_LIMIT=512m`).
    - Cap Rust builds with `CARGO_BUILD_JOBS=2` and avoid running heavy Docker builds concurrently with Tauri/Cargo compilation.
 2. **NVM Shell Initialization:** Node `v26.13.1` and `npm 11.20.0` live under `~/.nvm/versions/node/v26.13.1`; scripts or subshells must source `~/.nvm/nvm.sh` (or add the NVM bin directory to `PATH`).
-3. **Node v26 Compatibility Watchpoint:** Node `v26.13.1` is a current release line; when scaffolding Vite + React + MUI + Tauri CLI in Phase 2, verify all frontend tooling packages run cleanly on Node 26 (or install Node 22/24 LTS via `nvm install --lts` if any dependency warns on Node 26).
+3. **Node v26 (`lts/lithium`) Verified:** Node `v26.13.1` (`lts/lithium`) and `npm 11.20.0` are verified working with Vite 7.3.8, React 19.3.1, TypeScript 5.9.3, MUI 7.3.11, Vitest 5.1.2, and `@tauri-apps/cli 2.13.1`. Note that `@mui/material` must remain pinned to `^7.3.11` (`<8.0.0`) to stay aligned with `bv-redesign`'s MUI 7 contract.
 4. **Sandbox vs Host Execution:** Automated agent commands run inside a restricted sandbox where `/var/run/docker.sock` and `~/.nvm`/`~/.cargo` are not visible by default; host-level checks require explicit unsandboxed execution.
 5. **Legacy `claude_proxy.py` Warning:** `claude_proxy.py` in the workspace root is preserved temporarily per ADR-004, but binds `0.0.0.0:8765` with no authentication. Do **not** run it on untrusted networks or expose it to untrusted tool containers.

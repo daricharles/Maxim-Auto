@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CyberSentinelAI</title>
+    <!-- Crystalline anti-flash theme initialization (matches themeInitSnippet) -->
+    <style>
+      html[data-theme='dark'], html[data-theme='dark'] body { background-color: #111118 !important; }
+      html[data-theme='light'], html[data-theme='light'] body { background-color: #fcf9f8 !important; }
+    </style>
+    <script>
+      (function () {
+        var m = document.cookie.match(/(?:^|;\s*)cybersentinel_theme=(\w+)/);
+        var mode = m ? m[1]
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = mode === 'dark' ? 'dark' : 'light';
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
