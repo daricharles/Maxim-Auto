@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { BackendHealthProvider, useBackendHealth } from '../hooks/useBackendHealth';
 import { ActivityLogPage } from '../pages/ActivityLogPage';
+import { EngagementsTargetsPage } from '../pages/EngagementsTargetsPage';
 import { OverviewPage } from '../pages/OverviewPage';
 import {
   AssessmentsPage,
   FindingsPage,
   ReportsPage,
-  TargetsPage,
 } from '../pages/SectionPlaceholderPages';
 import { SettingsPage } from '../pages/SettingsPage';
 import { AppThemeProvider, useAppTheme } from '../theme/ThemeProvider';
@@ -43,7 +43,8 @@ export function AppRoutes() {
       <Routes>
         <Route path="/" element={<OverviewPage />} />
         <Route path="/assessments" element={<AssessmentsPage />} />
-        <Route path="/targets" element={<TargetsPage />} />
+        <Route path="/targets" element={<EngagementsTargetsPage />} />
+        <Route path="/targets/:engagementId" element={<EngagementsTargetsPage />} />
         <Route path="/findings" element={<FindingsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/activity-log" element={<ActivityLogPage />} />

@@ -77,11 +77,11 @@ describe('CyberSentinelAI desktop shell and navigation', () => {
     expect(screen.getByText('Assessment Execution Not Enabled Yet')).toBeInTheDocument();
   });
 
-  it('navigates to placeholder pages for unimplemented sections', async () => {
-    renderAt('/targets');
+  it('navigates to placeholder pages for unimplemented sections and mounts Engagements & Targets at /targets', async () => {
+    renderAt('/findings');
 
-    expect(screen.getByRole('heading', { level: 1, name: 'Targets' })).toBeInTheDocument();
-    expect(screen.getByText(/Targets is not implemented yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Findings' })).toBeInTheDocument();
+    expect(screen.getByText(/Findings is not implemented yet/i)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('header-backend-status')).toHaveTextContent('Backend Ready');
     });
