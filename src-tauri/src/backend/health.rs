@@ -88,9 +88,7 @@ pub fn parse_readiness_http_response(raw: &[u8]) -> ReadinessOutcome {
     match status_code {
         Some(200) => {}
         Some(code) => {
-            return ReadinessOutcome::NotReady(format!(
-                "readiness endpoint returned HTTP {code}"
-            ));
+            return ReadinessOutcome::NotReady(format!("readiness endpoint returned HTTP {code}"));
         }
         None => {
             return ReadinessOutcome::NotReady("missing HTTP status code".to_string());
@@ -116,9 +114,7 @@ pub fn parse_readiness_http_response(raw: &[u8]) -> ReadinessOutcome {
             "backend reported status='{}', database='{}'",
             payload.status, payload.checks.database
         )),
-        Err(err) => {
-            ReadinessOutcome::NotReady(format!("invalid readiness JSON payload: {err}"))
-        }
+        Err(err) => ReadinessOutcome::NotReady(format!("invalid readiness JSON payload: {err}")),
     }
 }
 

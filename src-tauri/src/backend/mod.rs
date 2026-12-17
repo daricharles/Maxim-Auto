@@ -9,6 +9,7 @@
 //! - Real HTTP readiness verification against `/api/v1/ready`.
 //! - Background unexpected-exit monitoring and graceful-then-forced shutdown.
 
+pub mod client;
 pub mod config;
 pub mod health;
 pub mod manager;
@@ -17,6 +18,10 @@ pub mod process;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use client::{
+    BackendApiClient, BackendApiClientConfig, BackendAuditProbePayload, BackendClientError,
+    BackendHealthPayload, BackendReadinessChecks, BackendReadinessPayload,
+};
 pub use config::{
     ApiToken, BackendError, BackendExecutable, BackendExecutionMode, BackendRuntimeConfig,
     LOOPBACK_HOST,

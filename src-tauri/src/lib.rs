@@ -1,10 +1,13 @@
 //! CyberSentinelAI Tauri 2 desktop application entry library.
 //!
-//! Manages the local FastAPI backend lifecycle strictly inside Rust without
-//! blocking the UI thread and without exposing backend secrets to frontend code.
+//! Manages the local FastAPI backend lifecycle and exposes narrowly scoped,
+//! typed IPC commands strictly mediated by Rust without exposing backend
+//! credentials to frontend JavaScript.
 
 pub mod backend;
+pub mod ipc;
 
+use backend::client::BackendApiClient;
 use backend::config::BackendExecutableResolver;
 use backend::{log_lifecycle, BackendManager, BackendRuntimeConfig};
 use std::sync::{Arc, Mutex};
@@ -61,6 +64,14 @@ pub fn run() {
 
             let runtime_config = BackendRuntimeConfig::new(executable, app_data_dir);
             let manager = Arc::new(BackendManager::new(runtime_config));
+            let api_client = BackendApiClient::new(Arc::clone(&manager)).map_err(|err| {
+                log_lifecycle(
+                    "ERROR",
+                    "backend_client_init_failed",
+                    serde_json::json!({ "error": err.to_string() }),
+                );
+                Box::new(err)
+            })?;
 
             // Run migrations, spawn FastAPI, and poll `/api/v1/ready` on a background thread
             // so the Tauri WebView/GTK main thread is never blocked.
@@ -84,9 +95,14 @@ pub fn run() {
                 manager,
                 startup_thread: Mutex::new(Some(startup_handle)),
             });
+            app.manage(api_client);
 
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            ipc::commands::get_backend_status,
+            ipc::commands::get_backend_info,
+        ])
         .build(tauri::generate_context!())
         .expect("error while building CyberSentinelAI desktop application");
 

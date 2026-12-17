@@ -40,6 +40,16 @@ pub struct BackendLifecycleSnapshot {
     pub port: Option<u16>,
 }
 
+/// Atomic single-lock connection snapshot for Rust-mediated backend HTTP calls.
+///
+/// Guarantees `state`, `port`, and optional `ApiToken` are read together under one
+/// mutex acquisition so callers can never mix port/token across lifecycle transitions.
+#[derive(Debug, Clone)]
+pub(crate) enum ActiveBackendConnection {
+    Running { port: u16, token: Option<ApiToken> },
+    NotRunning(BackendState),
+}
+
 struct InnerState {
     state: BackendState,
     port: Option<u16>,
@@ -106,16 +116,30 @@ impl BackendManager {
         }
     }
 
-    /// Internal-only accessor for future Rust-mediated IPC requests (Phase 2C.2).
+    /// Atomically obtain the active loopback port and optional API token under a
+    /// single mutex acquisition.
     ///
-    /// Never expose this through a Tauri command to frontend JavaScript.
-    #[allow(dead_code)]
-    pub(crate) fn internal_connection_details(&self) -> Option<(u16, ApiToken)> {
+    /// Never holds the lifecycle lock across I/O and never exposes the token via IPC.
+    pub(crate) fn active_connection(&self, include_token: bool) -> ActiveBackendConnection {
         let (lock, _) = &*self.inner;
         let guard = lock.lock().expect("backend state mutex poisoned");
         match (&guard.state, guard.port, &guard.token) {
-            (BackendState::Running { .. }, Some(port), Some(token)) => Some((port, token.clone())),
-            _ => None,
+            (BackendState::Running { port, .. }, Some(active_port), Some(token))
+                if *port == active_port =>
+            {
+                ActiveBackendConnection::Running {
+                    port: active_port,
+                    token: if include_token {
+                        Some(token.clone())
+                    } else {
+                        None
+                    },
+                }
+            }
+            (BackendState::Running { .. }, _, _) => {
+                ActiveBackendConnection::NotRunning(BackendState::Stopped)
+            }
+            (other, _, _) => ActiveBackendConnection::NotRunning(other.clone()),
         }
     }
 

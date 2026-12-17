@@ -1,0 +1,213 @@
+//! Narrowly scoped Tauri IPC commands for Phase 2C.2.
+//!
+//! Exposed commands:
+//! - `get_backend_status`: Lifecycle-aware readiness check against `/api/v1/ready`.
+//! - `get_backend_info`: Typed backend service metadata from `/api/v1/health`.
+
+use crate::backend::client::{BackendApiClient, BackendClientError};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+/// Normalized backend status reported to the frontend over Tauri IPC.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BackendStatusKind {
+    Ready,
+    Starting,
+    ShuttingDown,
+    ExitedUnexpectedly,
+    Unavailable,
+}
+
+/// Normalized database health indicator reported inside `BackendStatusResponse`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseStatusKind {
+    Ok,
+    Unavailable,
+}
+
+/// Predictable, sanitized IPC error codes shared with TypeScript consumers.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IpcErrorCode {
+    BackendUnavailable,
+    BackendStarting,
+    BackendShuttingDown,
+    BackendExitedUnexpectedly,
+    BackendNotReady,
+    RequestTimeout,
+    InvalidBackendResponse,
+    ResponseTooLarge,
+    Unauthorized,
+    UnexpectedStatus,
+}
+
+/// Sanitized IPC error payload (never contains tokens, raw env, or stack traces).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IpcError {
+    pub code: IpcErrorCode,
+    pub message: String,
+}
+
+impl From<BackendClientError> for IpcError {
+    fn from(err: BackendClientError) -> Self {
+        match err {
+            BackendClientError::BackendStarting => Self {
+                code: IpcErrorCode::BackendStarting,
+                message: "Local backend is starting.".to_string(),
+            },
+            BackendClientError::BackendShuttingDown => Self {
+                code: IpcErrorCode::BackendShuttingDown,
+                message: "Local backend is shutting down.".to_string(),
+            },
+            BackendClientError::BackendExitedUnexpectedly { .. } => Self {
+                code: IpcErrorCode::BackendExitedUnexpectedly,
+                message: "Local backend exited unexpectedly.".to_string(),
+            },
+            BackendClientError::BackendUnavailable(_) => Self {
+                code: IpcErrorCode::BackendUnavailable,
+                message: "Local backend is currently unavailable.".to_string(),
+            },
+            BackendClientError::BackendNotReady(_) => Self {
+                code: IpcErrorCode::BackendNotReady,
+                message: "Local backend is reachable but not ready.".to_string(),
+            },
+            BackendClientError::RequestTimeout => Self {
+                code: IpcErrorCode::RequestTimeout,
+                message: "Timed out waiting for local backend response.".to_string(),
+            },
+            BackendClientError::InvalidResponse(_) => Self {
+                code: IpcErrorCode::InvalidBackendResponse,
+                message: "Received an invalid response from the local backend.".to_string(),
+            },
+            BackendClientError::ResponseTooLarge { .. } => Self {
+                code: IpcErrorCode::ResponseTooLarge,
+                message: "Local backend response exceeded the allowed size limit.".to_string(),
+            },
+            BackendClientError::Unauthorized => Self {
+                code: IpcErrorCode::Unauthorized,
+                message: "Internal backend authentication failed.".to_string(),
+            },
+            BackendClientError::UnexpectedStatus(status) => Self {
+                code: IpcErrorCode::UnexpectedStatus,
+                message: format!("Local backend returned unexpected HTTP status {status}."),
+            },
+        }
+    }
+}
+
+/// Typed IPC response returned by `get_backend_status`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendStatusResponse {
+    pub state: BackendStatusKind,
+    pub ready: bool,
+    pub database: Option<DatabaseStatusKind>,
+    pub checked_at: Option<String>,
+    pub error: Option<IpcError>,
+}
+
+/// Typed IPC response returned by `get_backend_info`.
+///
+/// Intentionally omits backend runtime environment details to minimize disclosure.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendInfoResponse {
+    pub service: String,
+    pub version: String,
+    pub timestamp: String,
+}
+
+/// Core testable implementation of `get_backend_status`.
+pub async fn resolve_backend_status(client: &BackendApiClient) -> BackendStatusResponse {
+    match client.get_readiness().await {
+        Ok(payload) => BackendStatusResponse {
+            state: BackendStatusKind::Ready,
+            ready: true,
+            database: Some(DatabaseStatusKind::Ok),
+            checked_at: Some(payload.timestamp),
+            error: None,
+        },
+        Err(BackendClientError::BackendStarting) => BackendStatusResponse {
+            state: BackendStatusKind::Starting,
+            ready: false,
+            database: None,
+            checked_at: None,
+            error: Some(IpcError::from(BackendClientError::BackendStarting)),
+        },
+        Err(BackendClientError::BackendShuttingDown) => BackendStatusResponse {
+            state: BackendStatusKind::ShuttingDown,
+            ready: false,
+            database: None,
+            checked_at: None,
+            error: Some(IpcError::from(BackendClientError::BackendShuttingDown)),
+        },
+        Err(err @ BackendClientError::BackendExitedUnexpectedly { .. }) => BackendStatusResponse {
+            state: BackendStatusKind::ExitedUnexpectedly,
+            ready: false,
+            database: None,
+            checked_at: None,
+            error: Some(IpcError::from(err)),
+        },
+        Err(BackendClientError::BackendNotReady(payload)) => {
+            let db_state = if payload.checks.database == "ok" {
+                DatabaseStatusKind::Ok
+            } else {
+                DatabaseStatusKind::Unavailable
+            };
+            BackendStatusResponse {
+                state: BackendStatusKind::Unavailable,
+                ready: false,
+                database: Some(db_state),
+                checked_at: Some(payload.timestamp),
+                error: Some(IpcError {
+                    code: IpcErrorCode::BackendNotReady,
+                    message: "Local backend is reachable but not ready.".to_string(),
+                }),
+            }
+        }
+        Err(err) => BackendStatusResponse {
+            state: BackendStatusKind::Unavailable,
+            ready: false,
+            database: None,
+            checked_at: None,
+            error: Some(IpcError::from(err)),
+        },
+    }
+}
+
+/// Core testable implementation of `get_backend_info`.
+pub async fn resolve_backend_info(
+    client: &BackendApiClient,
+) -> Result<BackendInfoResponse, IpcError> {
+    let payload = client.get_health().await.map_err(IpcError::from)?;
+    Ok(BackendInfoResponse {
+        service: payload.service,
+        version: payload.version,
+        timestamp: payload.timestamp,
+    })
+}
+
+/// Narrowly scoped Tauri IPC command returning live backend readiness and lifecycle status.
+///
+/// Uses the public `/api/v1/ready` endpoint over loopback; accepts no arbitrary inputs
+/// and never returns backend credentials or environment data.
+#[tauri::command]
+pub async fn get_backend_status(
+    client: State<'_, BackendApiClient>,
+) -> Result<BackendStatusResponse, IpcError> {
+    Ok(resolve_backend_status(client.inner()).await)
+}
+
+/// Narrowly scoped Tauri IPC command returning typed backend service metadata.
+///
+/// Uses the public `/api/v1/health` endpoint over loopback; accepts no arbitrary inputs
+/// and never returns backend credentials or environment data.
+#[tauri::command]
+pub async fn get_backend_info(
+    client: State<'_, BackendApiClient>,
+) -> Result<BackendInfoResponse, IpcError> {
+    resolve_backend_info(client.inner()).await
+}

@@ -192,8 +192,8 @@ impl BackendExecutableResolver {
             let python_path = backend_dir.join(".venv").join("bin").join("python");
             let alembic_ini = backend_dir.join("alembic.ini");
             if python_path.is_file() && alembic_ini.is_file() {
-                let canonical_dir = fs::canonicalize(backend_dir)
-                    .unwrap_or_else(|_| backend_dir.to_path_buf());
+                let canonical_dir =
+                    fs::canonicalize(backend_dir).unwrap_or_else(|_| backend_dir.to_path_buf());
                 // Preserve `.venv/bin/python` path without following symlink to `/usr/bin/python3.14`
                 // so Python discovers `pyvenv.cfg` and activates the virtual environment cleanly!
                 let venv_python = canonical_dir.join(".venv").join("bin").join("python");

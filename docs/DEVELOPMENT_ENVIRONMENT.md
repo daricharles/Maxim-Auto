@@ -264,3 +264,48 @@ CARGO_BUILD_JOBS=2 cargo test
 - **`backend_migration_failed`:** Check structured stderr logs for the Alembic exit code and ensure `backend/.venv` has dependencies installed (`pip install -e "./backend[dev]"`).
 - **`backend_readiness_failed` / timeout:** Inspect `backend_child_output` stderr lines for Python import or SQLite permission errors inside `~/.local/share/ai.cybersentinel.desktop/`.
 - **`PackagedSidecarNotImplemented`:** Release binaries require a packaged sidecar (not yet implemented); during development run debug builds (`tauri dev` / `tauri build --debug --no-bundle`) or set `CYBERSENTINEL_DEV_BACKEND=1`.
+
+---
+
+## 8. Rust-Mediated IPC & Typed Backend Communication (Phase 2C.2)
+
+### Communication Flow & Token Isolation
+
+```text
+React Frontend (WebView)
+   │  Tauri IPC (`invoke('get_backend_status')` / `invoke('get_backend_info')`)
+   │  • Zero API tokens, zero arbitrary URLs/methods/headers
+   ▼
+Tauri Rust Host (`src-tauri/src/ipc/commands.rs` → `src-tauri/src/backend/client.rs`)
+   │  Async `reqwest` HTTP/1.1 strictly to `http://127.0.0.1:<managed_port>`
+   │  • `no_proxy()`, `redirect::Policy::none()`, bounded connect/request timeouts (2s / 5s)
+   │  • Streaming response size cap (256 KiB default)
+   │  • Attaches `BackendManager`'s single per-launch `CYBERSENTINEL_API_TOKEN` internally
+   │    only on endpoints that require authentication (never exposed to JS or logs)
+   ▼
+FastAPI Backend (`127.0.0.1:<ephemeral_port>`)
+```
+
+### Available Tauri IPC Commands (Phase 2C.2)
+
+| Command | Backend Endpoint | Auth | Response Contract (`frontend/src/types/ipc.ts`) |
+|---|---|---|---|
+| `get_backend_status` | `GET /api/v1/ready` | Public loopback | `BackendStatusResponse` (`state`, `ready`, `database`, `checkedAt`, `error`) |
+| `get_backend_info` | `GET /api/v1/health` | Public loopback | `BackendInfoResponse` (`service`, `version`, `timestamp`) |
+
+There is **no** generic HTTP proxy command and **no** command returning the API token, backend environment, or arbitrary shell/Docker execution.
+
+### Error-Handling & Lifecycle Awareness
+
+- Before sending any HTTP request, `BackendApiClient` inspects `BackendManager`'s lifecycle state and short-circuits cleanly with typed `IpcErrorCode` values (`backend_starting`, `backend_shutting_down`, `backend_exited_unexpectedly`, `backend_unavailable`) without issuing network calls.
+- Transport and parsing failures map to sanitized `IpcError` payloads (`backend_not_ready`, `request_timeout`, `invalid_backend_response`, `response_too_large`, `unauthorized`, `unexpected_status`) without echoing raw response bodies or internal secrets.
+
+### Verification Commands
+
+```bash
+# Rust formatting, lint, and full lifecycle + IPC test suites
+cd /home/destiny/Maxim-Auto/src-tauri
+CARGO_BUILD_JOBS=2 cargo fmt --check
+CARGO_BUILD_JOBS=2 cargo clippy --all-targets
+CARGO_BUILD_JOBS=2 cargo test
+```

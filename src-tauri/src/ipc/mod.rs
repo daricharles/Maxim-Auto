@@ -1,0 +1,14 @@
+//! Narrowly scoped Tauri IPC commands and typed serialization contracts.
+//!
+//! Security boundary:
+//! - Never exposes `CYBERSENTINEL_API_TOKEN`, environment variables, or arbitrary
+//!   HTTP proxying to the React frontend.
+//! - Every command accepts strictly validated inputs (zero arbitrary URLs,
+//!   methods, headers, or shell commands) and returns sanitized typed structs.
+
+pub mod commands;
+
+pub use commands::{
+    BackendInfoResponse, BackendStatusKind, BackendStatusResponse, DatabaseStatusKind, IpcError,
+    IpcErrorCode,
+};

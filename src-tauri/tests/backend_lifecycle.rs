@@ -258,7 +258,10 @@ fn executable_resolution_finds_dev_venv_and_rejects_missing_or_packaged() {
         .expect("resolve repository development backend/.venv/bin/python");
     assert_eq!(resolved.mode, BackendExecutionMode::DevelopmentVenv);
     assert!(resolved.program.is_file());
-    assert!(resolved.program.to_string_lossy().ends_with(".venv/bin/python"));
+    assert!(resolved
+        .program
+        .to_string_lossy()
+        .ends_with(".venv/bin/python"));
     assert!(resolved.working_dir.join("alembic.ini").is_file());
 
     let missing_dir = temp_test_dir("missing_backend");
@@ -342,7 +345,10 @@ fn startup_retries_when_first_port_bind_fails_and_succeeds_on_next_port() {
 #[test]
 fn readiness_parser_verifies_real_json_status_and_rejects_bad_responses() {
     let ok_resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"status\":\"ready\",\"checks\":{\"database\":\"ok\"},\"timestamp\":\"2026-12-17T00:00:00Z\"}";
-    assert_eq!(parse_readiness_http_response(ok_resp), ReadinessOutcome::Ready);
+    assert_eq!(
+        parse_readiness_http_response(ok_resp),
+        ReadinessOutcome::Ready
+    );
 
     let not_ready_503 = b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\r\n{\"status\":\"not_ready\",\"checks\":{\"database\":\"unavailable\"}}";
     assert!(matches!(
@@ -372,14 +378,12 @@ fn migration_failure_aborts_startup_before_spawning_backend() {
     let launcher = Arc::new(launcher);
     let probe = Arc::new(MockProbe::new(true));
 
-    let manager = BackendManager::with_components(
-        cfg,
-        launcher.clone(),
-        probe,
-        Arc::new(|| Ok(19200)),
-    );
+    let manager =
+        BackendManager::with_components(cfg, launcher.clone(), probe, Arc::new(|| Ok(19200)));
 
-    let err = manager.start().expect_err("migration failure must abort startup");
+    let err = manager
+        .start()
+        .expect_err("migration failure must abort startup");
     assert!(matches!(err, BackendError::MigrationFailed(_)));
     assert_eq!(launcher.spawn_count.load(Ordering::SeqCst), 0);
     assert!(matches!(manager.snapshot().state, BackendState::Failed(_)));
@@ -441,9 +445,12 @@ fn graceful_shutdown_timeout_escalates_to_forced_kill_and_reap_mock_and_real() {
     let mut mock_proc = MockProcess {
         state: Arc::clone(&st),
     };
-    let forced = terminate_and_reap(&mut mock_proc, Duration::from_millis(80))
-        .expect("terminate_and_reap");
-    assert!(forced, "should escalate to force kill when SIGTERM is ignored");
+    let forced =
+        terminate_and_reap(&mut mock_proc, Duration::from_millis(80)).expect("terminate_and_reap");
+    assert!(
+        forced,
+        "should escalate to force kill when SIGTERM is ignored"
+    );
     {
         let guard = st.lock().unwrap();
         assert!(guard.terminated_signal);
@@ -471,7 +478,10 @@ fn graceful_shutdown_timeout_escalates_to_forced_kill_and_reap_mock_and_real() {
 
     let real_forced = terminate_and_reap(&mut *real_proc, Duration::from_millis(200))
         .expect("force kill real stubborn process");
-    assert!(real_forced, "real SIGTERM-ignoring process must be force killed");
+    assert!(
+        real_forced,
+        "real SIGTERM-ignoring process must be force killed"
+    );
     assert!(
         real_proc.try_wait().expect("try_wait after reap").is_some(),
         "real process must be confirmed exited and reaped"
@@ -487,12 +497,8 @@ fn monitor_detects_unexpected_backend_exit_without_restarting() {
     let launcher = Arc::new(MockLauncher::new());
     let probe = Arc::new(MockProbe::new(true));
 
-    let manager = BackendManager::with_components(
-        cfg,
-        launcher.clone(),
-        probe,
-        Arc::new(|| Ok(19300)),
-    );
+    let manager =
+        BackendManager::with_components(cfg, launcher.clone(), probe, Arc::new(|| Ok(19300)));
 
     manager.start().expect("start");
     assert!(matches!(
@@ -514,7 +520,9 @@ fn monitor_detects_unexpected_backend_exit_without_restarting() {
     while std::time::Instant::now() < deadline {
         if matches!(
             manager.snapshot().state,
-            BackendState::ExitedUnexpectedly { exit_code: Some(137) }
+            BackendState::ExitedUnexpectedly {
+                exit_code: Some(137)
+            }
         ) {
             break;
         }
@@ -588,7 +596,10 @@ fn real_fastapi_backend_runs_migrations_enforces_token_and_shuts_down_cleanly() 
     ));
 
     // 2. Database created inside app_data_dir (NOT repo cwd), with WAL & schema migrated
-    assert!(cfg.database_path().is_file(), "SQLite DB must exist in app_data_dir");
+    assert!(
+        cfg.database_path().is_file(),
+        "SQLite DB must exist in app_data_dir"
+    );
 
     // 3. Readiness endpoint returns 200 ready
     let (ready_status, ready_raw) = http_get_loopback(port, "/api/v1/ready", None);
@@ -628,10 +639,19 @@ fn no_api_token_exposure_in_tauri_ipc_or_frontend_sources() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().expect("repo root");
 
-    // Verify lib.rs registers no IPC command returning tokens
+    // Verify lib.rs only registers allowlisted Phase 2C.2 IPC commands and never exposes secrets
     let lib_rs = fs::read_to_string(manifest_dir.join("src/lib.rs")).expect("read lib.rs");
-    assert!(!lib_rs.contains("tauri::command"));
     assert!(!lib_rs.contains("expose_secret"));
+    assert!(!lib_rs.contains("CYBERSENTINEL_API_TOKEN"));
+    assert!(lib_rs.contains("ipc::commands::get_backend_status"));
+    assert!(lib_rs.contains("ipc::commands::get_backend_info"));
+
+    // Verify ipc/commands.rs never exposes secrets or accepts arbitrary URLs/methods/headers
+    let ipc_rs =
+        fs::read_to_string(manifest_dir.join("src/ipc/commands.rs")).expect("read commands.rs");
+    assert!(!ipc_rs.contains("expose_secret"));
+    assert!(!ipc_rs.contains("CYBERSENTINEL_API_TOKEN"));
+    assert!(!ipc_rs.contains("ApiToken"));
 
     // Verify frontend/src and frontend/index.html never reference CYBERSENTINEL_API_TOKEN
     fn scan_dir(dir: &Path) {

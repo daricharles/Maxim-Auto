@@ -23,11 +23,8 @@ pub trait ManagedProcess: Send {
 
 /// Abstraction for executing migrations and spawning the backend child process.
 pub trait ProcessLauncher: Send + Sync {
-    fn run_migrations(
-        &self,
-        spec: &ChildLaunchSpec,
-        timeout: Duration,
-    ) -> Result<(), BackendError>;
+    fn run_migrations(&self, spec: &ChildLaunchSpec, timeout: Duration)
+        -> Result<(), BackendError>;
 
     fn spawn_backend(
         &self,
@@ -153,7 +150,7 @@ impl ProcessLauncher for RealProcessLauncher {
             thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 let mut lines = Vec::new();
-                for line in reader.lines().take(40).flatten() {
+                for line in reader.lines().map_while(Result::ok).take(40) {
                     lines.push(truncate_line(&line, 300));
                 }
                 lines.join(" | ")
@@ -292,7 +289,7 @@ pub fn terminate_and_reap(
 
 fn drain_pipe<R: std::io::Read>(pipe: R, stream_name: &str, secret: Option<Arc<String>>) {
     let reader = BufReader::new(pipe);
-    for line in reader.lines().flatten() {
+    for line in reader.lines().map_while(Result::ok) {
         let cleaned = sanitize_child_log_line(&line, secret.as_deref().map(String::as_str));
         log_lifecycle(
             "DEBUG",
