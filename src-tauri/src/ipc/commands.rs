@@ -43,6 +43,8 @@ pub enum IpcErrorCode {
     BackendNotReady,
     RequestTimeout,
     InvalidRequest,
+    NotFound,
+    Conflict,
     InvalidBackendResponse,
     ResponseTooLarge,
     Unauthorized,
@@ -87,6 +89,14 @@ impl From<BackendClientError> for IpcError {
             BackendClientError::InvalidRequest => Self {
                 code: IpcErrorCode::InvalidRequest,
                 message: "The submitted request parameters are invalid.".to_string(),
+            },
+            BackendClientError::NotFound => Self {
+                code: IpcErrorCode::NotFound,
+                message: "The requested resource was not found.".to_string(),
+            },
+            BackendClientError::Conflict => Self {
+                code: IpcErrorCode::Conflict,
+                message: "The request conflicts with an existing resource.".to_string(),
             },
             BackendClientError::InvalidResponse(_) => Self {
                 code: IpcErrorCode::InvalidBackendResponse,

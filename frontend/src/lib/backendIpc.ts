@@ -28,6 +28,9 @@ const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
   'backend_exited_unexpectedly',
   'backend_not_ready',
   'request_timeout',
+  'invalid_request',
+  'not_found',
+  'conflict',
   'invalid_backend_response',
   'response_too_large',
   'unauthorized',
@@ -194,3 +197,18 @@ export const tauriBackendIpcClient: BackendIpcClient = {
     }
   },
 };
+
+export {
+  DEFAULT_ENGAGEMENT_PAGE_LIMIT,
+  MAX_ENGAGEMENT_PAGE_LIMIT,
+  MAX_ENGAGEMENT_PAGE_OFFSET,
+  isValidUuid,
+  parseAuthorizationDto,
+  parseAuthorizationListResponse,
+  parseEngagementDto,
+  parseEngagementListResponse,
+  parseTargetDto,
+  parseTargetListResponse,
+  tauriEngagementsIpcClient,
+} from './engagementsIpc';
+export type { EngagementsIpcClient, IpcResult } from './engagementsIpc';

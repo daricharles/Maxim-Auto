@@ -13,12 +13,24 @@
 //! - Returns sanitized, structured errors without leaking tokens or raw response bodies.
 
 use crate::backend::config::{ApiToken, LOOPBACK_HOST};
+use crate::backend::engagements::{
+    validate_authorization_list_payload, validate_authorization_payload,
+    validate_engagement_list_payload, validate_engagement_payload, validate_target_list_payload,
+    validate_target_payload, BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
+    BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
+    BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementUpdatePayload,
+    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
+    BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery, ValidatedUuid,
+    MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+};
 use crate::backend::log_lifecycle;
 use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::redirect::Policy;
+use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -62,30 +74,124 @@ impl Default for BackendApiClientConfig {
 /// Closed set of backend endpoints reachable by the Rust API client.
 ///
 /// Prevents generic proxying, arbitrary URL selection, or arbitrary HTTP methods.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Every dynamic path segment is restricted to a `ValidatedUuid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum BackendEndpoint {
     Health,
     Ready,
     AuditEventsProbe,
     AuditEvents,
     Preferences,
+    Engagements,
+    EngagementById {
+        engagement_id: ValidatedUuid,
+    },
+    EngagementTargets {
+        engagement_id: ValidatedUuid,
+    },
+    EngagementTargetById {
+        engagement_id: ValidatedUuid,
+        target_id: ValidatedUuid,
+    },
+    EngagementAuthorizations {
+        engagement_id: ValidatedUuid,
+    },
+    EngagementAuthorizationById {
+        engagement_id: ValidatedUuid,
+        authorization_id: ValidatedUuid,
+    },
 }
 
 impl BackendEndpoint {
-    const fn path(self) -> &'static str {
+    fn path(&self) -> Cow<'static, str> {
+        match self {
+            Self::Health => Cow::Borrowed("/api/v1/health"),
+            Self::Ready => Cow::Borrowed("/api/v1/ready"),
+            Self::AuditEventsProbe => Cow::Borrowed("/api/v1/audit/events?limit=1&offset=0"),
+            Self::AuditEvents => Cow::Borrowed("/api/v1/audit/events"),
+            Self::Preferences => Cow::Borrowed("/api/v1/settings/preferences"),
+            Self::Engagements => Cow::Borrowed("/api/v1/engagements"),
+            Self::EngagementById { engagement_id } => {
+                Cow::Owned(format!("/api/v1/engagements/{engagement_id}"))
+            }
+            Self::EngagementTargets { engagement_id } => {
+                Cow::Owned(format!("/api/v1/engagements/{engagement_id}/targets"))
+            }
+            Self::EngagementTargetById {
+                engagement_id,
+                target_id,
+            } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/targets/{target_id}"
+            )),
+            Self::EngagementAuthorizations { engagement_id } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/authorizations"
+            )),
+            Self::EngagementAuthorizationById {
+                engagement_id,
+                authorization_id,
+            } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/authorizations/{authorization_id}"
+            )),
+        }
+    }
+
+    /// Static route template used for sanitized lifecycle logging without exposing resource IDs.
+    const fn log_route(&self) -> &'static str {
         match self {
             Self::Health => "/api/v1/health",
             Self::Ready => "/api/v1/ready",
             Self::AuditEventsProbe => "/api/v1/audit/events?limit=1&offset=0",
             Self::AuditEvents => "/api/v1/audit/events",
             Self::Preferences => "/api/v1/settings/preferences",
+            Self::Engagements => "/api/v1/engagements",
+            Self::EngagementById { .. } => "/api/v1/engagements/{engagement_id}",
+            Self::EngagementTargets { .. } => "/api/v1/engagements/{engagement_id}/targets",
+            Self::EngagementTargetById { .. } => {
+                "/api/v1/engagements/{engagement_id}/targets/{target_id}"
+            }
+            Self::EngagementAuthorizations { .. } => {
+                "/api/v1/engagements/{engagement_id}/authorizations"
+            }
+            Self::EngagementAuthorizationById { .. } => {
+                "/api/v1/engagements/{engagement_id}/authorizations/{authorization_id}"
+            }
         }
     }
 
-    const fn requires_auth(self) -> bool {
+    const fn requires_auth(&self) -> bool {
         match self {
             Self::Health | Self::Ready => false,
-            Self::AuditEventsProbe | Self::AuditEvents | Self::Preferences => true,
+            Self::AuditEventsProbe
+            | Self::AuditEvents
+            | Self::Preferences
+            | Self::Engagements
+            | Self::EngagementById { .. }
+            | Self::EngagementTargets { .. }
+            | Self::EngagementTargetById { .. }
+            | Self::EngagementAuthorizations { .. }
+            | Self::EngagementAuthorizationById { .. } => true,
+        }
+    }
+
+    const fn max_request_bytes(&self) -> usize {
+        match self {
+            Self::Preferences => MAX_REQUEST_BYTES,
+            Self::Engagements
+            | Self::EngagementById { .. }
+            | Self::EngagementTargets { .. }
+            | Self::EngagementTargetById { .. }
+            | Self::EngagementAuthorizations { .. }
+            | Self::EngagementAuthorizationById { .. } => MAX_MUTATION_REQUEST_BYTES,
+            Self::Health | Self::Ready | Self::AuditEventsProbe | Self::AuditEvents => 0,
+        }
+    }
+
+    const fn default_max_response_bytes(&self) -> usize {
+        match self {
+            Self::Engagements
+            | Self::EngagementTargets { .. }
+            | Self::EngagementAuthorizations { .. } => MAX_LIST_RESPONSE_BYTES,
+            _ => DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
 }
@@ -262,6 +368,8 @@ pub enum BackendClientError {
     BackendNotReady(BackendReadinessPayload),
     RequestTimeout,
     InvalidRequest,
+    NotFound,
+    Conflict,
     Unauthorized,
     UnexpectedStatus(u16),
     ResponseTooLarge { max_bytes: usize },
@@ -284,6 +392,8 @@ impl fmt::Display for BackendClientError {
             ),
             Self::RequestTimeout => write!(f, "backend request timed out"),
             Self::InvalidRequest => write!(f, "backend rejected invalid request parameters"),
+            Self::NotFound => write!(f, "requested backend resource was not found"),
+            Self::Conflict => write!(f, "backend rejected conflicting resource state"),
             Self::Unauthorized => write!(f, "backend rejected internal authentication"),
             Self::UnexpectedStatus(status) => {
                 write!(f, "backend returned unexpected HTTP status {status}")
@@ -347,7 +457,7 @@ impl BackendApiClient {
     /// Query `GET /api/v1/health` (unauthenticated public liveness endpoint).
     pub async fn get_health(&self) -> Result<BackendHealthPayload, BackendClientError> {
         let payload: BackendHealthPayload =
-            self.execute_get(BackendEndpoint::Health, false).await?;
+            self.execute_get(&BackendEndpoint::Health, false).await?;
         if payload.status != "ok" {
             return Err(BackendClientError::InvalidResponse(
                 "unexpected health status field".to_string(),
@@ -377,7 +487,7 @@ impl BackendApiClient {
                     "WARN",
                     "backend_client_transport_error",
                     serde_json::json!({
-                        "endpoint": endpoint.path(),
+                        "endpoint": endpoint.log_route(),
                         "error": mapped.to_string(),
                     }),
                 );
@@ -386,7 +496,7 @@ impl BackendApiClient {
 
         let status = resp.status().as_u16();
         let bytes = self
-            .read_bounded_body(resp, self.config.max_response_bytes)
+            .read_bounded_body(resp, self.effective_max_response_bytes(&endpoint))
             .await?;
 
         match status {
@@ -401,7 +511,7 @@ impl BackendApiClient {
                     log_lifecycle(
                         "WARN",
                         "backend_client_unexpected_status",
-                        serde_json::json!({ "endpoint": endpoint.path(), "status": 503 }),
+                        serde_json::json!({ "endpoint": endpoint.log_route(), "status": 503 }),
                     );
                     Err(BackendClientError::UnexpectedStatus(503))
                 }
@@ -410,7 +520,7 @@ impl BackendApiClient {
                 log_lifecycle(
                     "ERROR",
                     "backend_client_unauthorized",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
+                    serde_json::json!({ "endpoint": endpoint.log_route(), "status": status }),
                 );
                 Err(BackendClientError::Unauthorized)
             }
@@ -418,7 +528,7 @@ impl BackendApiClient {
                 log_lifecycle(
                     "WARN",
                     "backend_client_unexpected_status",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": other }),
+                    serde_json::json!({ "endpoint": endpoint.log_route(), "status": other }),
                 );
                 Err(BackendClientError::UnexpectedStatus(other))
             }
@@ -432,7 +542,7 @@ impl BackendApiClient {
     pub async fn probe_authenticated_audit(
         &self,
     ) -> Result<BackendAuditProbePayload, BackendClientError> {
-        self.execute_get(BackendEndpoint::AuditEventsProbe, true)
+        self.execute_get(&BackendEndpoint::AuditEventsProbe, true)
             .await
     }
 
@@ -450,15 +560,185 @@ impl BackendApiClient {
         }
 
         let payload: BackendAuditEventsListPayload = self
-            .execute_get_with_query(BackendEndpoint::AuditEvents, &query_pairs)
+            .execute_get_with_query(&BackendEndpoint::AuditEvents, &query_pairs)
             .await?;
 
         validate_audit_events_payload(payload)
     }
 
+    // -----------------------------------------------------------------------
+    // Engagements, Targets, and Authorization Records (Phase 3A.2)
+    // -----------------------------------------------------------------------
+
+    /// Create an engagement via authenticated `POST /api/v1/engagements`.
+    pub async fn create_engagement(
+        &self,
+        payload: &BackendEngagementCreatePayload,
+    ) -> Result<BackendEngagementPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::Engagements;
+        let resp: BackendEngagementPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await?;
+        validate_engagement_payload(resp)
+    }
+
+    /// List engagements via authenticated `GET /api/v1/engagements`.
+    pub async fn list_engagements(
+        &self,
+        query: EngagementsListQuery,
+    ) -> Result<BackendEngagementListPayload, BackendClientError> {
+        let mut query_pairs: Vec<(&'static str, String)> = vec![
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        if let Some(status) = query.status {
+            query_pairs.push(("status", status.as_str().to_string()));
+        }
+        let resp: BackendEngagementListPayload = self
+            .execute_get_with_query(&BackendEndpoint::Engagements, &query_pairs)
+            .await?;
+        validate_engagement_list_payload(resp)
+    }
+
+    /// Fetch a single engagement via authenticated `GET /api/v1/engagements/{engagement_id}`.
+    pub async fn get_engagement(
+        &self,
+        engagement_id: ValidatedUuid,
+    ) -> Result<BackendEngagementPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::EngagementById { engagement_id };
+        let resp: BackendEngagementPayload = self.execute_get(&endpoint, true).await?;
+        validate_engagement_payload(resp)
+    }
+
+    /// Update an engagement via authenticated `PATCH /api/v1/engagements/{engagement_id}`.
+    pub async fn update_engagement(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendEngagementUpdatePayload,
+    ) -> Result<BackendEngagementPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::EngagementById { engagement_id };
+        let resp: BackendEngagementPayload = self
+            .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
+            .await?;
+        validate_engagement_payload(resp)
+    }
+
+    /// Create a target under an engagement via authenticated `POST /api/v1/engagements/{engagement_id}/targets`.
+    pub async fn create_target(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendTargetCreatePayload,
+    ) -> Result<BackendTargetPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementTargets { engagement_id };
+        let resp: BackendTargetPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await?;
+        validate_target_payload(resp, &expected_eng)
+    }
+
+    /// List targets owned by an engagement via authenticated `GET /api/v1/engagements/{engagement_id}/targets`.
+    pub async fn list_targets(
+        &self,
+        engagement_id: ValidatedUuid,
+        query: PaginationQuery,
+    ) -> Result<BackendTargetListPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let query_pairs = [
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        let endpoint = BackendEndpoint::EngagementTargets { engagement_id };
+        let resp: BackendTargetListPayload =
+            self.execute_get_with_query(&endpoint, &query_pairs).await?;
+        validate_target_list_payload(resp, &expected_eng)
+    }
+
+    /// Fetch a target via authenticated `GET /api/v1/engagements/{engagement_id}/targets/{target_id}`.
+    pub async fn get_target(
+        &self,
+        engagement_id: ValidatedUuid,
+        target_id: ValidatedUuid,
+    ) -> Result<BackendTargetPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementTargetById {
+            engagement_id,
+            target_id,
+        };
+        let resp: BackendTargetPayload = self.execute_get(&endpoint, true).await?;
+        validate_target_payload(resp, &expected_eng)
+    }
+
+    /// Update a target via authenticated `PATCH /api/v1/engagements/{engagement_id}/targets/{target_id}`.
+    pub async fn update_target(
+        &self,
+        engagement_id: ValidatedUuid,
+        target_id: ValidatedUuid,
+        payload: &BackendTargetUpdatePayload,
+    ) -> Result<BackendTargetPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementTargetById {
+            engagement_id,
+            target_id,
+        };
+        let resp: BackendTargetPayload = self
+            .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
+            .await?;
+        validate_target_payload(resp, &expected_eng)
+    }
+
+    /// Create an authorization record via authenticated `POST /api/v1/engagements/{engagement_id}/authorizations`.
+    pub async fn create_authorization(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendAuthorizationCreatePayload,
+    ) -> Result<BackendAuthorizationPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementAuthorizations { engagement_id };
+        let resp: BackendAuthorizationPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await?;
+        validate_authorization_payload(resp, &expected_eng)
+    }
+
+    /// List authorization records via authenticated `GET /api/v1/engagements/{engagement_id}/authorizations`.
+    pub async fn list_authorizations(
+        &self,
+        engagement_id: ValidatedUuid,
+        query: PaginationQuery,
+    ) -> Result<BackendAuthorizationListPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let query_pairs = [
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        let endpoint = BackendEndpoint::EngagementAuthorizations { engagement_id };
+        let resp: BackendAuthorizationListPayload =
+            self.execute_get_with_query(&endpoint, &query_pairs).await?;
+        validate_authorization_list_payload(resp, &expected_eng)
+    }
+
+    /// Update an authorization record via authenticated `PATCH /api/v1/engagements/{engagement_id}/authorizations/{authorization_id}`.
+    pub async fn update_authorization(
+        &self,
+        engagement_id: ValidatedUuid,
+        authorization_id: ValidatedUuid,
+        payload: &BackendAuthorizationUpdatePayload,
+    ) -> Result<BackendAuthorizationPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementAuthorizationById {
+            engagement_id,
+            authorization_id,
+        };
+        let resp: BackendAuthorizationPayload = self
+            .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
+            .await?;
+        validate_authorization_payload(resp, &expected_eng)
+    }
+
     async fn execute_get_with_query<T: DeserializeOwned>(
         &self,
-        endpoint: BackendEndpoint,
+        endpoint: &BackendEndpoint,
         query_pairs: &[(&'static str, String)],
     ) -> Result<T, BackendClientError> {
         let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
@@ -477,7 +757,7 @@ impl BackendApiClient {
                 "WARN",
                 "backend_client_transport_error",
                 serde_json::json!({
-                    "endpoint": endpoint.path(),
+                    "endpoint": endpoint.log_route(),
                     "error": mapped.to_string(),
                 }),
             );
@@ -486,41 +766,15 @@ impl BackendApiClient {
 
         let status = resp.status().as_u16();
         let bytes = self
-            .read_bounded_body(resp, self.config.max_response_bytes)
+            .read_bounded_body(resp, self.effective_max_response_bytes(endpoint))
             .await?;
 
-        match status {
-            200 => parse_json_payload(&bytes),
-            400 | 422 => {
-                log_lifecycle(
-                    "WARN",
-                    "backend_client_invalid_request",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
-                );
-                Err(BackendClientError::InvalidRequest)
-            }
-            401 | 403 => {
-                log_lifecycle(
-                    "ERROR",
-                    "backend_client_unauthorized",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
-                );
-                Err(BackendClientError::Unauthorized)
-            }
-            other => {
-                log_lifecycle(
-                    "WARN",
-                    "backend_client_unexpected_status",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": other }),
-                );
-                Err(BackendClientError::UnexpectedStatus(other))
-            }
-        }
+        handle_json_status(endpoint, status, 200, &bytes)
     }
 
     /// Query authenticated `GET /api/v1/settings/preferences`.
     pub async fn get_preferences(&self) -> Result<BackendPreferencesPayload, BackendClientError> {
-        self.execute_get(BackendEndpoint::Preferences, true).await
+        self.execute_get(&BackendEndpoint::Preferences, true).await
     }
 
     /// Update authenticated `PUT /api/v1/settings/preferences` with a validated theme value.
@@ -529,18 +783,21 @@ impl BackendApiClient {
         theme: ThemePreference,
     ) -> Result<BackendPreferencesPayload, BackendClientError> {
         let payload = BackendPreferencesUpdatePayload { theme };
-        self.execute_put_json(BackendEndpoint::Preferences, &payload)
+        self.execute_json_mutation(Method::PUT, &BackendEndpoint::Preferences, &payload, 200)
             .await
     }
 
-    async fn execute_put_json<Req: Serialize, Resp: DeserializeOwned>(
+    async fn execute_json_mutation<Req: Serialize, Resp: DeserializeOwned>(
         &self,
-        endpoint: BackendEndpoint,
+        method: Method,
+        endpoint: &BackendEndpoint,
         body: &Req,
+        expected_status: u16,
     ) -> Result<Resp, BackendClientError> {
         let serialized =
             serde_json::to_vec(body).map_err(|_| BackendClientError::InvalidRequest)?;
-        if serialized.len() > MAX_REQUEST_BYTES {
+        let max_req = endpoint.max_request_bytes();
+        if max_req == 0 || serialized.len() > max_req {
             return Err(BackendClientError::InvalidRequest);
         }
 
@@ -549,7 +806,7 @@ impl BackendApiClient {
 
         let mut req = self
             .http
-            .put(&url)
+            .request(method, &url)
             .header(ACCEPT, "application/json")
             .header(CONTENT_TYPE, "application/json")
             .body(serialized);
@@ -564,7 +821,7 @@ impl BackendApiClient {
                 "WARN",
                 "backend_client_transport_error",
                 serde_json::json!({
-                    "endpoint": endpoint.path(),
+                    "endpoint": endpoint.log_route(),
                     "error": mapped.to_string(),
                 }),
             );
@@ -573,41 +830,15 @@ impl BackendApiClient {
 
         let status = resp.status().as_u16();
         let bytes = self
-            .read_bounded_body(resp, self.config.max_response_bytes)
+            .read_bounded_body(resp, self.effective_max_response_bytes(endpoint))
             .await?;
 
-        match status {
-            200 => parse_json_payload(&bytes),
-            400 | 422 => {
-                log_lifecycle(
-                    "WARN",
-                    "backend_client_invalid_request",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
-                );
-                Err(BackendClientError::InvalidRequest)
-            }
-            401 | 403 => {
-                log_lifecycle(
-                    "ERROR",
-                    "backend_client_unauthorized",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
-                );
-                Err(BackendClientError::Unauthorized)
-            }
-            other => {
-                log_lifecycle(
-                    "WARN",
-                    "backend_client_unexpected_status",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": other }),
-                );
-                Err(BackendClientError::UnexpectedStatus(other))
-            }
-        }
+        handle_json_status(endpoint, status, expected_status, &bytes)
     }
 
     async fn execute_get<T: DeserializeOwned>(
         &self,
-        endpoint: BackendEndpoint,
+        endpoint: &BackendEndpoint,
         include_auth: bool,
     ) -> Result<T, BackendClientError> {
         let needs_auth = include_auth || endpoint.requires_auth();
@@ -625,7 +856,7 @@ impl BackendApiClient {
                 "WARN",
                 "backend_client_transport_error",
                 serde_json::json!({
-                    "endpoint": endpoint.path(),
+                    "endpoint": endpoint.log_route(),
                     "error": mapped.to_string(),
                 }),
             );
@@ -634,27 +865,17 @@ impl BackendApiClient {
 
         let status = resp.status().as_u16();
         let bytes = self
-            .read_bounded_body(resp, self.config.max_response_bytes)
+            .read_bounded_body(resp, self.effective_max_response_bytes(endpoint))
             .await?;
 
-        match status {
-            200 => parse_json_payload(&bytes),
-            401 | 403 => {
-                log_lifecycle(
-                    "ERROR",
-                    "backend_client_unauthorized",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
-                );
-                Err(BackendClientError::Unauthorized)
-            }
-            other => {
-                log_lifecycle(
-                    "WARN",
-                    "backend_client_unexpected_status",
-                    serde_json::json!({ "endpoint": endpoint.path(), "status": other }),
-                );
-                Err(BackendClientError::UnexpectedStatus(other))
-            }
+        handle_json_status(endpoint, status, 200, &bytes)
+    }
+
+    fn effective_max_response_bytes(&self, endpoint: &BackendEndpoint) -> usize {
+        if self.config.max_response_bytes == DEFAULT_MAX_RESPONSE_BYTES {
+            endpoint.default_max_response_bytes()
+        } else {
+            self.config.max_response_bytes
         }
     }
 
@@ -761,6 +982,59 @@ fn map_transport_error(err: reqwest::Error) -> BackendClientError {
         BackendClientError::BackendUnavailable("unable to connect to local backend".to_string())
     } else {
         BackendClientError::BackendUnavailable("local backend transport error".to_string())
+    }
+}
+
+fn handle_json_status<T: DeserializeOwned>(
+    endpoint: &BackendEndpoint,
+    status: u16,
+    expected_status: u16,
+    bytes: &[u8],
+) -> Result<T, BackendClientError> {
+    if status == expected_status {
+        return parse_json_payload(bytes);
+    }
+    match status {
+        400 | 422 => {
+            log_lifecycle(
+                "WARN",
+                "backend_client_invalid_request",
+                serde_json::json!({ "endpoint": endpoint.log_route(), "status": status }),
+            );
+            Err(BackendClientError::InvalidRequest)
+        }
+        401 | 403 => {
+            log_lifecycle(
+                "ERROR",
+                "backend_client_unauthorized",
+                serde_json::json!({ "endpoint": endpoint.log_route(), "status": status }),
+            );
+            Err(BackendClientError::Unauthorized)
+        }
+        404 => {
+            log_lifecycle(
+                "WARN",
+                "backend_client_not_found",
+                serde_json::json!({ "endpoint": endpoint.log_route(), "status": status }),
+            );
+            Err(BackendClientError::NotFound)
+        }
+        409 => {
+            log_lifecycle(
+                "WARN",
+                "backend_client_conflict",
+                serde_json::json!({ "endpoint": endpoint.log_route(), "status": status }),
+            );
+            Err(BackendClientError::Conflict)
+        }
+        other => {
+            log_lifecycle(
+                "WARN",
+                "backend_client_unexpected_status",
+                serde_json::json!({ "endpoint": endpoint.log_route(), "status": other }),
+            );
+            Err(BackendClientError::UnexpectedStatus(other))
+        }
     }
 }
 

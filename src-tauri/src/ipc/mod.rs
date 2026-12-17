@@ -7,9 +7,17 @@
 //!   methods, headers, or shell commands) and returns sanitized typed structs.
 
 pub mod commands;
+pub mod engagements;
 
 pub use commands::{
     AuditEventDto, AuditEventsResponse, BackendInfoResponse, BackendStatusKind,
     BackendStatusResponse, DatabaseStatusKind, IpcError, IpcErrorCode, ListAuditEventsRequest,
     PreferencesResponse, UpdatePreferencesRequest,
+};
+pub use engagements::{
+    AuthorizationDto, AuthorizationListResponse, CreateAuthorizationRequest,
+    CreateEngagementRequest, CreateTargetRequest, EngagementDto, EngagementListResponse,
+    GetEngagementRequest, GetTargetRequest, ListAuthorizationsRequest, ListEngagementsRequest,
+    ListTargetsRequest, TargetDto, TargetListResponse, UpdateAuthorizationRequest,
+    UpdateEngagementRequest, UpdateTargetRequest,
 };

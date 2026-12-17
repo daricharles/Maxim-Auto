@@ -601,6 +601,10 @@ describe('Phase 2C.4 durable theme preferences & Settings UI', () => {
 
     const { unmount } = renderSettings(adapter);
 
+    await waitFor(() => {
+      expect(screen.getByTestId('header-backend-status')).toHaveTextContent('Backend Ready');
+    });
+
     fireEvent.click(screen.getByRole('radio', { name: 'Dark theme' }));
     await waitFor(() => {
       expect(screen.getByTestId('theme-sync-status')).toHaveTextContent('Save Failed');

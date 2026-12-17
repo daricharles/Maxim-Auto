@@ -1,0 +1,703 @@
+//! Typed backend DTOs, validated inputs, and response invariant checks for
+//! Engagements, Targets, and Authorization Records (Phase 3A.2).
+//!
+//! Security boundary:
+//! - `ValidatedUuid` strictly enforces lowercase canonical 36-character RFC 4122
+//!   UUIDs before constructing any loopback API path, preventing path traversal,
+//!   query injection, or arbitrary URL manipulation.
+//! - Response DTOs use `#[serde(deny_unknown_fields)]` to match the backend's
+//!   strict `extra="forbid"` Pydantic schemas and reject unexpected fields.
+//! - Sensitive fields such as authorization notes are never logged.
+
+use crate::backend::client::BackendClientError;
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+
+/// Default page size for engagement, target, and authorization listings.
+pub const DEFAULT_PAGE_LIMIT: u32 = 50;
+
+/// Maximum page size matching FastAPI `MAX_LIST_LIMIT = 100`.
+pub const MAX_PAGE_LIMIT: u32 = 100;
+
+/// Upper bound on pagination offset.
+pub const MAX_PAGE_OFFSET: u32 = 1_000_000;
+
+/// Maximum serialized JSON request size for engagement/target/authorization mutations (16 KiB).
+pub const MAX_MUTATION_REQUEST_BYTES: usize = 16 * 1024;
+
+/// Maximum response size for paginated list endpoints (1 MiB).
+pub const MAX_LIST_RESPONSE_BYTES: usize = 1024 * 1024;
+
+pub const MAX_NAME_LEN: usize = 128;
+pub const MAX_DESCRIPTION_LEN: usize = 2000;
+pub const MAX_TARGET_VALUE_LEN: usize = 2048;
+pub const MAX_AUTH_REFERENCE_LEN: usize = 256;
+pub const MAX_AUTHORIZED_BY_LEN: usize = 256;
+pub const MAX_AUTH_NOTES_LEN: usize = 4000;
+
+/// Strictly validated canonical lowercase RFC 4122 UUID (`8-4-4-4-12` hex).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ValidatedUuid(String);
+
+impl ValidatedUuid {
+    /// Parse and normalize a canonical 36-character UUID string.
+    ///
+    /// Rejects whitespace, path separators, query characters, non-hex characters,
+    /// and wrong segment lengths before any URL path is built.
+    pub fn parse(raw: &str) -> Result<Self, BackendClientError> {
+        let bytes = raw.as_bytes();
+        if bytes.len() != 36 {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        for (idx, &b) in bytes.iter().enumerate() {
+            let is_hyphen_pos = matches!(idx, 8 | 13 | 18 | 23);
+            if is_hyphen_pos {
+                if b != b'-' {
+                    return Err(BackendClientError::InvalidRequest);
+                }
+            } else if !b.is_ascii_hexdigit() {
+                return Err(BackendClientError::InvalidRequest);
+            }
+        }
+        Ok(Self(raw.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ValidatedUuid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Custom serde deserializer distinguishing omitted JSON field (`None`)
+/// from explicit JSON `null` (`Some(None)`) and present value (`Some(Some(T))`).
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Engagement lifecycle status matching FastAPI `EngagementStatus`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EngagementStatus {
+    Draft,
+    Active,
+    Completed,
+    Archived,
+}
+
+impl EngagementStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Active => "active",
+            Self::Completed => "completed",
+            Self::Archived => "archived",
+        }
+    }
+}
+
+/// Supported target asset category matching FastAPI `TargetType`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetType {
+    Hostname,
+    Ip,
+    Cidr,
+    Url,
+}
+
+// ---------------------------------------------------------------------------
+// Validated Query Contracts
+// ---------------------------------------------------------------------------
+
+/// Validated pagination and optional status filter for `GET /api/v1/engagements`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngagementsListQuery {
+    pub limit: u32,
+    pub offset: u32,
+    pub status: Option<EngagementStatus>,
+}
+
+impl Default for EngagementsListQuery {
+    fn default() -> Self {
+        Self {
+            limit: DEFAULT_PAGE_LIMIT,
+            offset: 0,
+            status: None,
+        }
+    }
+}
+
+impl EngagementsListQuery {
+    pub fn validate(
+        limit: Option<u32>,
+        offset: Option<u32>,
+        status: Option<EngagementStatus>,
+    ) -> Result<Self, BackendClientError> {
+        let (resolved_limit, resolved_offset) = validate_pagination(limit, offset)?;
+        Ok(Self {
+            limit: resolved_limit,
+            offset: resolved_offset,
+            status,
+        })
+    }
+}
+
+/// Validated pagination parameters for engagement-scoped list endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginationQuery {
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl Default for PaginationQuery {
+    fn default() -> Self {
+        Self {
+            limit: DEFAULT_PAGE_LIMIT,
+            offset: 0,
+        }
+    }
+}
+
+impl PaginationQuery {
+    pub fn validate(limit: Option<u32>, offset: Option<u32>) -> Result<Self, BackendClientError> {
+        let (resolved_limit, resolved_offset) = validate_pagination(limit, offset)?;
+        Ok(Self {
+            limit: resolved_limit,
+            offset: resolved_offset,
+        })
+    }
+}
+
+fn validate_pagination(
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<(u32, u32), BackendClientError> {
+    let resolved_limit = limit.unwrap_or(DEFAULT_PAGE_LIMIT);
+    if resolved_limit == 0 || resolved_limit > MAX_PAGE_LIMIT {
+        return Err(BackendClientError::InvalidRequest);
+    }
+    let resolved_offset = offset.unwrap_or(0);
+    if resolved_offset > MAX_PAGE_OFFSET {
+        return Err(BackendClientError::InvalidRequest);
+    }
+    Ok((resolved_limit, resolved_offset))
+}
+
+// ---------------------------------------------------------------------------
+// Backend Request Payloads (snake_case matching FastAPI Pydantic schemas)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendEngagementCreatePayload {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub status: EngagementStatus,
+}
+
+impl BackendEngagementCreatePayload {
+    pub fn validate(
+        name: String,
+        description: Option<String>,
+        status: Option<EngagementStatus>,
+    ) -> Result<Self, BackendClientError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() || trimmed_name.chars().count() > MAX_NAME_LEN {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        if let Some(ref desc) = description {
+            if desc.chars().count() > MAX_DESCRIPTION_LEN {
+                return Err(BackendClientError::InvalidRequest);
+            }
+        }
+        Ok(Self {
+            name: trimmed_name.to_string(),
+            description,
+            status: status.unwrap_or(EngagementStatus::Draft),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendEngagementUpdatePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<EngagementStatus>,
+}
+
+impl BackendEngagementUpdatePayload {
+    pub fn validate(
+        name: Option<String>,
+        description: Option<Option<String>>,
+        status: Option<EngagementStatus>,
+    ) -> Result<Self, BackendClientError> {
+        if name.is_none() && description.is_none() && status.is_none() {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        let validated_name = match name {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_LEN {
+                    return Err(BackendClientError::InvalidRequest);
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        if let Some(Some(ref desc)) = description {
+            if desc.chars().count() > MAX_DESCRIPTION_LEN {
+                return Err(BackendClientError::InvalidRequest);
+            }
+        }
+        Ok(Self {
+            name: validated_name,
+            description,
+            status,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendTargetCreatePayload {
+    pub name: String,
+    pub target_type: TargetType,
+    pub value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl BackendTargetCreatePayload {
+    pub fn validate(
+        name: String,
+        target_type: TargetType,
+        value: String,
+        description: Option<String>,
+    ) -> Result<Self, BackendClientError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() || trimmed_name.chars().count() > MAX_NAME_LEN {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        if value.trim().is_empty() || value.chars().count() > MAX_TARGET_VALUE_LEN {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        if let Some(ref desc) = description {
+            if desc.chars().count() > MAX_DESCRIPTION_LEN {
+                return Err(BackendClientError::InvalidRequest);
+            }
+        }
+        Ok(Self {
+            name: trimmed_name.to_string(),
+            target_type,
+            value,
+            description,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendTargetUpdatePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+}
+
+impl BackendTargetUpdatePayload {
+    pub fn validate(
+        name: Option<String>,
+        description: Option<Option<String>>,
+    ) -> Result<Self, BackendClientError> {
+        if name.is_none() && description.is_none() {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        let validated_name = match name {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_LEN {
+                    return Err(BackendClientError::InvalidRequest);
+                }
+                Some(trimmed.to_string())
+            }
+            None => None,
+        };
+        if let Some(Some(ref desc)) = description {
+            if desc.chars().count() > MAX_DESCRIPTION_LEN {
+                return Err(BackendClientError::InvalidRequest);
+            }
+        }
+        Ok(Self {
+            name: validated_name,
+            description,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendAuthorizationCreatePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorized_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+impl BackendAuthorizationCreatePayload {
+    pub fn validate(
+        authorization_reference: Option<String>,
+        authorized_by: Option<String>,
+        valid_from: Option<String>,
+        valid_until: Option<String>,
+        notes: Option<String>,
+    ) -> Result<Self, BackendClientError> {
+        validate_opt_len(authorization_reference.as_deref(), MAX_AUTH_REFERENCE_LEN)?;
+        validate_opt_len(authorized_by.as_deref(), MAX_AUTHORIZED_BY_LEN)?;
+        validate_opt_timestamp(valid_from.as_deref())?;
+        validate_opt_timestamp(valid_until.as_deref())?;
+        validate_opt_len(notes.as_deref(), MAX_AUTH_NOTES_LEN)?;
+        Ok(Self {
+            authorization_reference,
+            authorized_by,
+            valid_from,
+            valid_until,
+            notes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendAuthorizationUpdatePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_reference: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorized_by: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Option<String>>,
+}
+
+impl BackendAuthorizationUpdatePayload {
+    pub fn validate(
+        authorization_reference: Option<Option<String>>,
+        authorized_by: Option<Option<String>>,
+        valid_from: Option<Option<String>>,
+        valid_until: Option<Option<String>>,
+        notes: Option<Option<String>>,
+    ) -> Result<Self, BackendClientError> {
+        if authorization_reference.is_none()
+            && authorized_by.is_none()
+            && valid_from.is_none()
+            && valid_until.is_none()
+            && notes.is_none()
+        {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        if let Some(ref opt) = authorization_reference {
+            validate_opt_len(opt.as_deref(), MAX_AUTH_REFERENCE_LEN)?;
+        }
+        if let Some(ref opt) = authorized_by {
+            validate_opt_len(opt.as_deref(), MAX_AUTHORIZED_BY_LEN)?;
+        }
+        if let Some(ref opt) = valid_from {
+            validate_opt_timestamp(opt.as_deref())?;
+        }
+        if let Some(ref opt) = valid_until {
+            validate_opt_timestamp(opt.as_deref())?;
+        }
+        if let Some(ref opt) = notes {
+            validate_opt_len(opt.as_deref(), MAX_AUTH_NOTES_LEN)?;
+        }
+        Ok(Self {
+            authorization_reference,
+            authorized_by,
+            valid_from,
+            valid_until,
+            notes,
+        })
+    }
+}
+
+fn validate_opt_len(value: Option<&str>, max_chars: usize) -> Result<(), BackendClientError> {
+    if let Some(s) = value {
+        if s.chars().count() > max_chars {
+            return Err(BackendClientError::InvalidRequest);
+        }
+    }
+    Ok(())
+}
+
+fn validate_opt_timestamp(value: Option<&str>) -> Result<(), BackendClientError> {
+    if let Some(s) = value {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            return Err(BackendClientError::InvalidRequest);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Strict Backend Response Payloads (`deny_unknown_fields`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendEngagementPayload {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub status: EngagementStatus,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendEngagementListPayload {
+    pub items: Vec<BackendEngagementPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendTargetPayload {
+    pub id: String,
+    pub engagement_id: String,
+    pub name: String,
+    pub target_type: TargetType,
+    pub value: String,
+    pub description: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendTargetListPayload {
+    pub items: Vec<BackendTargetPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendAuthorizationPayload {
+    pub id: String,
+    pub engagement_id: String,
+    pub authorization_reference: Option<String>,
+    pub authorized_by: Option<String>,
+    pub valid_from: Option<String>,
+    pub valid_until: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendAuthorizationListPayload {
+    pub items: Vec<BackendAuthorizationPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Response Invariant Validation
+// ---------------------------------------------------------------------------
+
+fn validate_uuid_field(value: &str, field_name: &str) -> Result<(), BackendClientError> {
+    ValidatedUuid::parse(value).map(|_| ()).map_err(|_| {
+        BackendClientError::InvalidResponse(format!(
+            "invalid UUID in response field '{field_name}'"
+        ))
+    })
+}
+
+fn validate_non_empty(value: &str, field_name: &str) -> Result<(), BackendClientError> {
+    if value.trim().is_empty() {
+        return Err(BackendClientError::InvalidResponse(format!(
+            "empty required response field '{field_name}'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_list_bounds(
+    items_len: usize,
+    total: u64,
+    limit: u32,
+    offset: u32,
+    resource: &str,
+) -> Result<(), BackendClientError> {
+    if limit == 0 || limit > MAX_PAGE_LIMIT {
+        return Err(BackendClientError::InvalidResponse(format!(
+            "{resource} list limit out of bounds"
+        )));
+    }
+    if items_len > limit as usize {
+        return Err(BackendClientError::InvalidResponse(format!(
+            "{resource} item count exceeded requested limit"
+        )));
+    }
+    if (items_len as u64) > total {
+        return Err(BackendClientError::InvalidResponse(format!(
+            "{resource} item count exceeded reported total"
+        )));
+    }
+    if offset > MAX_PAGE_OFFSET {
+        return Err(BackendClientError::InvalidResponse(format!(
+            "{resource} list offset out of bounds"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_engagement_payload(
+    payload: BackendEngagementPayload,
+) -> Result<BackendEngagementPayload, BackendClientError> {
+    validate_uuid_field(&payload.id, "id")?;
+    validate_non_empty(&payload.name, "name")?;
+    validate_non_empty(&payload.created_at, "created_at")?;
+    validate_non_empty(&payload.updated_at, "updated_at")?;
+    Ok(payload)
+}
+
+pub fn validate_engagement_list_payload(
+    payload: BackendEngagementListPayload,
+) -> Result<BackendEngagementListPayload, BackendClientError> {
+    validate_list_bounds(
+        payload.items.len(),
+        payload.total,
+        payload.limit,
+        payload.offset,
+        "engagements",
+    )?;
+    for item in &payload.items {
+        validate_uuid_field(&item.id, "id")?;
+        validate_non_empty(&item.name, "name")?;
+        validate_non_empty(&item.created_at, "created_at")?;
+        validate_non_empty(&item.updated_at, "updated_at")?;
+    }
+    Ok(payload)
+}
+
+pub fn validate_target_payload(
+    payload: BackendTargetPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendTargetPayload, BackendClientError> {
+    validate_uuid_field(&payload.id, "id")?;
+    validate_uuid_field(&payload.engagement_id, "engagement_id")?;
+    if !payload
+        .engagement_id
+        .eq_ignore_ascii_case(expected_engagement_id.as_str())
+    {
+        return Err(BackendClientError::InvalidResponse(
+            "target engagement_id did not match requested engagement".to_string(),
+        ));
+    }
+    validate_non_empty(&payload.name, "name")?;
+    validate_non_empty(&payload.value, "value")?;
+    validate_non_empty(&payload.created_at, "created_at")?;
+    validate_non_empty(&payload.updated_at, "updated_at")?;
+    Ok(payload)
+}
+
+pub fn validate_target_list_payload(
+    payload: BackendTargetListPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendTargetListPayload, BackendClientError> {
+    validate_list_bounds(
+        payload.items.len(),
+        payload.total,
+        payload.limit,
+        payload.offset,
+        "targets",
+    )?;
+    for item in &payload.items {
+        validate_uuid_field(&item.id, "id")?;
+        validate_uuid_field(&item.engagement_id, "engagement_id")?;
+        if !item
+            .engagement_id
+            .eq_ignore_ascii_case(expected_engagement_id.as_str())
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "target engagement_id did not match requested engagement".to_string(),
+            ));
+        }
+        validate_non_empty(&item.name, "name")?;
+        validate_non_empty(&item.value, "value")?;
+        validate_non_empty(&item.created_at, "created_at")?;
+        validate_non_empty(&item.updated_at, "updated_at")?;
+    }
+    Ok(payload)
+}
+
+pub fn validate_authorization_payload(
+    payload: BackendAuthorizationPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendAuthorizationPayload, BackendClientError> {
+    validate_uuid_field(&payload.id, "id")?;
+    validate_uuid_field(&payload.engagement_id, "engagement_id")?;
+    if !payload
+        .engagement_id
+        .eq_ignore_ascii_case(expected_engagement_id.as_str())
+    {
+        return Err(BackendClientError::InvalidResponse(
+            "authorization engagement_id did not match requested engagement".to_string(),
+        ));
+    }
+    validate_non_empty(&payload.created_at, "created_at")?;
+    validate_non_empty(&payload.updated_at, "updated_at")?;
+    Ok(payload)
+}
+
+pub fn validate_authorization_list_payload(
+    payload: BackendAuthorizationListPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendAuthorizationListPayload, BackendClientError> {
+    validate_list_bounds(
+        payload.items.len(),
+        payload.total,
+        payload.limit,
+        payload.offset,
+        "authorizations",
+    )?;
+    for item in &payload.items {
+        validate_uuid_field(&item.id, "id")?;
+        validate_uuid_field(&item.engagement_id, "engagement_id")?;
+        if !item
+            .engagement_id
+            .eq_ignore_ascii_case(expected_engagement_id.as_str())
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "authorization engagement_id did not match requested engagement".to_string(),
+            ));
+        }
+        validate_non_empty(&item.created_at, "created_at")?;
+        validate_non_empty(&item.updated_at, "updated_at")?;
+    }
+    Ok(payload)
+}

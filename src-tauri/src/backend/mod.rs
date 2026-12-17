@@ -11,6 +11,7 @@
 
 pub mod client;
 pub mod config;
+pub mod engagements;
 pub mod health;
 pub mod manager;
 pub mod process;
@@ -25,6 +26,14 @@ pub use client::{
 pub use config::{
     ApiToken, BackendError, BackendExecutable, BackendExecutionMode, BackendRuntimeConfig,
     LOOPBACK_HOST,
+};
+pub use engagements::{
+    BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
+    BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
+    BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementUpdatePayload,
+    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
+    BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery, PaginationQuery,
+    TargetType, ValidatedUuid,
 };
 pub use manager::{BackendLifecycleSnapshot, BackendManager, BackendState};
 

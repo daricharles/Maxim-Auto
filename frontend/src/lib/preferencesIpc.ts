@@ -21,6 +21,8 @@ const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
   'backend_not_ready',
   'request_timeout',
   'invalid_request',
+  'not_found',
+  'conflict',
   'invalid_backend_response',
   'response_too_large',
   'unauthorized',

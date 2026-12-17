@@ -105,6 +105,17 @@ pub fn run() {
             ipc::commands::get_preferences,
             ipc::commands::update_preferences,
             ipc::commands::list_audit_events,
+            ipc::engagements::create_engagement,
+            ipc::engagements::list_engagements,
+            ipc::engagements::get_engagement,
+            ipc::engagements::update_engagement,
+            ipc::engagements::create_target,
+            ipc::engagements::list_targets,
+            ipc::engagements::get_target,
+            ipc::engagements::update_target,
+            ipc::engagements::create_authorization,
+            ipc::engagements::list_authorizations,
+            ipc::engagements::update_authorization,
         ])
         .build(tauri::generate_context!())
         .expect("error while building CyberSentinelAI desktop application");

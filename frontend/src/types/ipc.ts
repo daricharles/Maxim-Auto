@@ -19,6 +19,8 @@ export type IpcErrorCode =
   | 'backend_not_ready'
   | 'request_timeout'
   | 'invalid_request'
+  | 'not_found'
+  | 'conflict'
   | 'invalid_backend_response'
   | 'response_too_large'
   | 'unauthorized'
@@ -80,4 +82,139 @@ export interface ListAuditEventsRequest {
   limit?: number;
   offset?: number;
   eventType?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Engagements, Targets, and Authorization Records (Phase 3A.2)
+// ---------------------------------------------------------------------------
+
+export type EngagementStatus = 'draft' | 'active' | 'completed' | 'archived';
+
+export type TargetType = 'hostname' | 'ip' | 'cidr' | 'url';
+
+export interface EngagementDto {
+  id: string;
+  name: string;
+  description: string | null;
+  status: EngagementStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EngagementListResponse {
+  items: EngagementDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateEngagementRequest {
+  name: string;
+  description?: string | null;
+  status?: EngagementStatus;
+}
+
+export interface ListEngagementsRequest {
+  limit?: number;
+  offset?: number;
+  status?: EngagementStatus | null;
+}
+
+export interface GetEngagementRequest {
+  engagementId: string;
+}
+
+export interface UpdateEngagementRequest {
+  engagementId: string;
+  name?: string;
+  description?: string | null;
+  status?: EngagementStatus;
+}
+
+export interface TargetDto {
+  id: string;
+  engagementId: string;
+  name: string;
+  targetType: TargetType;
+  value: string;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TargetListResponse {
+  items: TargetDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateTargetRequest {
+  engagementId: string;
+  name: string;
+  targetType: TargetType;
+  value: string;
+  description?: string | null;
+}
+
+export interface ListTargetsRequest {
+  engagementId: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface GetTargetRequest {
+  engagementId: string;
+  targetId: string;
+}
+
+export interface UpdateTargetRequest {
+  engagementId: string;
+  targetId: string;
+  name?: string;
+  description?: string | null;
+}
+
+export interface AuthorizationDto {
+  id: string;
+  engagementId: string;
+  authorizationReference: string | null;
+  authorizedBy: string | null;
+  validFrom: string | null;
+  validUntil: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthorizationListResponse {
+  items: AuthorizationDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateAuthorizationRequest {
+  engagementId: string;
+  authorizationReference?: string | null;
+  authorizedBy?: string | null;
+  validFrom?: string | null;
+  validUntil?: string | null;
+  notes?: string | null;
+}
+
+export interface ListAuthorizationsRequest {
+  engagementId: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface UpdateAuthorizationRequest {
+  engagementId: string;
+  authorizationId: string;
+  authorizationReference?: string | null;
+  authorizedBy?: string | null;
+  validFrom?: string | null;
+  validUntil?: string | null;
+  notes?: string | null;
 }
