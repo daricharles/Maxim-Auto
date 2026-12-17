@@ -1,0 +1,53 @@
+{% comment %}
+  Fixed 256px sidebar. Below 1024px it slides in off-canvas, driven by
+  sidebar-toggle.js; it is never a mini rail. The id is what the topbar
+  hamburger's aria-controls points at; the script also makes the closed
+  off-canvas sidebar inert, so Tab does not walk through hidden links.
+
+  Replace {{APP_NAME}}, {{HOME_URL}} and the nav items with this project's real
+  routes and permission checks. Keep the structure: brand tile, the
+  "Navigation" micro-label, then one .sidebar-nav-item per destination.
+
+  The active item takes .active, which supplies the background, the heavier
+  weight and the 4px right border. Work out the active key however the project
+  already does; passing one `active` context value is the simplest way.
+
+  Icons are inline SVGs from assets/icons/, sized by CSS at 20px in the nav.
+  No icon font and no icon package.
+{% endcomment %}
+{% load static %}
+<aside id="app-sidebar" class="sidebar d-print-none">
+  <a class="sidebar-brand" href="{{HOME_URL}}">
+    <div class="sidebar-brand-icon">
+      <img class="logo-light" src="{% static 'img/bureauveritas_logo_light.png' %}" alt="Bureau Veritas">
+      <img class="logo-dark" src="{% static 'img/bureauveritas_logo_dark.png' %}" alt="Bureau Veritas">
+    </div>
+    <div class="sidebar-brand-text">
+      <h2>{{APP_NAME}}</h2>
+      <span>Bureau Veritas</span>
+    </div>
+  </a>
+
+  <nav class="sidebar-nav">
+    <div class="sidebar-nav-label">Navigation</div>
+    <ul>
+      <li>
+        <a class="sidebar-nav-item {% if active == "dashboard" %}active{% endif %}" href="{{HOME_URL}}">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+            <path d="M4 4h6v8h-6z"/>
+            <path d="M4 16h6v4h-6z"/>
+            <path d="M14 12h6v8h-6z"/>
+            <path d="M14 4h6v4h-6z"/>
+          </svg>
+          Dashboard
+        </a>
+      </li>
+      {% comment %}
+        one <li> per destination, wrapped in whatever permission check the
+        project uses; delete this comment and the example above once the real
+        navigation is in place
+      {% endcomment %}
+    </ul>
+  </nav>
+</aside>

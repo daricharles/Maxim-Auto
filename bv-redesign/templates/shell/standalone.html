@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+{% load static %}
+{% comment %}
+  Standalone pages: login, logout, errors, confirmations, public forms. The
+  doctype is the first line on purpose: anything rendered before it drops the
+  page into quirks mode.
+
+  A SEPARATE base that inherits nothing from base.html. One base serving both
+  is how a sidebar ends up on the login page: the shell is for authenticated,
+  navigable pages, and these are neither.
+
+  The layout is a centred glass card over two 384px blurred blobs in opposite
+  corners, both from tokens, both decorative.
+
+  Placeholder: {{APP_NAME}}, as in base.html. Django templates; see base.html
+  for other engines.
+{% endcomment %}
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block header_title %}{{APP_NAME}}{% endblock %}</title>
+  <script src="{% static 'js/theme-init.js' %}"></script>
+  <link href="{% static 'css/tokens.css' %}" rel="stylesheet">
+  <link href="{% static 'css/crystalline.css' %}" rel="stylesheet">
+</head>
+<body>
+<main class="standalone-layout">
+  <div class="card standalone-card">
+    <div class="card-body">
+      {% block eyebrow %}{% endblock %}
+      {% block content %}{% endblock %}
+    </div>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+{% load static %}
+{% comment %}
+  Crystalline app shell. The doctype is the first line on purpose: anything
+  rendered before it, even this comment as text, drops the page into quirks
+  mode.
+
+  Placeholders to replace, and nothing else:
+    {{APP_NAME}}       the application's name, shown in the sidebar brand tile
+    {{HOME_URL}}       the route the brand tile links to
+    {{USER_SUBTITLE}}  the line under the user's name in the topbar chip (a
+                       role, a team, the email): whichever field the project's
+                       user model really has. Django's stock User has no
+                       title; delete the <small> if there is nothing to show.
+
+  These are Django templates and render on Django only. On Jinja2 or another
+  engine, translate the tags: extends, block and include carry over, but
+  load, static, comment and the messages loop do not. On a plain static site,
+  drop the tags and keep the structure.
+
+  Script order matters: theme-init.js is a BLOCKING script in <head>, before
+  the stylesheet. Deferred or moved to the end of <body>, every page load
+  flashes light before the dark theme applies.
+{% endcomment %}
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block header_title %}{{APP_NAME}}{% endblock %}</title>
+  <meta name="theme-color" content="#000261">
+
+  <script src="{% static 'js/theme-init.js' %}"></script>
+
+  <link href="{% static 'css/tokens.css' %}" rel="stylesheet">
+  <link href="{% static 'css/crystalline.css' %}" rel="stylesheet">
+  {# only if the project keeps a behavioural component bundle #}
+  {# <link href="{% static 'css/crystalline-bootstrap.css' %}" rel="stylesheet"> #}
+  {# only while templates still use .row / .col-* / .d-* #}
+  {# <link href="{% static 'css/crystalline-grid-compat.css' %}" rel="stylesheet"> #}
+  {% block additional_css_links %}{% endblock %}
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="app-shell">
+  {% block navigation %}{% include "shell/sidebar.html" %}{% endblock %}
+  {% include "shell/topbar.html" %}
+  <div class="sidebar-backdrop d-print-none"></div>
+
+  <main id="main" class="main-content" tabindex="-1">
+    <div class="main-content-inner">
+      {% if messages %}
+        {# one fixed column for every toast, so two messages stack, not overlap #}
+        <div class="toast-stack">
+          {% for message in messages %}
+            <div class="alert alert-{{ message.level_tag }} alert-toast" role="alert">
+              <p>{{ message }}</p>
+            </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      {% comment %}
+        .page-header is flex; the actions block sits beside the title column
+        and wraps under it on a narrow viewport. No grid classes, so the
+        header lays out without the optional compat stylesheet.
+      {% endcomment %}
+      <div class="page-header d-print-none">
+        <div class="page-header-content">
+          {% block eyebrow %}{% endblock %}
+          <h1 class="page-title">{% block title %}{% endblock %}</h1>
+        </div>
+        {% block page_header_actions %}{% endblock %}
+      </div>
+
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+</div>
+
+{# behavioural JS only, and only if the project already had it #}
+{% block behavioural_js %}{% endblock %}
+<script src="{% static 'js/theme-toggle.js' %}"></script>
+<script src="{% static 'js/sidebar-toggle.js' %}"></script>
+{% block additional_javascript_includes %}{% endblock %}
+</body>
+</html>

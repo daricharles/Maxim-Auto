@@ -1,0 +1,314 @@
+/* Bureau Veritas — Crystalline Design System
+ * Design tokens. This file is the single source of truth for colour, spacing
+ * and radius. Every other rule in the system reads these; no component rule
+ * ever contains a raw colour.
+ *
+ * Contract
+ *   - Every token defined on :root has a counterpart under [data-theme="dark"],
+ *     unless it is mode independent (spacing, radius, font stacks) or it is an
+ *     alias resolved with var() — aliases resolve live, so redefining the base
+ *     token is enough.
+ *   - A new colour is a new token named --color-<domain>-<role>, added to BOTH
+ *     blocks. No raw hex or rgb() in a rule outside this file; radii and
+ *     spacing on the scale read these tokens. crystalline.css's header states
+ *     the exceptions.
+ *   - Contrast: every text/background pair reaches WCAG 2.1 AA in both themes.
+ *     scripts/contrast_check.py enforces it. Do not introduce a value without
+ *     re-running it.
+ *
+ * Load this before crystalline.css, or let crystalline.css @import nothing and
+ * link both in order.
+ */
+
+:root {
+  /* Native widgets (date pickers, scrollbars, select popups) follow the theme */
+  color-scheme: light;
+
+  --color-bg:             #fcf9f8;
+  --color-surface:        #f8fafc;
+  --color-surface-glass:  rgba(255, 255, 255, 0.8);
+  --color-surface-hover:  rgba(238, 242, 255, 0.3);
+  --color-surface-active: rgba(238, 242, 255, 0.5);
+  --color-surface-subtle: rgba(248, 250, 252, 0.5);
+  --color-card:           rgba(255, 255, 255, 0.8);
+  --color-card-border:    rgba(255, 255, 255, 0.3);
+  --color-card-opaque:    #ffffff;
+
+  --color-border:         #e2e8f0;
+  --color-border-subtle:  #f1f5f9;
+  --color-border-input:   transparent;
+
+  --color-text:           #1b1c1c;
+  --color-text-heading:   #1e1b4b;
+  --color-text-secondary: #454654;
+  --color-text-muted:     #64748b;
+  --color-text-faint:     #657288;
+  --color-text-placeholder: #5f6a7e;
+
+  --color-brand:          #000261;
+  --color-brand-dark:     #312e81;
+  --color-brand-indigo:   #4f46e5;
+  --color-brand-active:   #4338ca;
+  --color-brand-teal:     #007580;
+
+  /* Link and interactive text. Separate from --color-brand-indigo because the
+     dark theme needs a lighter hue for text than for borders and fills. */
+  --color-link:           #4f46e5;
+
+  --color-input-bg:       #f0eded;
+  --color-input-bg-alt:   #f1f5f9;
+
+  --color-btn-cancel-bg:  #eae7e7;
+  --color-btn-cancel-text:#454654;
+  --color-btn-cancel-hover:#ddd;
+  --color-btn-secondary-hover: #f8fafc;
+
+  /* Solid button surfaces. The foreground token travels with the background so
+     a theme can flip the text colour without touching the rule. */
+  --color-btn-primary-bg:   #000261;
+  --color-btn-primary-hover:#4f46e5;
+  --color-btn-primary-text: #ffffff;
+  --color-danger:           #dc2626;
+  --color-danger-hover:     #b91c1c;
+  --color-on-danger:        #ffffff;
+  --color-btn-success-bg:   #047857;
+  --color-btn-success-hover:#065f46;
+  --color-btn-success-text: #ffffff;
+
+  --color-user-bg:        #e2e8f0;
+
+  --color-tooltip-bg:     #1e1b4b;
+  --color-tooltip-text:   #ffffff;
+
+  /* The scrim behind a modal, an offcanvas panel or the off-canvas sidebar.
+     One token so every dimmed surface on a page agrees. */
+  --color-backdrop:       rgba(15, 15, 26, 0.5);
+
+  --color-shadow:         rgba(0, 2, 97, 0.05);
+  --color-shadow-md:      rgba(0, 2, 97, 0.1);
+  --color-shadow-lg:      rgba(0, 2, 97, 0.15);
+  --color-shadow-btn:     rgba(0, 2, 97, 0.2);
+  --color-alert-shadow:   rgba(0, 0, 0, 0.15);
+
+  --color-focus-ring:     rgba(79, 70, 229, 0.2);
+  --color-focus-ring-lg:  rgba(79, 70, 229, 0.1);
+
+  /* Standalone pages (login, errors, confirmations): two blurred blobs in
+     opposite corners, behind a centred card. */
+  --color-standalone-blob1: rgba(0, 163, 178, 0.05);
+  --color-standalone-blob2: rgba(0, 2, 97, 0.05);
+  --color-login-bar:        linear-gradient(90deg, #000261, #007580, #000261);
+  --color-login-bar-accent: #000261;
+  --color-confirm-icon-bg:  #fef3c7;
+  --color-confirm-icon:     #b45309;
+  --color-error-page-icon:  #c7d2fe;
+
+  /* status badges */
+  --color-badge-mint-bg:   #d1fae5;
+  --color-badge-mint-text: #065f46;
+  --color-badge-amber-bg:  #fef3c7;
+  --color-badge-amber-text:#92400e;
+  --color-badge-slate-bg:  #e2e8f0;
+  --color-badge-slate-text:#475569;
+  --color-badge-locked-bg: #fffbeb;
+  --color-badge-locked-text:#b45309;
+  --color-badge-red-bg:    #fee2e2;
+  --color-badge-red-text:  #991b1b;
+  --color-badge-indigo-bg: #e0e7ff;
+  --color-badge-indigo-text:#3730a3;
+  --color-badge-purple-bg: #f3e8ff;
+  --color-badge-purple-text:#6b21a8;
+
+  /* severity badges. Critical/high/medium alias the badge palette above —
+     aliases resolve live, so the dark block only needs to redefine low/minimal
+     (the two without a badge counterpart). */
+  --color-sev-critical-bg:  var(--color-badge-purple-bg);
+  --color-sev-critical-text:var(--color-badge-purple-text);
+  --color-sev-high-bg:      var(--color-badge-red-bg);
+  --color-sev-high-text:    var(--color-badge-red-text);
+  --color-sev-medium-bg:    var(--color-badge-amber-bg);
+  --color-sev-medium-text:  var(--color-badge-amber-text);
+  --color-sev-low-bg:       #ecfccb;
+  --color-sev-low-text:     #3f6212;
+  --color-sev-minimal-bg:   #cffafe;
+  --color-sev-minimal-text: #155e75;
+
+  --color-error-bg:       #fef2f2;
+  --color-error-border:   #fecaca;
+  --color-error-text:     #c81e1e;
+  --color-error-text-dark:#991b1b;
+
+  --color-info-bg:        #eff6ff;
+  --color-info-text:      #1e40af;
+  --color-info-border:    #bfdbfe;
+
+  --color-success-bg:     #d1fae5;
+  --color-success-text:   #065f46;
+  --color-success-border: #a7f3d0;
+  --color-success-icon:   #059669;
+
+  --color-warning-bg:     #fffbeb;
+  --color-warning-text:   #b45309;
+  --color-warning-border: #fde68a;
+
+  --color-bar-bg:         #e2e8f0;
+  --color-bar-green:      #047857;
+  --color-bar-amber:      #b45309;
+  --color-bar-red:        #ba1a1a;
+
+  /* Label colours next to a bar: the fill hues are tuned for a filled area and
+     are too light as small text, so green and amber darken; red already reads. */
+  --color-bar-green-text: #047857;
+  --color-bar-amber-text: #b45309;
+  --color-bar-red-text:   var(--color-bar-red);
+
+
+  /* The system font stack. No webfont, ever -- see design-principles.md. */
+  --font-sans: Arial, Helvetica, sans-serif;
+
+  /* Monospace bodies (code, identifiers, log excerpts) */
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* spacing & radii */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --radius:       4px;
+  --radius-card:  8px;
+  --radius-badge: 2px;
+  --radius-chip:  12px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-bg:             #111118;
+  --color-surface:        #16161f;
+  --color-surface-glass:  rgba(28, 28, 39, 0.9);
+  --color-surface-hover:  rgba(99, 102, 241, 0.08);
+  --color-surface-active: rgba(99, 102, 241, 0.12);
+  --color-surface-subtle: rgba(34, 34, 46, 0.5);
+  --color-card:           rgba(28, 28, 39, 0.85);
+  --color-card-border:    rgba(45, 45, 61, 0.5);
+  --color-card-opaque:    #1c1c27;
+
+  --color-border:         #2d2d3d;
+  --color-border-subtle:  #22222e;
+  --color-border-input:   #2d2d3d;
+
+  --color-text:           #e2e4ea;
+  --color-text-heading:   #e2e4ea;
+  --color-text-secondary: #a0a3b5;
+  --color-text-muted:     #8b90a8;
+  --color-text-faint:     #8288a8;
+  --color-text-placeholder: #8b90a8;
+
+  --color-brand:          #8b8eff;
+  --color-brand-dark:     #a5a3f0;
+  --color-brand-indigo:   #6c63ff;
+  --color-brand-active:   #6c63ff;
+  --color-brand-teal:     #00c4d6;
+
+  /* On a dark ground #6c63ff is 4.36:1 as text — fine as a border or a fill,
+     short of AA as a link. Text uses the lighter brand hue instead. */
+  --color-link:           #8b8eff;
+
+  --color-input-bg:       #22222e;
+  --color-input-bg-alt:   #22222e;
+
+  --color-btn-cancel-bg:  #2d2d3d;
+  --color-btn-cancel-text:#a0a3b5;
+  --color-btn-cancel-hover:#383850;
+  --color-btn-secondary-hover: #1c1c27;
+
+  --color-btn-primary-bg:   #5b52e8;
+  --color-btn-primary-hover:#4f46e5;
+  --color-btn-primary-text: #ffffff;
+  --color-danger:           #dc2626;
+  --color-danger-hover:     #b91c1c;
+  --color-on-danger:        #ffffff;
+  /* The dark success fill is a light mint; white on it is 1.92:1. The text
+     darkens instead of the fill, keeping the semantic hue. */
+  --color-btn-success-bg:   #34d399;
+  --color-btn-success-hover:#6ee7b7;
+  --color-btn-success-text: #062e22;
+
+  --color-user-bg:        #2d2d3d;
+
+  --color-tooltip-bg:     #2d2d3d;
+  --color-tooltip-text:   #e2e4ea;
+
+  --color-backdrop:       rgba(0, 0, 0, 0.6);
+
+  --color-shadow:         rgba(0, 0, 0, 0.2);
+  --color-shadow-md:      rgba(0, 0, 0, 0.3);
+  --color-shadow-lg:      rgba(0, 0, 0, 0.4);
+  --color-shadow-btn:     rgba(0, 0, 0, 0.4);
+  --color-alert-shadow:   rgba(0, 0, 0, 0.4);
+
+  --color-focus-ring:     rgba(108, 99, 255, 0.3);
+  --color-focus-ring-lg:  rgba(108, 99, 255, 0.15);
+
+  --color-standalone-blob1: rgba(0, 196, 214, 0.05);
+  --color-standalone-blob2: rgba(139, 142, 255, 0.05);
+  --color-login-bar:        linear-gradient(90deg, #8b8eff, #00c4d6, #8b8eff);
+  --color-login-bar-accent: #8b8eff;
+  --color-confirm-icon-bg:  rgba(217, 119, 6, 0.15);
+  --color-confirm-icon:     #fbbf24;
+  --color-error-page-icon:  #3730a3;
+
+  --color-badge-mint-bg:   rgba(6, 95, 70, 0.2);
+  --color-badge-mint-text: #6ee7b7;
+  --color-badge-amber-bg:  rgba(146, 64, 14, 0.2);
+  --color-badge-amber-text:#fcd34d;
+  --color-badge-slate-bg:  rgba(71, 85, 105, 0.2);
+  --color-badge-slate-text:#94a3b8;
+  --color-badge-locked-bg: rgba(180, 83, 9, 0.15);
+  --color-badge-locked-text:#fbbf24;
+  --color-badge-red-bg:    rgba(153, 27, 27, 0.2);
+  --color-badge-red-text:  #fca5a5;
+  --color-badge-indigo-bg: rgba(55, 48, 163, 0.3);
+  --color-badge-indigo-text:#a5b4fc;
+  --color-badge-purple-bg: rgba(107, 33, 168, 0.25);
+  --color-badge-purple-text:#d8b4fe;
+
+  /* sev critical/high/medium follow the badge tokens above (see :root) */
+  --color-sev-low-bg:       rgba(63, 98, 18, 0.25);
+  --color-sev-low-text:     #bef264;
+  --color-sev-minimal-bg:   rgba(21, 94, 117, 0.25);
+  --color-sev-minimal-text: #67e8f9;
+
+  --color-error-bg:       rgba(220, 38, 38, 0.1);
+  --color-error-border:   rgba(220, 38, 38, 0.25);
+  --color-error-text:     #f87171;
+  --color-error-text-dark:#fca5a5;
+
+  --color-info-bg:        rgba(30, 64, 175, 0.1);
+  --color-info-text:      #93c5fd;
+  --color-info-border:    rgba(30, 64, 175, 0.25);
+
+  --color-success-bg:     rgba(5, 150, 105, 0.15);
+  --color-success-text:   #6ee7b7;
+  --color-success-border: rgba(5, 150, 105, 0.3);
+  --color-success-icon:   #34d399;
+
+  --color-warning-bg:     rgba(180, 83, 9, 0.15);
+  --color-warning-text:   #fbbf24;
+  --color-warning-border: rgba(180, 83, 9, 0.3);
+
+  /* The dark track is dark, so the red fill lightens with it; green and amber
+     already sit well above #2d2d3d. */
+  --color-bar-bg:         #2d2d3d;
+  --color-bar-green:      #10b981;
+  --color-bar-amber:      #f59e0b;
+  --color-bar-red:        #f87171;
+
+  /* On a dark ground the label colours lighten instead of darkening;
+     --color-bar-red-text follows --color-bar-red above. */
+  --color-bar-green-text: #34d399;
+  --color-bar-amber-text: #fbbf24;
+
+}

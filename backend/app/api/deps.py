@@ -1,0 +1,63 @@
+"""FastAPI dependency providers."""
+
+from __future__ import annotations
+
+import hmac
+from collections.abc import AsyncIterator
+
+from fastapi import Depends, Header, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
+from app.db.session import DatabaseManager
+from app.repositories.audit_repository import SQLAlchemyAuditRepository
+from app.services.audit_service import AuditService
+
+
+def get_app_settings(request: Request) -> Settings:
+    """Return the validated Settings instance attached to the FastAPI app."""
+    settings: Settings = request.app.state.settings
+    return settings
+
+
+def get_db_manager(request: Request) -> DatabaseManager:
+    """Return the DatabaseManager attached to the FastAPI app."""
+    manager: DatabaseManager | None = getattr(request.app.state, "db_manager", None)
+    if manager is None:
+        raise ServiceUnavailableError("Database subsystem is not initialized.")
+    return manager
+
+
+async def get_db_session(
+    db_manager: DatabaseManager = Depends(get_db_manager),
+) -> AsyncIterator[AsyncSession]:
+    """Yield a managed AsyncSession per request."""
+    async with db_manager.session() as session:
+        yield session
+
+
+def get_audit_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> AuditService:
+    """Provide an append-only AuditService bound to the current request session."""
+    repository = SQLAlchemyAuditRepository(session)
+    return AuditService(repository)
+
+
+def require_api_token(
+    settings: Settings = Depends(get_app_settings),
+    authorization: str | None = Header(default=None),
+) -> None:
+    """Enforce constant-time Bearer token auth when CYBERSENTINEL_API_TOKEN is set."""
+    expected_secret = settings.api_token
+    if expected_secret is None:
+        return
+
+    if not authorization or not authorization.startswith("Bearer "):
+        raise UnauthorizedError("Missing or malformed Bearer authorization header.")
+
+    provided_token = authorization.removeprefix("Bearer ").strip()
+    expected_token = expected_secret.get_secret_value()
+    if not hmac.compare_digest(provided_token, expected_token):
+        raise UnauthorizedError("Invalid authentication token.")

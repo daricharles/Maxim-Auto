@@ -1,0 +1,398 @@
+/* Bureau Veritas — Crystalline Design System
+ * Behavioural-component contract (companion file).
+ *
+ * REQUIRES tokens.css and crystalline.css, linked before this file.
+ *
+ * The system ships no CSS framework. What it does ship is the set of
+ * structural rules a *behavioural* component bundle assumes to exist -- the
+ * show/hide, transition and stacking rules its JavaScript toggles classes for
+ * -- rewritten against the design tokens. Keep the bundle's JavaScript, delete
+ * its stylesheet, and link this file instead. Markup keeps its data-* hooks
+ * untouched.
+ *
+ * Install this only when the markup actually carries those hooks. A project
+ * with no behavioural bundle does not need it, and should reach for <details>
+ * and <dialog> rather than adding one back.
+ */
+
+.fade {
+  transition: opacity 0.15s linear;
+}
+
+.fade:not(.show) {
+  opacity: 0;
+}
+
+/* collapse / accordion */
+.collapse:not(.show) {
+  display: none;
+}
+
+.collapsing {
+  height: 0;
+  overflow: hidden;
+  transition: height 0.3s ease;
+}
+
+.accordion-body {
+  padding: 8px 0;
+}
+
+/* modal */
+.modal {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1055;
+  display: none;
+  width: 100%;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  outline: 0;
+}
+
+.modal.show {
+  display: block;
+}
+
+.modal-dialog {
+  position: relative;
+  width: auto;
+  margin: 28px auto;
+  max-width: 540px;
+  pointer-events: none;
+}
+
+.modal.fade .modal-dialog {
+  transform: translateY(-16px);
+  transition: transform 0.2s ease-out;
+}
+
+.modal.show .modal-dialog {
+  transform: none;
+}
+
+.modal-lg { max-width: 720px; }
+
+.modal-dialog-centered {
+  display: flex;
+  align-items: center;
+  min-height: calc(100% - 56px);
+}
+
+.modal-dialog-scrollable {
+  height: calc(100% - 56px);
+}
+
+.modal-dialog-scrollable .modal-content {
+  max-height: 100%;
+  overflow: hidden;
+}
+
+.modal-dialog-scrollable .modal-body {
+  overflow-y: auto;
+}
+
+.modal-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  pointer-events: auto;
+  background: var(--color-card-opaque);
+  border: 1px solid var(--color-card-border);
+  border-radius: 8px;
+  box-shadow: 0 25px 50px -12px var(--color-shadow-lg);
+  outline: 0;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-text-heading);
+  margin: 0;
+}
+
+.modal-body {
+  position: relative;
+  flex: 1 1 auto;
+  padding: 24px;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.modal-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1050;
+  width: 100vw;
+  height: 100vh;
+  background: var(--color-backdrop);
+}
+
+.modal-backdrop.fade { opacity: 0; }
+.modal-backdrop.show { opacity: 1; }
+
+.modal-blur {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+/* every blurred surface needs its own arm: without one the overlay renders
+   fully transparent where backdrop-filter is unsupported. Both properties are
+   tested: Safari shipped -webkit-backdrop-filter for nine years before the
+   unprefixed one, and a one-armed query darkens every one of those versions
+   twice -- this fill on top of a blur that already works. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .modal-blur {
+    background: var(--color-backdrop);
+  }
+}
+
+.modal-open {
+  overflow: hidden;
+}
+
+/* close button (X) */
+.btn-close {
+  box-sizing: content-box;
+  width: 14px;
+  height: 14px;
+  padding: 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%2364748b'><path d='M.293.293a1 1 0 0 1 1.414 0L8 6.586 14.293.293a1 1 0 1 1 1.414 1.414L9.414 8l6.293 6.293a1 1 0 0 1-1.414 1.414L8 9.414l-6.293 6.293a1 1 0 0 1-1.414-1.414L6.586 8 .293 1.707a1 1 0 0 1 0-1.414z'/></svg>") center / 14px no-repeat;
+  opacity: 0.7;
+  cursor: pointer;
+}
+
+/* the glyph is a data URI, so its colour cannot come from a var(): the dark
+   theme needs its own copy or the X is invisible on a dark dialog */
+[data-theme="dark"] .btn-close {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23a0a3b5'><path d='M.293.293a1 1 0 0 1 1.414 0L8 6.586 14.293.293a1 1 0 1 1 1.414 1.414L9.414 8l6.293 6.293a1 1 0 0 1-1.414 1.414L8 9.414l-6.293 6.293a1 1 0 0 1-1.414-1.414L6.586 8 .293 1.707a1 1 0 0 1 0-1.414z'/></svg>");
+}
+
+.btn-close:hover {
+  opacity: 1;
+  background-color: var(--color-surface-active);
+}
+
+/* dropdown */
+.dropdown,
+.dropup {
+  position: relative;
+}
+
+.dropdown-menu {
+  position: absolute;
+  z-index: 1000;
+  display: none;
+  min-width: 180px;
+  padding: 6px 0;
+  margin: 0;
+  font-size: 14px;
+  color: var(--color-text);
+  text-align: left;
+  list-style: none;
+  background: var(--color-card-opaque);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  box-shadow: 0 10px 30px -5px var(--color-shadow-lg);
+}
+
+.dropdown-menu.show {
+  display: block;
+}
+
+.dropdown-menu-end {
+  right: 0;
+  left: auto;
+}
+
+.dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 16px;
+  clear: both;
+  font-weight: 400;
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  text-align: inherit;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.dropdown-item:hover,
+.dropdown-item:focus {
+  background: var(--color-surface-hover);
+  color: var(--color-brand-dark);
+}
+
+.dropdown-item svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.dropdown-toggle {
+  cursor: pointer;
+}
+
+/* offcanvas */
+.offcanvas {
+  position: fixed;
+  z-index: 1045;
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  visibility: hidden;
+  background: var(--color-card-opaque);
+  transition: transform 0.3s ease-in-out;
+  outline: 0;
+}
+
+.offcanvas-bottom {
+  right: 0;
+  left: 0;
+  bottom: 0;
+  height: 33vh;
+  border-top: 1px solid var(--color-border);
+  box-shadow: 0 -10px 30px -5px var(--color-shadow-lg);
+  transform: translateY(100%);
+}
+
+.offcanvas.show {
+  visibility: visible;
+  transform: none;
+}
+
+.offcanvas-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.offcanvas-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-text-heading);
+  margin: 0;
+}
+
+.offcanvas-body {
+  flex: 1 1 auto;
+  padding: 16px 24px;
+  overflow-y: auto;
+}
+
+/* 1040, not 1030: .fixed-top and .fixed-bottom sit at 1030, and a backdrop on
+   their layer stops dimming them and starts depending on document order. */
+.offcanvas-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 1040;
+  width: 100vw;
+  height: 100vh;
+  background: var(--color-backdrop);
+}
+
+.offcanvas-backdrop.fade { opacity: 0; }
+.offcanvas-backdrop.show { opacity: 1; }
+
+/* tabs */
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.nav-tabs {
+  border-bottom: 1px solid var(--color-border);
+  gap: 4px;
+}
+
+.nav-tabs .nav-link {
+  display: block;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  cursor: pointer;
+  margin-bottom: -1px;
+}
+
+.nav-tabs .nav-link:hover {
+  color: var(--color-link);
+}
+
+.nav-tabs .nav-link.active {
+  color: var(--color-link);
+  border-bottom-color: var(--color-brand-indigo);
+}
+
+.tab-content > .tab-pane {
+  display: none;
+}
+
+.tab-content > .active {
+  display: block;
+}
+
+.nav-item {
+  position: relative;
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  background: none;
+  border: none;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.nav-link:hover {
+  color: var(--color-brand-dark);
+}
+
+.fixed-bottom {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1030;
+}

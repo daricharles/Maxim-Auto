@@ -1,0 +1,2090 @@
+/* Bureau Veritas — Crystalline Design System
+ *
+ * Deep navy, indigo and teal on a warm off-white. Glass cards over a soft
+ * navy-tinted shadow, uppercase micro-labels with heavy tracking against
+ * headings with negative tracking, a 256px sidebar under a 64px glass topbar,
+ * and a dark theme driven by [data-theme="dark"] on <html>.
+ *
+ * REQUIRES tokens.css, linked BEFORE this file; on its own this stylesheet
+ * renders unstyled. Keeping the tokens in one file and the rules in another is
+ * what stops the two copies of the palette drifting apart.
+ *
+ * What is a token and what stays literal:
+ *   - Every colour is a var(--color-*). transparent and currentColor are
+ *     keywords, not palette colours. The one exception is the .form-select
+ *     chevron: a data: URI cannot read a custom property, so its stroke is hex.
+ *   - padding, margin, gap and border-radius use var(--space-*) and
+ *     var(--radius*) wherever the value is on the scale (spacing 4, 8, 12, 16,
+ *     24, 32px; radii 2, 4, 8, 12px). A value off the scale stays a px
+ *     literal: 1px hairlines, 2px badge padding, 10px/14px input padding, the
+ *     9px switch radius, negative margins.
+ *   - Widths, heights, offsets, font sizes, letter-spacing, blur and shadow
+ *     geometry are literal.
+ *
+ *   <link rel="stylesheet" href=".../tokens.css">
+ *   <link rel="stylesheet" href=".../crystalline.css">
+ *
+ * Two companion files ship beside this one and are installed only when the
+ * project needs them, in this order after crystalline.css:
+ *
+ *   crystalline-bootstrap.css    the structural rules a behavioural component
+ *                                bundle expects (modal, dropdown, collapse,
+ *                                offcanvas, tabs), skinned with tokens. Install
+ *                                it when the markup carries data-bs-* and the
+ *                                JS bundle is being kept.
+ *   crystalline-grid-compat.css  .row / .col-* / .d-* / spacing utilities.
+ *                                Install it when templates still use them and
+ *                                are not being rewritten in this pass; record
+ *                                an expiry note when you do.
+ *
+ * Sections
+ *   1. Reset & base
+ *   2. App shell
+ *   3. Standalone layout (login, errors, confirmations)
+ *   4. Page header, eyebrows & breadcrumbs
+ *   5. Cards (glass)
+ *   6. Buttons
+ *   7. Badges
+ *   8. Tables
+ *   9. Forms
+ *  10. Alerts & notifications
+ *  11. List groups
+ *  12. Misc components
+ *  13. Info panel
+ *  14. Login page (optional)
+ *  15. Theme toggle & logo swap
+ *  16. Responsive
+ *  17. Print
+ *  18. Project extensions
+ *
+ * Project extensions
+ * ------------------
+ * Project-specific rules go in section 18 and nowhere else, under the same
+ * rule as the core: every colour a var(--color-*), and on-scale spacing and
+ * radii from var(--space-*) and var(--radius*). A new colour is a new token,
+ * added to BOTH :root and [data-theme="dark"] in tokens.css and named
+ * --color-<domain>-<role>. No raw hex or rgb() in a rule.
+ */
+
+
+/* --- 1. Reset & base --- */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  scrollbar-gutter: stable;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  background-color: var(--color-bg);
+  color: var(--color-text);
+  line-height: 1.5;
+  min-height: 100vh;
+}
+
+a {
+  color: var(--color-link);
+  text-decoration: none;
+}
+
+a:hover {
+  color: var(--color-brand-dark);
+}
+
+h1, h2, h3, h4, h5, h6 {
+  margin: 0 0 var(--space-2);
+  color: var(--color-text-heading);
+  line-height: 1.25;
+}
+
+p {
+  margin: 0 0 var(--space-2);
+}
+
+img, svg {
+  vertical-align: middle;
+}
+
+img {
+  max-width: 100%;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  margin: var(--space-4) 0;
+}
+
+label {
+  cursor: pointer;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* --- 2. App shell --- */
+
+/* "Skip to content": the first focusable element on the page, visually hidden
+   until a keyboard user tabs onto it. Clipped rather than display:none, which
+   would take it out of the tab order too. */
+.skip-link {
+  position: fixed;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 10000;
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-btn-primary-bg);
+  color: var(--color-btn-primary-text);
+  border-radius: var(--radius);
+  font-weight: 700;
+}
+
+.skip-link:hover {
+  color: var(--color-btn-primary-text);
+}
+
+.skip-link:not(:focus) {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* the skip link's target takes focus programmatically (tabindex="-1") so the
+   next Tab starts inside it; it is not a control and draws no ring */
+.main-content:focus {
+  outline: none;
+}
+
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.sidebar {
+  width: 256px;
+  min-width: 256px;
+  background-color: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 100vh;
+  z-index: 100;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+}
+
+.sidebar-brand-icon {
+  width: 36px;
+  height: 36px;
+  background-color: var(--color-card-opaque);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.sidebar-brand-icon img {
+  width: 28px;
+  height: auto;
+}
+
+.sidebar-brand-text h2 {
+  font-size: 17px;
+  font-weight: 900;
+  color: var(--color-brand-dark);
+  line-height: 1.25;
+  letter-spacing: -0.45px;
+  margin: 0;
+}
+
+.sidebar-brand-text span {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+
+.sidebar-nav {
+  flex: 1;
+  /* the sidebar is position:fixed, so a nav longer than the viewport is
+     unreachable without its own scroll: the page scrollbar does not move it */
+  overflow-y: auto;
+  padding: 0 0 var(--space-5) 0;
+}
+
+.sidebar-nav ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sidebar-nav-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 2.2px;
+  padding: var(--space-5) var(--space-5) var(--space-4);
+}
+
+.sidebar-nav-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  border-right: 4px solid transparent;
+}
+
+.sidebar-nav-item:hover {
+  background-color: var(--color-surface-active);
+  color: var(--color-brand-dark);
+}
+
+.sidebar-nav-item.active {
+  background-color: var(--color-surface-active);
+  color: var(--color-brand-dark);
+  font-weight: 600;
+  border-right-color: var(--color-brand-active);
+}
+
+.sidebar-nav-item svg {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.topbar {
+  position: fixed;
+  top: 0;
+  left: 256px;
+  right: 0;
+  height: 64px;
+  background: var(--color-surface-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--color-border);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 40px;
+  z-index: 90;
+  box-shadow: 0 1px 2px var(--color-shadow);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.topbar-user-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.topbar-user-chip:hover {
+  color: var(--color-text);
+}
+
+.topbar-user-name {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.topbar-user-name small {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.main-content {
+  flex: 1;
+  margin-left: 256px;
+  padding-top: 64px;
+  min-height: 100vh;
+  min-width: 0;
+}
+
+.main-content-inner {
+  padding: 40px;
+  max-width: 1280px;
+}
+
+/* --- 3. Standalone layout (login, errors, confirmations) --- */
+
+/* Pages outside the authenticated shell use this instead of .app-shell: a
+   full-viewport flex centre with two blurred blobs in opposite corners behind a
+   glass card. It inherits nothing from the shell on purpose — sharing one base
+   between the two is how a sidebar ends up on the login page. */
+.standalone-layout {
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  padding: var(--space-5);
+  position: relative;
+  overflow: hidden;
+}
+
+.standalone-layout::before {
+  content: '';
+  position: absolute;
+  top: -128px;
+  right: -128px;
+  width: 384px;
+  height: 384px;
+  background: var(--color-standalone-blob1);
+  border-radius: var(--radius-chip);
+  filter: blur(50px);
+}
+
+.standalone-layout::after {
+  content: '';
+  position: absolute;
+  bottom: -128px;
+  left: -128px;
+  width: 384px;
+  height: 384px;
+  background: var(--color-standalone-blob2);
+  border-radius: var(--radius-chip);
+  filter: blur(50px);
+}
+
+/* The card a standalone page centres. Sized here rather than inline so a
+   project can widen it in one place. */
+.standalone-card {
+  width: 100%;
+  max-width: 480px;
+  align-self: center;
+}
+
+/* --- 4. Page header, eyebrows & breadcrumbs --- */
+.page-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-6);
+}
+
+/* the title column; the actions sit beside it and wrap under it when narrow.
+   Defined here, not in the optional grid compat sheet, so the shell's page
+   header lays out correctly on a fresh install. */
+.page-header-content {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-brand-teal);
+  text-transform: uppercase;
+  letter-spacing: 3px;
+  margin-bottom: var(--space-1);
+}
+
+.page-header h1,
+.page-header .page-title {
+  font-size: 30px;
+  font-weight: 900;
+  color: var(--color-brand);
+  letter-spacing: -0.75px;
+  line-height: 1.2;
+  margin: 0;
+}
+
+/* Breadcrumbs are opt-in: install them only where the navigation is
+   genuinely hierarchical. .breadcrumb-title and .page-title are the same
+   element — a page has one or the other, never both. */
+.breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-6);
+}
+
+.breadcrumb-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.breadcrumb-nav {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-wrap: wrap;
+}
+
+.breadcrumb-nav a,
+.breadcrumb-nav span {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+}
+
+.breadcrumb-nav .breadcrumb-current {
+  color: var(--color-brand-dark);
+}
+
+.breadcrumb-nav .breadcrumb-sep {
+  padding: 0 var(--space-2);
+  color: var(--color-text-faint);
+}
+
+.breadcrumb-title {
+  font-size: 30px;
+  font-weight: 900;
+  color: var(--color-brand);
+  letter-spacing: -0.75px;
+}
+
+/* --- 5. Cards (glass) --- */
+.card {
+  background: var(--color-card);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid var(--color-card-border);
+  border-radius: var(--radius-card);
+  box-shadow: 0 25px 50px -12px var(--color-shadow);
+}
+
+/* both arms: Safari shipped -webkit-backdrop-filter for nine years before the
+   unprefixed property, and a one-armed query sends every one of those versions
+   down the fallback path -- opaque surface UNDER a blur that works. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .card {
+    background: var(--color-card-opaque);
+  }
+  .topbar {
+    background: var(--color-surface);
+  }
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+/* backdrop-filter gives every card its own stacking context, trapping open
+   dropdown and searchable-select menus beneath later sibling cards; lift the
+   card while a menu inside it is open. A React menu escapes the same trap by
+   rendering into a portal instead -- see reference/third-party-widgets.md. */
+.card:has(.dropdown-menu.show),
+.card:has(.searchable-select.open) {
+  z-index: 10;
+}
+
+/* the same stacking context also traps position:fixed modals rendered inside
+   a card (a confirm dialog next to the thing it acts on): they overlay the
+   card instead of the viewport, beneath the body-level backdrop. Drop the blur
+   while one is open so the modal escapes to the viewport. */
+.card:has(.modal.show) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 20px var(--space-5);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.card-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-text-heading);
+  letter-spacing: -0.45px;
+  margin: 0;
+}
+
+.card-subtitle {
+  font-size: 13px;
+  color: var(--color-text-muted);
+  margin: 0;
+}
+
+.card-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.card-body {
+  padding: var(--space-5);
+  flex: 1;
+}
+
+.card-footer {
+  padding: var(--space-4) var(--space-5);
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-subtle);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+}
+
+.card-group {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.card-group.flex-column {
+  flex-direction: column;
+}
+
+.card-header-tabs {
+  margin: -8px 0;
+}
+
+.card-img-top {
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
+  background-size: cover;
+  background-position: center;
+}
+
+/* --- 6. Buttons --- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  border: 1px solid transparent;
+  font-family: inherit;
+  text-align: center;
+  background: var(--color-btn-cancel-bg);
+  color: var(--color-btn-cancel-text);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: var(--color-btn-cancel-hover);
+  color: var(--color-btn-cancel-text);
+}
+
+.btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.btn-primary {
+  background-color: var(--color-btn-primary-bg);
+  color: var(--color-btn-primary-text);
+  font-weight: 700;
+  box-shadow: 0 10px 15px -3px var(--color-shadow-md), 0 4px 6px -4px var(--color-shadow-md);
+}
+
+.btn-primary:hover {
+  background-color: var(--color-btn-primary-hover);
+  color: var(--color-btn-primary-text);
+  box-shadow: 0 20px 25px -5px var(--color-shadow-lg), 0 8px 10px -6px var(--color-shadow-lg);
+}
+
+.btn-secondary,
+.btn-default {
+  background-color: transparent;
+  color: var(--color-brand-dark);
+  border: 1px solid var(--color-border);
+}
+
+.btn-secondary:hover,
+.btn-default:hover {
+  background-color: var(--color-btn-secondary-hover);
+  border-color: var(--color-text-faint);
+  color: var(--color-brand-dark);
+}
+
+.btn-cancel {
+  background-color: var(--color-btn-cancel-bg);
+  color: var(--color-btn-cancel-text);
+}
+
+.btn-cancel:hover {
+  background-color: var(--color-btn-cancel-hover);
+}
+
+.btn-danger {
+  background-color: var(--color-danger);
+  color: var(--color-on-danger);
+}
+
+.btn-danger:hover {
+  background-color: var(--color-danger-hover);
+  color: var(--color-on-danger);
+}
+
+.btn-success {
+  background-color: var(--color-btn-success-bg);
+  color: var(--color-btn-success-text);
+}
+
+.btn-success:hover {
+  background-color: var(--color-btn-success-hover);
+  color: var(--color-btn-success-text);
+}
+
+.btn-info {
+  background-color: transparent;
+  color: var(--color-link);
+  border: 1px solid var(--color-brand-indigo);
+}
+
+.btn-info:hover {
+  background-color: var(--color-surface-active);
+  color: var(--color-brand-dark);
+}
+
+.btn-sm {
+  padding: 6px var(--space-3);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+
+.btn-sm svg {
+  width: 14px;
+  height: 14px;
+}
+
+.btn-outline-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: var(--space-2) 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1.1px;
+  color: var(--color-text);
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.btn-outline-sm:hover {
+  background: var(--color-btn-secondary-hover);
+  border-color: var(--color-text-faint);
+}
+
+/* Ghost icon button: an icon-only action with no chrome until hover. */
+.btn-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-action:hover {
+  background: var(--color-surface-active);
+  color: var(--color-brand-dark);
+}
+
+.btn-action svg {
+  width: 20px;
+  height: 20px;
+}
+
+.btn-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.btn:disabled,
+.btn.disabled,
+.btn-outline-sm:disabled,
+.btn-action:disabled,
+.toolbar-btn:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* Returns to the parent resource, not history.back(). */
+.btn-go-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 9px 17px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  background: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  font-family: inherit;
+}
+
+.btn-go-back:hover {
+  background: var(--color-border-subtle);
+  color: var(--color-brand-dark);
+}
+
+.btn-go-back svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* --- 7. Badges --- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-badge);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  background: var(--color-badge-slate-bg);
+  color: var(--color-badge-slate-text);
+  line-height: 1.6;
+}
+
+.badge-sm {
+  padding: 1px 6px;
+  font-size: 9px;
+}
+
+.badge-mint    { background: var(--color-badge-mint-bg);   color: var(--color-badge-mint-text); }
+.badge-amber   { background: var(--color-badge-amber-bg);  color: var(--color-badge-amber-text); }
+.badge-slate   { background: var(--color-badge-slate-bg);  color: var(--color-badge-slate-text); }
+.badge-red     { background: var(--color-badge-red-bg);    color: var(--color-badge-red-text); }
+.badge-indigo  { background: var(--color-badge-indigo-bg); color: var(--color-badge-indigo-text); }
+.badge-purple  { background: var(--color-badge-purple-bg); color: var(--color-badge-purple-text); }
+
+/* severity badges (values emitted by the severity_color template filter) */
+.badge-locked  { background: var(--color-badge-locked-bg); color: var(--color-badge-locked-text); }
+
+.sev-critical { background: var(--color-sev-critical-bg); color: var(--color-sev-critical-text); }
+.sev-high     { background: var(--color-sev-high-bg);     color: var(--color-sev-high-text); }
+.sev-medium   { background: var(--color-sev-medium-bg);   color: var(--color-sev-medium-text); }
+.sev-low      { background: var(--color-sev-low-bg);      color: var(--color-sev-low-text); }
+.sev-minimal  { background: var(--color-sev-minimal-bg);  color: var(--color-sev-minimal-text); }
+
+/* --- 8. Tables --- */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table thead {
+  background: var(--color-surface-subtle);
+}
+
+.table th {
+  padding: var(--space-3) var(--space-5);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  text-align: left;
+  border: none;
+}
+
+.table td {
+  padding: var(--space-4) var(--space-5);
+  font-size: 14px;
+  color: var(--color-text-secondary);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.table tbody tr {
+  transition: background 0.15s ease;
+}
+
+.table tbody tr:hover {
+  background: var(--color-surface-hover);
+}
+
+.table-vcenter th,
+.table-vcenter td {
+  vertical-align: middle;
+}
+
+.table-responsive {
+  overflow-x: auto;
+}
+
+.table-condensed td,
+.table-condensed th {
+  padding: 10px var(--space-4);
+}
+
+.table-bordered {
+  border: 1px solid var(--color-border-subtle);
+}
+
+.table-bordered td,
+.table-bordered th {
+  border: 1px solid var(--color-border-subtle);
+}
+
+/* eyebrow-styled group header row inside tables */
+.table .table-group-header td {
+  background: var(--color-surface-subtle);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  padding: 10px var(--space-5);
+}
+
+/* --- 9. Forms --- */
+.form-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-text);
+  text-transform: uppercase;
+  letter-spacing: 2.2px;
+  margin-bottom: var(--space-2);
+}
+
+.form-control,
+.form-select {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius);
+  font-size: 15px;
+  font-family: inherit;
+  color: var(--color-text);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  appearance: none;
+}
+
+textarea.form-control {
+  min-height: 80px;
+}
+
+.form-control:focus,
+.form-select:focus {
+  border-color: var(--color-brand-indigo);
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+.form-control::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.form-control:disabled,
+.form-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.form-select {
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M1.5 2l4.5 4.5L10.5 2'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 11px 9px;
+  cursor: pointer;
+}
+
+[data-theme="dark"] .form-select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%23a3a8c0' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M1.5 2l4.5 4.5L10.5 2'/></svg>");
+}
+
+select.form-select option {
+  background-color: var(--color-surface);
+  color: var(--color-text);
+}
+
+.form-control-plaintext {
+  display: block;
+  width: 100%;
+  padding: 10px 0;
+  font-size: 15px;
+  color: var(--color-text);
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.form-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.form-check-input {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--color-brand-indigo);
+  flex-shrink: 0;
+}
+
+.form-check-label {
+  color: var(--color-text-secondary);
+}
+
+.form-check-description {
+  display: block;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.form-switch .form-check-input {
+  width: 32px;
+  height: 18px;
+  appearance: none;
+  background: var(--color-bar-bg);
+  border-radius: 9px;
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+/* the knob is the on-colour of the solid indigo track: white in both themes */
+.form-switch .form-check-input::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-btn-primary-text);
+  transition: left 0.15s ease;
+}
+
+.form-switch .form-check-input:checked {
+  background: var(--color-brand-indigo);
+}
+
+.form-switch .form-check-input:checked::after {
+  left: 16px;
+}
+
+.form-text {
+  font-size: 12px;
+  color: var(--color-text-muted);
+  margin-top: 6px;
+}
+
+.form-range {
+  width: 100%;
+  accent-color: var(--color-brand-indigo);
+  cursor: pointer;
+}
+
+.input-group {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+}
+
+.input-group > .form-control,
+.input-group > .form-select {
+  flex: 1 1 auto;
+  width: 1%;
+}
+
+.input-group-text {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  background: var(--color-input-bg-alt);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.input-group > :not(:first-child) {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.input-group > :not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.input-icon {
+  position: relative;
+}
+
+.input-icon .form-control {
+  padding-right: 36px;
+}
+
+.input-icon-addon {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-faint);
+  pointer-events: none;
+  display: flex;
+}
+
+.input-icon-addon svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Pill radio/checkbox group. */
+.form-selectgroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.form-selectgroup-item {
+  position: relative;
+}
+
+.form-selectgroup-input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+}
+
+.form-selectgroup-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  background: var(--color-surface-subtle);
+}
+
+.form-selectgroup-input:checked + .form-selectgroup-label {
+  border-color: var(--color-brand-indigo);
+  color: var(--color-link);
+  background: var(--color-surface-active);
+}
+
+/* Searchable select: the dependency-free enhancement in searchable-select.js.
+   The native <select> stays in the DOM (.ss-native) and remains the form
+   value, so serialization, change listeners and select.value keep working;
+   .ss-control / .ss-menu are the visible replacement. These rules live in the
+   core stylesheet rather than a page bundle so a page that links only this file
+   still gets them.
+
+   The native element is clipped, not display:none: a display:none <select
+   required> still blocks submission, but the browser cannot focus it or show
+   its message, so the form just refuses to submit with no explanation. The
+   script takes it out of the tab order and forwards its "invalid" event to
+   the replacement (.ss-invalid, below). */
+select.ss-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  border: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.searchable-select {
+  position: relative;
+  width: 100%;
+}
+
+.ss-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  min-height: 43px;
+  padding: var(--space-2) 36px var(--space-2) 14px;
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius);
+  font-size: 15px;
+  color: var(--color-text);
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ss-control:focus,
+.searchable-select.open .ss-control {
+  border-color: var(--color-brand-indigo);
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+.ss-control.ss-disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* a required select left empty at submit; the message under it is the
+   .invalid-feedback block the script inserts. Focus stays visible on the red
+   field: the border deepens to the text red, the ring takes the border red. */
+.ss-control.ss-invalid {
+  border-color: var(--color-error-border);
+}
+
+.ss-control.ss-invalid:focus,
+.searchable-select.open .ss-control.ss-invalid {
+  border-color: var(--color-error-text);
+  box-shadow: 0 0 0 3px var(--color-error-border);
+}
+
+.ss-values {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ss-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.ss-caret {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  transition: transform 0.15s ease;
+}
+
+.searchable-select.open .ss-caret {
+  transform: translateY(-50%) rotate(180deg);
+}
+
+.ss-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 9px;
+  border-radius: var(--radius);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  background: var(--color-badge-indigo-bg);
+  color: var(--color-badge-indigo-text);
+}
+
+.ss-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.ss-chip-x:hover {
+  opacity: 1;
+  background: var(--color-surface-active);
+}
+
+.ss-menu {
+  position: absolute;
+  z-index: 1055;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  background: var(--color-card-opaque);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: 0 10px 30px -5px var(--color-shadow-lg);
+  overflow: hidden;
+}
+
+.searchable-select.ss-above .ss-menu {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
+.ss-search-wrap {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.ss-search {
+  width: 100%;
+  padding: 6px 10px;
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius);
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text);
+  outline: none;
+}
+
+.ss-search:focus {
+  border-color: var(--color-brand-indigo);
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+.ss-search::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.ss-options {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: var(--space-1);
+}
+
+.ss-group {
+  padding: var(--space-2) 10px var(--space-1);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--color-text-faint);
+}
+
+.ss-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  font-size: 14px;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.ss-option.active {
+  background: var(--color-surface-active);
+}
+
+.ss-option.selected {
+  color: var(--color-link);
+  font-weight: 600;
+}
+
+.ss-option.disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ss-option .ss-check {
+  display: flex;
+  flex-shrink: 0;
+  visibility: hidden;
+}
+
+.ss-option.selected .ss-check {
+  visibility: visible;
+}
+
+.ss-option-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ss-empty {
+  padding: 10px 14px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+/* django form errors */
+.invalid-feedback {
+  color: var(--color-error-text);
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-error-bg);
+  border: 1px solid var(--color-error-border);
+  border-radius: var(--radius);
+  margin: var(--space-2) 0 0;
+  display: block;
+}
+
+.is-invalid {
+  border-color: var(--color-error-border);
+}
+
+.form-actions {
+  display: flex;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+}
+
+/* --- 10. Alerts & notifications --- */
+
+/* .alert is an inline notification (lock banner, builtin banner, form
+   messages). Django messages toasts add .alert-toast on top. */
+.alert {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-card);
+  font-size: 14px;
+  margin-bottom: var(--space-4);
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+  border: 1px solid var(--color-info-border);
+}
+
+.alert p {
+  margin: 0;
+}
+
+.alert svg {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}
+
+.alert-info {
+  background: var(--color-info-bg);
+  color: var(--color-info-text);
+  border-color: var(--color-info-border);
+}
+
+.alert-success {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  border-color: var(--color-success-border);
+}
+
+.alert-success svg {
+  color: var(--color-success-icon);
+}
+
+.alert-warning,
+.alert-locked {
+  background: var(--color-warning-bg);
+  color: var(--color-warning-text);
+  border-color: var(--color-warning-border);
+}
+
+.alert-danger,
+.alert-error {
+  background: var(--color-error-bg);
+  color: var(--color-error-text-dark);
+  border-color: var(--color-error-border);
+}
+
+.alert .btn-close {
+  margin-left: auto;
+}
+
+/* The fixed top-right column the toasts stack in. Each toast used to be
+   position:fixed at the same offset, so two messages on one response drew on
+   top of each other; the container stacks them instead. */
+.toast-stack {
+  position: fixed;
+  top: 80px;
+  right: var(--space-6);
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-3);
+  max-width: 400px;
+  pointer-events: none;
+}
+
+/* fixed top-right toast (Django messages). A lone .alert-toast still places
+   itself; inside .toast-stack the container does the placing. */
+.alert-toast {
+  position: fixed;
+  right: 32px;
+  top: 80px;
+  transform: translateX(120%);
+  opacity: 0;
+  box-shadow: 0 10px 30px var(--color-alert-shadow);
+  max-width: 400px;
+  width: auto;
+  pointer-events: none;
+  user-select: none;
+  animation: slideInRight 5s forwards;
+  z-index: 9999;
+  left: auto;
+  margin: 0;
+}
+
+.toast-stack > .alert-toast {
+  position: relative;
+  top: auto;
+  right: auto;
+  max-width: 100%;
+}
+
+/* The toast dismisses itself with the animation, so a user who asked for
+   reduced motion must still see it appear and go: shorten it, never remove it. */
+@media (prefers-reduced-motion: reduce) {
+  .alert-toast {
+    animation-duration: 6s;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@keyframes slideInRight {
+  0%   { transform: translateX(120%); opacity: 0; }
+  10%  { transform: translateX(0);    opacity: 1; }
+  80%  { transform: translateX(0);    opacity: 1; }
+  100% { transform: translateX(120%); opacity: 0; }
+}
+
+/* --- 11. List groups --- */
+.list-group {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-card);
+}
+
+.list-group-item {
+  display: block;
+  padding: 14px var(--space-5);
+  border-top: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  background: transparent;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+  text-align: inherit;
+  width: 100%;
+}
+
+.list-group-item:first-child {
+  border-top: none;
+}
+
+.list-group-item-action:hover,
+a.list-group-item:hover,
+button.list-group-item:hover {
+  background: var(--color-surface-hover);
+}
+
+.list-group-item-action {
+  cursor: pointer;
+}
+
+.list-group-item.active {
+  background: var(--color-surface-active);
+  color: var(--color-link);
+  box-shadow: inset 3px 0 0 var(--color-brand-active);
+}
+
+.list-group-header {
+  padding: 10px var(--space-5);
+  background: var(--color-surface-subtle);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.list-group-header:first-child {
+  border-top: none;
+}
+
+/* --- 12. Misc components --- */
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--color-border);
+  background: var(--color-user-bg) no-repeat center / cover;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--color-brand-dark);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.avatar-sm {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-card);
+  font-size: 10px;
+}
+
+.spinner-border {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  border: 3px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spinner-border 0.75s linear infinite;
+  vertical-align: -0.125em;
+}
+
+@keyframes spinner-border {
+  to { transform: rotate(360deg); }
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.datagrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
+.datagrid-title {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--color-text-faint);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  margin-bottom: var(--space-1);
+}
+
+.datagrid-content {
+  font-size: 14px;
+  color: var(--color-text);
+}
+
+.empty {
+  text-align: center;
+  padding: 48px var(--space-5);
+  color: var(--color-text-faint);
+  font-size: 14px;
+}
+
+.empty-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+
+.empty-subtitle {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.dropzone {
+  border: 2px dashed var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.dropzone:hover,
+.dropzone.dz-drag-hover {
+  border-color: var(--color-brand-indigo);
+}
+
+.dropzone-msg-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+}
+
+.dropzone-msg-desc {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* Progress / capacity bar. The fill hues differ per theme because a fill is a
+   graphical object and needs 3:1 against its own track: the light track is pale
+   so the fills darken, the dark track is dark so they stay bright. The -text
+   tokens are the matching label colours, which need 4.5:1 against the page. */
+.progress {
+  height: var(--space-2);
+  background: var(--color-bar-bg);
+  border-radius: var(--radius-badge);
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  background: var(--color-bar-green);
+  transition: width 0.15s ease;
+}
+
+.progress-bar-amber { background: var(--color-bar-amber); }
+.progress-bar-red   { background: var(--color-bar-red); }
+
+.progress-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-bar-green-text);
+}
+
+.progress-label-amber { color: var(--color-bar-amber-text); }
+.progress-label-red   { color: var(--color-bar-red-text); }
+
+/* Tooltip. The surface is the heading navy in light and a raised grey in dark;
+   --color-tooltip-text is the light-on-dark label in both themes. */
+.tooltip {
+  position: absolute;
+  z-index: 1070;
+  max-width: 260px;
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-tooltip-bg);
+  color: var(--color-tooltip-text);
+  border-radius: var(--radius);
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: 0 10px 30px -5px var(--color-shadow-lg);
+}
+
+/* The icon medallion on a standalone confirmation or error page. */
+.standalone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-chip);
+  background: var(--color-confirm-icon-bg);
+  color: var(--color-confirm-icon);
+  margin-bottom: var(--space-4);
+}
+
+.standalone-icon svg {
+  width: 32px;
+  height: 32px;
+}
+
+.standalone-icon-error {
+  background: transparent;
+  color: var(--color-error-page-icon);
+}
+
+/* --- 13. Info panel --- */
+/* Pastel information panel: a quieter alternative to .alert-info. */
+.panel-info {
+  background: var(--color-info-bg);
+  border: 1px solid var(--color-info-border);
+  border-radius: var(--radius-card);
+  padding: var(--space-4);
+  color: var(--color-info-text);
+  font-size: 14px;
+}
+
+.panel-info svg {
+  color: var(--color-info-text);
+}
+
+/* --- 14. Login page (optional) --- */
+
+/* Install only on a project that has its own login page. The top bar is the
+   one gradient the system sanctions; it is a token, so a project that wants a
+   flat bar redefines --color-login-bar to a solid colour and changes nothing
+   else. */
+.login-top-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--color-login-bar);
+}
+
+.login-card {
+  max-width: 480px;
+  width: 100%;
+  padding: 57px 57px 49px;
+  position: relative;
+  z-index: 1;
+}
+
+.login-header {
+  margin-bottom: 40px;
+}
+
+.login-header h2 {
+  font-size: 24px;
+  font-weight: 900;
+  color: var(--color-text);
+  letter-spacing: -0.6px;
+  margin-bottom: var(--space-2);
+}
+
+.login-header-bar {
+  width: 48px;
+  height: 4px;
+  background: var(--color-login-bar-accent);
+  border-radius: var(--radius-chip);
+}
+
+.login-brand {
+  text-align: center;
+  margin-bottom: 40px;
+}
+
+.login-brand-logo {
+  max-width: 200px;
+  height: auto;
+  margin: 0 auto var(--space-4);
+  display: block;
+}
+
+.login-brand h1 {
+  font-size: 30px;
+  font-weight: 800;
+  color: var(--color-brand);
+  letter-spacing: -1.5px;
+  margin-bottom: var(--space-1);
+}
+
+.login-brand p {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.35px;
+}
+
+.login-form-group {
+  margin-bottom: var(--space-5);
+}
+
+.login-form-group label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 2.2px;
+  margin-bottom: var(--space-2);
+}
+
+.login-input-wrapper {
+  position: relative;
+}
+
+.login-input-wrapper input {
+  width: 100%;
+  padding: var(--space-4) var(--space-4) var(--space-4) 44px;
+  background: var(--color-input-bg);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius);
+  font-size: 16px;
+  font-family: inherit;
+  color: var(--color-text);
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.login-input-wrapper input:focus {
+  border-color: var(--color-brand-indigo);
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+.login-input-wrapper input::placeholder {
+  color: var(--color-text-placeholder);
+}
+
+.login-input-wrapper .input-icon {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-faint);
+}
+
+.login-submit {
+  width: 100%;
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-btn-primary-bg);
+  color: var(--color-btn-primary-text);
+  border: none;
+  border-radius: var(--radius);
+  font-size: 14px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 2.8px;
+  cursor: pointer;
+  font-family: inherit;
+  box-shadow: 0 20px 25px -5px var(--color-shadow-btn), 0 8px 10px -6px var(--color-shadow-btn);
+  transition: all 0.15s ease;
+}
+
+.login-submit:hover {
+  background: var(--color-btn-primary-hover);
+}
+
+/* --- 15. Theme toggle & logo swap --- */
+.theme-toggle {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--color-text-muted);
+  transition: all 0.15s ease;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.theme-toggle:hover {
+  background: var(--color-surface-active);
+  color: var(--color-brand-dark);
+}
+
+.theme-toggle svg {
+  width: 16px;
+  height: 16px;
+}
+
+.theme-toggle .icon-moon { display: block; }
+.theme-toggle .icon-sun  { display: none; }
+
+[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
+[data-theme="dark"] .theme-toggle .icon-sun  { display: block; }
+
+.logo-dark { display: none; }
+[data-theme="dark"] .logo-light { display: none; }
+[data-theme="dark"] .logo-dark  { display: block; }
+
+/* --- 16. Responsive --- */
+
+/* hamburger + backdrop for the off-canvas sidebar; shown only below 1024px */
+.sidebar-toggle {
+  display: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.sidebar-toggle:hover {
+  background: var(--color-surface-active);
+  color: var(--color-brand-dark);
+}
+
+.sidebar-toggle svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* The scrim layer. 1040 keeps it above .fixed-top / .fixed-bottom (1030 in
+   crystalline-bootstrap.css) and below the panel it dims. */
+.sidebar-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--color-backdrop);
+  z-index: 1040;
+}
+
+/* the chip is only interactive when it opens the logout dropdown */
+span.topbar-user-chip {
+  cursor: default;
+}
+
+@media (max-width: 1024px) {
+  /* the sidebar is the only navigation: collapse it off-canvas instead of
+     removing it, and let the topbar hamburger slide it in as an overlay */
+  .sidebar {
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    z-index: 1045;
+  }
+
+  body.sidebar-open .sidebar {
+    transform: translateX(0);
+    box-shadow: 0 25px 50px -12px var(--color-shadow-lg);
+  }
+
+  body.sidebar-open .sidebar-backdrop {
+    display: block;
+  }
+
+  .sidebar-toggle {
+    display: flex;
+  }
+
+  .main-content {
+    margin-left: 0;
+  }
+
+  .topbar {
+    left: 0;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 768px) {
+  .main-content-inner {
+    padding: var(--space-5) var(--space-4);
+  }
+
+  .topbar {
+    padding: 0 var(--space-4);
+  }
+}
+
+/* --- 17. Print --- */
+
+/* The shell is fixed and offset; without these resets every printed page
+   carries an empty 256px left gutter and a 64px top gap, and the glass cards
+   print as grey haze. */
+@media print {
+  .d-print-none {
+    display: none !important;
+  }
+
+  .app-shell {
+    display: block;
+  }
+
+  .main-content {
+    margin-left: 0;
+    padding-top: 0;
+  }
+
+  .main-content-inner {
+    padding: 0;
+    max-width: none;
+  }
+
+  .card {
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--color-card-opaque);
+    border-color: var(--color-border);
+    break-inside: avoid;
+  }
+
+  /* tinted badges and alerts carry meaning; keep their fill */
+  .badge,
+  .alert {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* --- 18. Project extensions --- */
+
+/* Project-specific rules go here and nowhere else. Every colour is a
+   var(--color-*); spacing and radii on the scale are var(--space-*) and
+   var(--radius*), and only off-scale geometry stays a px literal. A new colour
+   is a new token in tokens.css, defined in BOTH :root and [data-theme="dark"]
+   and named --color-<domain>-<role>. */
