@@ -44,7 +44,32 @@ class PreferencesService:
         previous = await self._repository.get_preferences()
         previous_theme = previous.theme.value if previous is not None else None
 
-        saved = await self._repository.upsert_theme(validated, datetime.now(UTC))
+        try:
+            saved = await self._repository.upsert_theme(
+                validated,
+                datetime.now(UTC),
+                commit=False,
+            )
+
+            if self._audit_service is not None and previous_theme != saved.theme.value:
+                await self._audit_service.record_event(
+                    event_type="preferences.theme_updated",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="app_preferences",
+                    resource_id="default",
+                    metadata={
+                        "previous_theme": previous_theme or ThemePreference.SYSTEM.value,
+                        "theme": saved.theme.value,
+                    },
+                    commit=False,
+                )
+
+            await self._repository.commit()
+        except Exception:
+            await self._repository.rollback()
+            raise
 
         logger.info(
             "Application theme preference updated",
@@ -53,20 +78,6 @@ class PreferencesService:
                 "previous_theme": previous_theme,
             },
         )
-
-        if self._audit_service is not None and previous_theme != saved.theme.value:
-            await self._audit_service.record_event(
-                event_type="preferences.theme_updated",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="app_preferences",
-                resource_id="default",
-                metadata={
-                    "previous_theme": previous_theme or ThemePreference.SYSTEM.value,
-                    "theme": saved.theme.value,
-                },
-            )
 
         return saved
 

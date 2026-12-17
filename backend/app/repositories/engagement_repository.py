@@ -67,6 +67,8 @@ class EngagementRepository(Protocol):
 
     async def commit(self) -> None: ...
 
+    async def rollback(self) -> None: ...
+
 
 class SQLAlchemyEngagementRepository:
     """SQLAlchemy 2.x implementation of `EngagementRepository`."""
@@ -161,3 +163,6 @@ class SQLAlchemyEngagementRepository:
 
     async def commit(self) -> None:
         await self._session.commit()
+
+    async def rollback(self) -> None:
+        await self._session.rollback()

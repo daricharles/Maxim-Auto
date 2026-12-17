@@ -88,6 +88,8 @@ class AuthorizationRepository(Protocol):
 
     async def commit(self) -> None: ...
 
+    async def rollback(self) -> None: ...
+
 
 class SQLAlchemyAuthorizationRepository:
     """SQLAlchemy 2.x implementation of `AuthorizationRepository`."""
@@ -213,3 +215,6 @@ class SQLAlchemyAuthorizationRepository:
 
     async def commit(self) -> None:
         await self._session.commit()
+
+    async def rollback(self) -> None:
+        await self._session.rollback()

@@ -77,33 +77,37 @@ class TargetService:
         cleaned_desc = _clean_optional_description(description)
         canonical_value = canonicalize_target_value(target_type, value)
 
-        record = await self._target_repository.create(
-            engagement_id=engagement_id,
-            name=cleaned_name,
-            target_type=target_type,
-            value=canonical_value,
-            description=cleaned_desc,
-            now=datetime.now(UTC),
-            commit=False,
-        )
-
-        if self._audit_service is not None:
-            await self._audit_service.record_event(
-                event_type="target.created",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="target",
-                resource_id=record.id,
-                metadata={
-                    "engagement_id": record.engagement_id,
-                    "target_type": record.target_type.value,
-                    "value": record.value,
-                },
+        try:
+            record = await self._target_repository.create(
+                engagement_id=engagement_id,
+                name=cleaned_name,
+                target_type=target_type,
+                value=canonical_value,
+                description=cleaned_desc,
+                now=datetime.now(UTC),
                 commit=False,
             )
 
-        await self._target_repository.commit()
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="target.created",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="target",
+                    resource_id=record.id,
+                    metadata={
+                        "engagement_id": record.engagement_id,
+                        "target_type": record.target_type.value,
+                        "value": record.value,
+                    },
+                    commit=False,
+                )
+
+            await self._target_repository.commit()
+        except Exception:
+            await self._target_repository.rollback()
+            raise
         logger.info(
             "Target created",
             extra={
@@ -171,35 +175,39 @@ class TargetService:
         if description_provided and cleaned_desc != existing.description:
             changed_fields.append("description")
 
-        updated = await self._target_repository.update_for_engagement(
-            engagement_id,
-            target_id,
-            name=cleaned_name,
-            description=cleaned_desc,
-            description_provided=description_provided,
-            updated_at=datetime.now(UTC),
-            commit=False,
-        )
-        if updated is None:
-            raise NotFoundError("Target not found.")
-
-        if self._audit_service is not None:
-            await self._audit_service.record_event(
-                event_type="target.updated",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="target",
-                resource_id=updated.id,
-                metadata={
-                    "engagement_id": updated.engagement_id,
-                    "target_type": updated.target_type.value,
-                    "changed_fields": changed_fields,
-                },
+        try:
+            updated = await self._target_repository.update_for_engagement(
+                engagement_id,
+                target_id,
+                name=cleaned_name,
+                description=cleaned_desc,
+                description_provided=description_provided,
+                updated_at=datetime.now(UTC),
                 commit=False,
             )
+            if updated is None:
+                raise NotFoundError("Target not found.")
 
-        await self._target_repository.commit()
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="target.updated",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="target",
+                    resource_id=updated.id,
+                    metadata={
+                        "engagement_id": updated.engagement_id,
+                        "target_type": updated.target_type.value,
+                        "changed_fields": changed_fields,
+                    },
+                    commit=False,
+                )
+
+            await self._target_repository.commit()
+        except Exception:
+            await self._target_repository.rollback()
+            raise
         logger.info(
             "Target updated",
             extra={

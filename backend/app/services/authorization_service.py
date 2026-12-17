@@ -95,37 +95,41 @@ class AuthorizationService:
         utc_until = _normalize_optional_utc(valid_until)
         _validate_window(utc_from, utc_until)
 
-        record = await self._authorization_repository.create(
-            engagement_id=engagement_id,
-            authorization_reference=cleaned_ref,
-            authorized_by=cleaned_by,
-            valid_from=utc_from,
-            valid_until=utc_until,
-            notes=cleaned_notes,
-            now=datetime.now(UTC),
-            commit=False,
-        )
-
-        if self._audit_service is not None:
-            # Record minimal non-sensitive metadata (never log notes or document contents).
-            await self._audit_service.record_event(
-                event_type="authorization.created",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="authorization_record",
-                resource_id=record.id,
-                metadata={
-                    "engagement_id": record.engagement_id,
-                    "has_reference": record.authorization_reference is not None,
-                    "has_approver": record.authorized_by is not None,
-                    "has_valid_from": record.valid_from is not None,
-                    "has_valid_until": record.valid_until is not None,
-                },
+        try:
+            record = await self._authorization_repository.create(
+                engagement_id=engagement_id,
+                authorization_reference=cleaned_ref,
+                authorized_by=cleaned_by,
+                valid_from=utc_from,
+                valid_until=utc_until,
+                notes=cleaned_notes,
+                now=datetime.now(UTC),
                 commit=False,
             )
 
-        await self._authorization_repository.commit()
+            if self._audit_service is not None:
+                # Record minimal non-sensitive metadata (never log notes or document contents).
+                await self._audit_service.record_event(
+                    event_type="authorization.created",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="authorization_record",
+                    resource_id=record.id,
+                    metadata={
+                        "engagement_id": record.engagement_id,
+                        "has_reference": record.authorization_reference is not None,
+                        "has_approver": record.authorized_by is not None,
+                        "has_valid_from": record.valid_from is not None,
+                        "has_valid_until": record.valid_until is not None,
+                    },
+                    commit=False,
+                )
+
+            await self._authorization_repository.commit()
+        except Exception:
+            await self._authorization_repository.rollback()
+            raise
         logger.info(
             "Authorization record created",
             extra={
@@ -233,43 +237,47 @@ class AuthorizationService:
         if notes_provided and cleaned_notes != existing.notes:
             changed_fields.append("notes")
 
-        updated = await self._authorization_repository.update_for_engagement(
-            engagement_id,
-            authorization_id,
-            authorization_reference=cleaned_ref,
-            authorization_reference_provided=authorization_reference_provided,
-            authorized_by=cleaned_by,
-            authorized_by_provided=authorized_by_provided,
-            valid_from=effective_from,
-            valid_from_provided=valid_from_provided,
-            valid_until=effective_until,
-            valid_until_provided=valid_until_provided,
-            notes=cleaned_notes,
-            notes_provided=notes_provided,
-            updated_at=datetime.now(UTC),
-            commit=False,
-        )
-        if updated is None:
-            raise NotFoundError("Authorization record not found.")
-
-        if self._audit_service is not None:
-            await self._audit_service.record_event(
-                event_type="authorization.updated",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="authorization_record",
-                resource_id=updated.id,
-                metadata={
-                    "engagement_id": updated.engagement_id,
-                    "changed_fields": changed_fields,
-                    "has_valid_from": updated.valid_from is not None,
-                    "has_valid_until": updated.valid_until is not None,
-                },
+        try:
+            updated = await self._authorization_repository.update_for_engagement(
+                engagement_id,
+                authorization_id,
+                authorization_reference=cleaned_ref,
+                authorization_reference_provided=authorization_reference_provided,
+                authorized_by=cleaned_by,
+                authorized_by_provided=authorized_by_provided,
+                valid_from=effective_from,
+                valid_from_provided=valid_from_provided,
+                valid_until=effective_until,
+                valid_until_provided=valid_until_provided,
+                notes=cleaned_notes,
+                notes_provided=notes_provided,
+                updated_at=datetime.now(UTC),
                 commit=False,
             )
+            if updated is None:
+                raise NotFoundError("Authorization record not found.")
 
-        await self._authorization_repository.commit()
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="authorization.updated",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="authorization_record",
+                    resource_id=updated.id,
+                    metadata={
+                        "engagement_id": updated.engagement_id,
+                        "changed_fields": changed_fields,
+                        "has_valid_from": updated.valid_from is not None,
+                        "has_valid_until": updated.valid_until is not None,
+                    },
+                    commit=False,
+                )
+
+            await self._authorization_repository.commit()
+        except Exception:
+            await self._authorization_repository.rollback()
+            raise
         logger.info(
             "Authorization record updated",
             extra={

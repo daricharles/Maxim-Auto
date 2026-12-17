@@ -65,27 +65,31 @@ class EngagementService:
         cleaned_name = _clean_name(name)
         cleaned_desc = _clean_optional_description(description)
 
-        record = await self._repository.create(
-            name=cleaned_name,
-            description=cleaned_desc,
-            status=status,
-            now=datetime.now(UTC),
-            commit=False,
-        )
-
-        if self._audit_service is not None:
-            await self._audit_service.record_event(
-                event_type="engagement.created",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="engagement",
-                resource_id=record.id,
-                metadata={"status": record.status.value},
+        try:
+            record = await self._repository.create(
+                name=cleaned_name,
+                description=cleaned_desc,
+                status=status,
+                now=datetime.now(UTC),
                 commit=False,
             )
 
-        await self._repository.commit()
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="engagement.created",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="engagement",
+                    resource_id=record.id,
+                    metadata={"status": record.status.value},
+                    commit=False,
+                )
+
+            await self._repository.commit()
+        except Exception:
+            await self._repository.rollback()
+            raise
         logger.info(
             "Engagement created",
             extra={"engagement_id": record.id, "status": record.status.value},
@@ -155,37 +159,41 @@ class EngagementService:
         if status_provided and next_status != existing.status:
             changed_fields.append("status")
 
-        updated = await self._repository.update(
-            engagement_id,
-            name=cleaned_name,
-            description=cleaned_desc,
-            description_provided=description_provided,
-            status=next_status,
-            updated_at=datetime.now(UTC),
-            commit=False,
-        )
-        if updated is None:
-            raise NotFoundError("Engagement not found.")
-
-        if self._audit_service is not None:
-            metadata: dict[str, object] = {
-                "changed_fields": changed_fields,
-                "status": updated.status.value,
-            }
-            if existing.status != updated.status:
-                metadata["previous_status"] = existing.status.value
-            await self._audit_service.record_event(
-                event_type="engagement.updated",
-                actor=actor,
-                source=source,
-                outcome=AuditOutcome.SUCCESS,
-                resource_type="engagement",
-                resource_id=updated.id,
-                metadata=metadata,
+        try:
+            updated = await self._repository.update(
+                engagement_id,
+                name=cleaned_name,
+                description=cleaned_desc,
+                description_provided=description_provided,
+                status=next_status,
+                updated_at=datetime.now(UTC),
                 commit=False,
             )
+            if updated is None:
+                raise NotFoundError("Engagement not found.")
 
-        await self._repository.commit()
+            if self._audit_service is not None:
+                metadata: dict[str, object] = {
+                    "changed_fields": changed_fields,
+                    "status": updated.status.value,
+                }
+                if existing.status != updated.status:
+                    metadata["previous_status"] = existing.status.value
+                await self._audit_service.record_event(
+                    event_type="engagement.updated",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="engagement",
+                    resource_id=updated.id,
+                    metadata=metadata,
+                    commit=False,
+                )
+
+            await self._repository.commit()
+        except Exception:
+            await self._repository.rollback()
+            raise
         logger.info(
             "Engagement updated",
             extra={

@@ -37,8 +37,18 @@ class PreferencesRepository(Protocol):
         self,
         theme: ThemePreference,
         updated_at: datetime,
+        *,
+        commit: bool = True,
     ) -> AppPreferencesRecord:
         """Persist the selected theme preference on the singleton preferences row."""
+        ...
+
+    async def commit(self) -> None:
+        """Commit the current transaction."""
+        ...
+
+    async def rollback(self) -> None:
+        """Roll back the current transaction."""
         ...
 
 
@@ -57,6 +67,8 @@ class SQLAlchemyPreferencesRepository:
         self,
         theme: ThemePreference,
         updated_at: datetime,
+        *,
+        commit: bool = True,
     ) -> AppPreferencesRecord:
         utc_now = _normalize_utc(updated_at)
         stmt = select(AppPreferencesModel).where(AppPreferencesModel.id == SINGLETON_PREFERENCES_ID)
@@ -70,21 +82,36 @@ class SQLAlchemyPreferencesRepository:
             )
             self._session.add(row)
             try:
-                await self._session.commit()
+                if commit:
+                    await self._session.commit()
+                    await self._session.refresh(row)
+                else:
+                    await self._session.flush()
             except IntegrityError:
                 # Handle concurrent first-time initialization cleanly.
                 await self._session.rollback()
                 existing = (await self._session.execute(stmt)).scalar_one()
                 existing.theme = theme.value
                 existing.updated_at = utc_now
-                await self._session.commit()
-                await self._session.refresh(existing)
+                if commit:
+                    await self._session.commit()
+                    await self._session.refresh(existing)
+                else:
+                    await self._session.flush()
                 return _to_domain(existing)
-            await self._session.refresh(row)
             return _to_domain(row)
 
         row.theme = theme.value
         row.updated_at = utc_now
-        await self._session.commit()
-        await self._session.refresh(row)
+        if commit:
+            await self._session.commit()
+            await self._session.refresh(row)
+        else:
+            await self._session.flush()
         return _to_domain(row)
+
+    async def commit(self) -> None:
+        await self._session.commit()
+
+    async def rollback(self) -> None:
+        await self._session.rollback()

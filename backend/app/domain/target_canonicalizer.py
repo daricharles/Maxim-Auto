@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from urllib.parse import urlsplit, urlunsplit
+
+import idna
 
 from app.core.exceptions import ValidationAppError
 from app.domain.engagements import TargetType
@@ -33,25 +36,40 @@ MIN_IPV6_CIDR_PREFIX = 64
 ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 
 _ASCII_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_HEX_LITERAL_LABEL_RE = re.compile(r"^0x[0-9a-f]+$")
+_INVALID_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 _FORBIDDEN_HOSTNAME_CHARS = frozenset("*:/?#@\\[]% ")
+_DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
 
 
 def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    return any(
+        ord(ch) < 0x20
+        or ord(ch) == 0x7F
+        or unicodedata.category(ch) in _DISALLOWED_UNICODE_CATEGORIES
+        for ch in value
+    )
 
 
 def _has_control_or_whitespace(value: str) -> bool:
-    return any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in value)
+    return any(
+        ord(ch) < 0x20
+        or ord(ch) == 0x7F
+        or ch.isspace()
+        or unicodedata.category(ch) in _DISALLOWED_UNICODE_CATEGORIES
+        for ch in value
+    )
 
 
 def canonicalize_hostname(raw: str) -> str:
-    """Validate and canonicalize a DNS hostname (with safe IDNA normalization).
+    """Validate and canonicalize a DNS hostname using IDNA2008 / UTS #46 (non-transitional).
 
     Rejects empty values, wildcards, schemes, paths, ports, credentials, IP literals,
-    invalid labels, and control characters without performing DNS resolution.
+    invalid labels, malformed Punycode A-labels, disallowed Unicode code points,
+    invisible format characters, and control characters without performing DNS resolution.
     """
     if _has_control_chars(raw):
-        raise ValidationAppError("Hostname must not contain control characters.")
+        raise ValidationAppError("Hostname must not contain control or invisible characters.")
     cleaned = raw.strip(" ")
     if not cleaned:
         raise ValidationAppError("Hostname must not be empty.")
@@ -78,11 +96,20 @@ def canonicalize_hostname(raw: str) -> str:
     else:
         raise ValidationAppError("IP address literals must use target_type 'ip', not 'hostname'.")
 
-    # Convert internationalized labels safely via IDNA to canonical lowercase ASCII.
+    # Convert internationalized labels via IDNA2008 (UTS #46 non-transitional, STD3 rules).
     try:
-        ascii_host = cleaned.encode("idna").decode("ascii").lower()
-    except UnicodeError as exc:
-        raise ValidationAppError("Hostname is not a valid IDNA DNS name.") from exc
+        ascii_host = (
+            idna.encode(
+                cleaned,
+                uts46=True,
+                transitional=False,
+                std3_rules=True,
+            )
+            .decode("ascii")
+            .lower()
+        )
+    except (idna.IDNAError, UnicodeError) as exc:
+        raise ValidationAppError("Hostname is not a valid IDNA2008 DNS name.") from exc
 
     if not ascii_host or len(ascii_host) > MAX_HOSTNAME_LENGTH:
         raise ValidationAppError("Hostname exceeds maximum DNS length (253 characters).")
@@ -91,9 +118,11 @@ def canonicalize_hostname(raw: str) -> str:
     if any(not label or len(label) > MAX_HOSTNAME_LABEL_LENGTH for label in labels):
         raise ValidationAppError("Hostname contains a label with invalid length.")
 
-    # Reject all-numeric final label (avoids ambiguous decimal IPv4 / non-DNS TLDs).
-    if labels[-1].isdigit():
-        raise ValidationAppError("Hostname must not have an all-numeric top-level label.")
+    # Reject all-numeric or hexadecimal-literal final label (avoids ambiguous IPv4 forms).
+    if labels[-1].isdigit() or _HEX_LITERAL_LABEL_RE.match(labels[-1]):
+        raise ValidationAppError(
+            "Hostname must not have an all-numeric or hexadecimal top-level label."
+        )
 
     for label in labels:
         if not _ASCII_HOSTNAME_LABEL_RE.match(label):
@@ -177,6 +206,8 @@ def canonicalize_url(raw: str) -> str:
         raise ValidationAppError("URL exceeds maximum allowed length.")
     if _has_control_or_whitespace(cleaned):
         raise ValidationAppError("URL must not contain whitespace or control characters.")
+    if "\\" in cleaned:
+        raise ValidationAppError("URL must not contain backslashes.")
 
     try:
         parsed = urlsplit(cleaned)
@@ -196,6 +227,8 @@ def canonicalize_url(raw: str) -> str:
         raise ValidationAppError("URL must not include a client-side fragment (#...).")
     if cleaned.endswith("#"):
         raise ValidationAppError("URL must not include a client-side fragment (#...).")
+    if _INVALID_PERCENT_RE.search(parsed.path) or _INVALID_PERCENT_RE.search(parsed.query):
+        raise ValidationAppError("URL path or query contains malformed percent-encoding.")
 
     # Validate explicit port syntax (reject empty trailing colon `example.com:` or bad digits).
     host_raw, port = _parse_url_authority(parsed.netloc)
@@ -208,7 +241,10 @@ def canonicalize_url(raw: str) -> str:
         canonical_netloc = canonical_host
 
     canonical_path = parsed.path if parsed.path else "/"
-    return urlunsplit((scheme, canonical_netloc, canonical_path, parsed.query, ""))
+    reconstructed = urlunsplit((scheme, canonical_netloc, canonical_path, parsed.query, ""))
+    if not parsed.query and "?" in cleaned:
+        return f"{reconstructed}?"
+    return reconstructed
 
 
 def _parse_url_authority(netloc: str) -> tuple[str, int | None]:

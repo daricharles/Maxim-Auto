@@ -77,6 +77,8 @@ class TargetRepository(Protocol):
 
     async def commit(self) -> None: ...
 
+    async def rollback(self) -> None: ...
+
 
 class SQLAlchemyTargetRepository:
     """SQLAlchemy 2.x implementation of `TargetRepository`."""
@@ -196,3 +198,6 @@ class SQLAlchemyTargetRepository:
             raise ConflictError(
                 "A target with the same type and canonical value already exists in this engagement."
             ) from exc
+
+    async def rollback(self) -> None:
+        await self._session.rollback()

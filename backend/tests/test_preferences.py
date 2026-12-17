@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.exceptions import ValidationAppError
 from app.db.session import DatabaseManager
+from app.domain.audit import AuditEventRecord, AuditOutcome
 from app.domain.preferences import ThemePreference
 from app.main import create_app
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
@@ -337,3 +339,140 @@ async def test_alembic_upgrade_preserves_existing_phase_2c1_audit_records(
             assert saved.theme is ThemePreference.DARK
     finally:
         await manager_v2.dispose()
+
+
+class _FailingPreferenceAuditService(AuditService):
+    """AuditService test double that simulates a persistence failure."""
+
+    async def record_event(
+        self,
+        *,
+        event_type: str,
+        actor: str = "system",
+        source: str = "backend",
+        outcome: AuditOutcome = AuditOutcome.SUCCESS,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        occurred_at: datetime | None = None,
+        commit: bool = True,
+    ) -> AuditEventRecord:
+        raise RuntimeError(f"Simulated audit failure for {event_type}")
+
+
+@pytest.mark.asyncio
+async def test_preferences_audit_failure_rolls_back_insert_and_update(
+    migrated_db_manager: DatabaseManager,
+) -> None:
+    """Audit failure must roll back both first-time theme inserts and subsequent updates."""
+    # 1. Failing audit on first-time insert leaves app_preferences empty.
+    async with migrated_db_manager.session() as failing_insert_session:
+        pref_repo = SQLAlchemyPreferencesRepository(failing_insert_session)
+        failing_audit = _FailingPreferenceAuditService(
+            SQLAlchemyAuditRepository(failing_insert_session)
+        )
+        service = PreferencesService(pref_repo, audit_service=failing_audit)
+
+        with pytest.raises(RuntimeError, match=r"preferences\.theme_updated"):
+            await service.update_theme(ThemePreference.DARK)
+
+        # Even committing the session explicitly afterward must persist nothing.
+        await failing_insert_session.commit()
+
+    async with migrated_db_manager.session() as verify_session:
+        assert await SQLAlchemyPreferencesRepository(verify_session).get_preferences() is None
+        _, audit_total = await AuditService(SQLAlchemyAuditRepository(verify_session)).list_events()
+        assert audit_total == 0
+
+    # 2. Persist a valid initial preference cleanly.
+    async with migrated_db_manager.session() as seed_session:
+        pref_repo = SQLAlchemyPreferencesRepository(seed_session)
+        audit_svc = AuditService(SQLAlchemyAuditRepository(seed_session))
+        service = PreferencesService(pref_repo, audit_service=audit_svc)
+        saved = await service.update_theme(ThemePreference.LIGHT)
+        assert saved.theme is ThemePreference.LIGHT
+
+    # 3. Failing audit on subsequent update rolls back to the previously committed theme.
+    async with migrated_db_manager.session() as failing_update_session:
+        pref_repo = SQLAlchemyPreferencesRepository(failing_update_session)
+        failing_audit = _FailingPreferenceAuditService(
+            SQLAlchemyAuditRepository(failing_update_session)
+        )
+        service = PreferencesService(pref_repo, audit_service=failing_audit)
+
+        with pytest.raises(RuntimeError, match=r"preferences\.theme_updated"):
+            await service.update_theme(ThemePreference.DARK)
+
+        await failing_update_session.commit()
+
+    async with migrated_db_manager.session() as verify_session:
+        stored = await SQLAlchemyPreferencesRepository(verify_session).get_preferences()
+        assert stored is not None
+        assert stored.theme is ThemePreference.LIGHT
+        events, audit_total = await AuditService(
+            SQLAlchemyAuditRepository(verify_session)
+        ).list_events(event_type="preferences.theme_updated")
+        assert audit_total == 1
+        assert events[0].metadata["theme"] == "light"
+
+
+@pytest.mark.asyncio
+async def test_preferences_mutation_failure_persists_no_orphan_audit_event(
+    migrated_db_manager: DatabaseManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When preference persistence fails, no audit event is committed independently."""
+    async with migrated_db_manager.session() as session:
+        pref_repo = SQLAlchemyPreferencesRepository(session)
+        audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+        service = PreferencesService(pref_repo, audit_service=audit_svc)
+
+        async def _fail_upsert(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("Simulated preference write failure")
+
+        monkeypatch.setattr(pref_repo, "upsert_theme", _fail_upsert)
+
+        with pytest.raises(RuntimeError, match="Simulated preference write failure"):
+            await service.update_theme(ThemePreference.DARK)
+
+    async with migrated_db_manager.session() as verify_session:
+        assert await SQLAlchemyPreferencesRepository(verify_session).get_preferences() is None
+        _, audit_total = await AuditService(SQLAlchemyAuditRepository(verify_session)).list_events()
+        assert audit_total == 0
+
+
+@pytest.mark.asyncio
+async def test_preferences_service_concurrent_first_writes_commit_atomically(
+    migrated_db_manager: DatabaseManager,
+) -> None:
+    """Concurrent first-time theme updates through PreferencesService stay consistent."""
+
+    async def _update(theme: ThemePreference) -> ThemePreference:
+        async with migrated_db_manager.session() as session:
+            pref_repo = SQLAlchemyPreferencesRepository(session)
+            audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+            service = PreferencesService(pref_repo, audit_service=audit_svc)
+            saved = await service.update_theme(theme)
+            return saved.theme
+
+    results = await asyncio.gather(
+        _update(ThemePreference.DARK),
+        _update(ThemePreference.LIGHT),
+        _update(ThemePreference.SYSTEM),
+    )
+    assert set(results).issubset(
+        {ThemePreference.DARK, ThemePreference.LIGHT, ThemePreference.SYSTEM}
+    )
+
+    async with migrated_db_manager.session() as verify_session:
+        rows = (
+            await verify_session.execute(text("SELECT id, theme FROM app_preferences"))
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == 1
+        assert rows[0][1] in ("system", "light", "dark")
+
+        _, audit_total = await AuditService(SQLAlchemyAuditRepository(verify_session)).list_events(
+            event_type="preferences.theme_updated"
+        )
+        assert audit_total >= 1
