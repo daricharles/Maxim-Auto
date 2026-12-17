@@ -204,3 +204,63 @@ python3 bv-redesign/scripts/contrast_check.py bv-redesign/assets/tokens.css --ro
 3. **Node v26 (`lts/lithium`) Verified:** Node `v26.13.1` (`lts/lithium`) and `npm 11.20.0` are verified working with Vite 7.3.8, React 19.3.1, TypeScript 5.9.3, MUI 7.3.11, Vitest 5.1.2, and `@tauri-apps/cli 2.13.1`. Note that `@mui/material` must remain pinned to `^7.3.11` (`<8.0.0`) to stay aligned with `bv-redesign`'s MUI 7 contract.
 4. **Sandbox vs Host Execution:** Automated agent commands run inside a restricted sandbox where `/var/run/docker.sock` and `~/.nvm`/`~/.cargo` are not visible by default; host-level checks require explicit unsandboxed execution.
 5. **Legacy `claude_proxy.py` Warning:** `claude_proxy.py` in the workspace root is preserved temporarily per ADR-004, but binds `0.0.0.0:8765` with no authentication. Do **not** run it on untrusted networks or expose it to untrusted tool containers.
+
+---
+
+## 7. Tauri-Managed Backend Lifecycle (Phase 2C.1)
+
+The Tauri 2 Rust host (`src-tauri/src/backend/`) owns and manages the FastAPI child process lifecycle without blocking the UI thread and without exposing backend credentials to frontend JavaScript.
+
+### Lifecycle Architecture
+
+- **Modules:** `src-tauri/src/backend/{mod,config,health,process,manager}.rs`, wired in `src-tauri/src/lib.rs`.
+- **Non-blocking startup:** Tauri's `setup()` hook resolves `app.path().app_data_dir()`, constructs `BackendManager`, and runs startup on a dedicated `backend-startup` background thread so GTK/WebKitGTK rendering is never blocked.
+- **Zero shell execution:** Both Alembic and Uvicorn are invoked directly via `std::process::Command` with explicit argument arrays (`env_clear()` + minimal OS vars + explicit `CYBERSENTINEL_*` env vars) — never `sh -c` or `bash -c`.
+- **Loopback-only binding & port allocation:** Hard-coded to `127.0.0.1` (never `0.0.0.0`). An ephemeral port is allocated via `TcpListener::bind("127.0.0.1:0")` with bounded startup retries (`max_port_attempts = 3`) inside a 30-second startup deadline to handle transient port-bind races.
+- **Launch token isolation:** Rust generates a fresh 256-bit cryptographically random hex token (`getrandom`) on every launch and passes it exclusively via `CYBERSENTINEL_API_TOKEN` in the child environment — never in CLI arguments, never in logs (`ApiToken` redacts itself in `Debug`/`Display`), and never exposed to React or any Tauri IPC command. Future authenticated frontend calls (Phase 2C.2) will be proxied by Rust IPC commands.
+
+### Executable Resolution (Development vs Packaged)
+
+- **Development (debug builds or `CYBERSENTINEL_DEV_BACKEND=1`):** Resolves `<repo>/backend/.venv/bin/python` (or `$CYBERSENTINEL_BACKEND_DIR/.venv/bin/python`) with working directory `<repo>/backend`, preserving the venv symlink path so Python activates `pyvenv.cfg`. Launches `python -m alembic -c alembic.ini upgrade head` and `python -m uvicorn app.main:app --host 127.0.0.1 --port <port>`.
+- **Packaged sidecar (outstanding):** Release builds without `CYBERSENTINEL_DEV_BACKEND=1` route through `BackendExecutableResolver::resolve_packaged_sidecar()` and return an explicit `PackagedSidecarNotImplemented` error until a verified standalone backend sidecar (`externalBin`) strategy is implemented in a later packaging phase.
+
+### Environment Variables Passed to the Backend Child
+
+| Variable | Value / Purpose |
+|---|---|
+| `PYTHONUNBUFFERED` | `1` (timely diagnostic streaming) |
+| `CYBERSENTINEL_ENV` | `development` (debug) / `production` (release) |
+| `CYBERSENTINEL_LOG_LEVEL` | `INFO` |
+| `CYBERSENTINEL_BACKEND_HOST` | `127.0.0.1` (hard-enforced loopback) |
+| `CYBERSENTINEL_BACKEND_PORT` | Allocated ephemeral loopback port |
+| `CYBERSENTINEL_API_TOKEN` | Per-launch 256-bit CSPRNG token (passed to Uvicorn only, not Alembic) |
+| `CYBERSENTINEL_DATABASE_URL` | `sqlite+aiosqlite:///<abs_app_data_dir>/cybersentinel.db` |
+| `CYBERSENTINEL_WORK_DIR` | `<abs_app_data_dir>/work` |
+| `CYBERSENTINEL_SQLITE_BUSY_TIMEOUT_MS` | `5000` |
+| `CYBERSENTINEL_CORS_ORIGINS` | Restrictive local/Tauri origin list (no `*`) |
+
+### Application Data Directory, SQLite & Migrations
+
+- Resolved via Tauri's `app.path().app_data_dir()` (typically `~/.local/share/ai.cybersentinel.desktop/` on Linux, respecting `XDG_DATA_HOME`).
+- Created with `0700` permissions on Unix; existing databases are **never** deleted, truncated, or reset.
+- Alembic (`upgrade head`) runs before Uvicorn is spawned using the identical `CYBERSENTINEL_DATABASE_URL`; migration failure aborts startup safely before serving any requests. SQLite WAL mode, `foreign_keys=ON`, and `busy_timeout` remain enforced by the Phase 1 `DatabaseManager`.
+
+### Readiness, Monitoring & Shutdown
+
+- **Readiness:** Polls `GET http://127.0.0.1:<port>/api/v1/ready` directly over loopback and verifies HTTP `200` **and** JSON `{"status":"ready","checks":{"database":"ok"}}` within the 30-second deadline. Startup failures terminate and reap the child process immediately.
+- **Unexpected exit monitoring:** A lightweight `backend-monitor` thread detects premature child termination, logs `backend_exited_unexpectedly` with exit code, transitions state to `ExitedUnexpectedly`, and intentionally does **not** auto-restart.
+- **Graceful-then-forced shutdown & orphan prevention:** On `RunEvent::Exit` (and `Drop` fallback), `BackendManager::shutdown()` sends `SIGTERM`, waits up to 5 seconds, escalates to `SIGKILL` if exceeded, and calls `wait()` to reap the child. On Linux, `PR_SET_PDEATHSIG(SIGTERM)` is also configured via `pre_exec` so an abrupt crash of Tauri signals the backend immediately.
+
+### Running Lifecycle Tests & Troubleshooting
+
+```bash
+# Run Rust backend lifecycle unit + real FastAPI integration tests
+cd /home/destiny/Maxim-Auto/src-tauri
+CARGO_BUILD_JOBS=2 cargo test
+```
+
+**Troubleshooting startup failures:**
+- **`backend_executable_resolution_failed`:** Verify `backend/.venv/bin/python` and `backend/alembic.ini` exist (see `backend/README.md`), or set `CYBERSENTINEL_BACKEND_DIR` in dev mode.
+- **`backend_migration_failed`:** Check structured stderr logs for the Alembic exit code and ensure `backend/.venv` has dependencies installed (`pip install -e "./backend[dev]"`).
+- **`backend_readiness_failed` / timeout:** Inspect `backend_child_output` stderr lines for Python import or SQLite permission errors inside `~/.local/share/ai.cybersentinel.desktop/`.
+- **`PackagedSidecarNotImplemented`:** Release binaries require a packaged sidecar (not yet implemented); during development run debug builds (`tauri dev` / `tauri build --debug --no-bundle`) or set `CYBERSENTINEL_DEV_BACKEND=1`.
