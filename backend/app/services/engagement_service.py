@@ -1,0 +1,197 @@
+"""Application service for managing security assessment engagements."""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+
+from app.core.exceptions import NotFoundError, ValidationAppError
+from app.domain.audit import AuditOutcome
+from app.domain.engagements import EngagementRecord, EngagementStatus
+from app.repositories.engagement_repository import EngagementRepository
+from app.services.audit_service import AuditService
+
+logger = logging.getLogger(__name__)
+
+MAX_ENGAGEMENT_NAME_LEN = 128
+MAX_ENGAGEMENT_DESCRIPTION_LEN = 2000
+MAX_LIST_LIMIT = 100
+
+
+def _clean_name(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValidationAppError("Engagement name must not be empty.")
+    if len(cleaned) > MAX_ENGAGEMENT_NAME_LEN:
+        raise ValidationAppError(
+            f"Engagement name must not exceed {MAX_ENGAGEMENT_NAME_LEN} characters."
+        )
+    return cleaned
+
+
+def _clean_optional_description(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_ENGAGEMENT_DESCRIPTION_LEN:
+        raise ValidationAppError(
+            f"Engagement description must not exceed {MAX_ENGAGEMENT_DESCRIPTION_LEN} characters."
+        )
+    return cleaned
+
+
+class EngagementService:
+    """Business rules, validation, and atomic audit logging for engagements."""
+
+    def __init__(
+        self,
+        repository: EngagementRepository,
+        audit_service: AuditService | None = None,
+    ) -> None:
+        self._repository = repository
+        self._audit_service = audit_service
+
+    async def create_engagement(
+        self,
+        *,
+        name: str,
+        description: str | None = None,
+        status: EngagementStatus = EngagementStatus.DRAFT,
+        actor: str = "local_user",
+        source: str = "desktop_api",
+    ) -> EngagementRecord:
+        cleaned_name = _clean_name(name)
+        cleaned_desc = _clean_optional_description(description)
+
+        record = await self._repository.create(
+            name=cleaned_name,
+            description=cleaned_desc,
+            status=status,
+            now=datetime.now(UTC),
+            commit=False,
+        )
+
+        if self._audit_service is not None:
+            await self._audit_service.record_event(
+                event_type="engagement.created",
+                actor=actor,
+                source=source,
+                outcome=AuditOutcome.SUCCESS,
+                resource_type="engagement",
+                resource_id=record.id,
+                metadata={"status": record.status.value},
+                commit=False,
+            )
+
+        await self._repository.commit()
+        logger.info(
+            "Engagement created",
+            extra={"engagement_id": record.id, "status": record.status.value},
+        )
+        return record
+
+    async def get_engagement(self, engagement_id: str) -> EngagementRecord:
+        record = await self._repository.get_by_id(engagement_id)
+        if record is None:
+            raise NotFoundError("Engagement not found.")
+        return record
+
+    async def list_engagements(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: EngagementStatus | None = None,
+    ) -> tuple[list[EngagementRecord], int]:
+        bounded_limit = max(1, min(limit, MAX_LIST_LIMIT))
+        bounded_offset = max(0, offset)
+        return await self._repository.list_engagements(
+            limit=bounded_limit,
+            offset=bounded_offset,
+            status=status,
+        )
+
+    async def update_engagement(
+        self,
+        engagement_id: str,
+        *,
+        name: str | None = None,
+        name_provided: bool = False,
+        description: str | None = None,
+        description_provided: bool = False,
+        status: EngagementStatus | None = None,
+        status_provided: bool = False,
+        actor: str = "local_user",
+        source: str = "desktop_api",
+    ) -> EngagementRecord:
+        if not (name_provided or description_provided or status_provided):
+            raise ValidationAppError("At least one updatable engagement field must be provided.")
+
+        existing = await self._repository.get_by_id(engagement_id)
+        if existing is None:
+            raise NotFoundError("Engagement not found.")
+
+        cleaned_name: str | None = None
+        if name_provided:
+            if name is None:
+                raise ValidationAppError("Engagement name must not be null.")
+            cleaned_name = _clean_name(name)
+
+        cleaned_desc = _clean_optional_description(description) if description_provided else None
+
+        next_status: EngagementStatus | None = None
+        if status_provided:
+            if status is None:
+                raise ValidationAppError("Engagement status must not be null.")
+            next_status = status
+
+        changed_fields: list[str] = []
+        if name_provided and cleaned_name != existing.name:
+            changed_fields.append("name")
+        if description_provided and cleaned_desc != existing.description:
+            changed_fields.append("description")
+        if status_provided and next_status != existing.status:
+            changed_fields.append("status")
+
+        updated = await self._repository.update(
+            engagement_id,
+            name=cleaned_name,
+            description=cleaned_desc,
+            description_provided=description_provided,
+            status=next_status,
+            updated_at=datetime.now(UTC),
+            commit=False,
+        )
+        if updated is None:
+            raise NotFoundError("Engagement not found.")
+
+        if self._audit_service is not None:
+            metadata: dict[str, object] = {
+                "changed_fields": changed_fields,
+                "status": updated.status.value,
+            }
+            if existing.status != updated.status:
+                metadata["previous_status"] = existing.status.value
+            await self._audit_service.record_event(
+                event_type="engagement.updated",
+                actor=actor,
+                source=source,
+                outcome=AuditOutcome.SUCCESS,
+                resource_type="engagement",
+                resource_id=updated.id,
+                metadata=metadata,
+                commit=False,
+            )
+
+        await self._repository.commit()
+        logger.info(
+            "Engagement updated",
+            extra={
+                "engagement_id": updated.id,
+                "changed_fields": changed_fields,
+                "status": updated.status.value,
+            },
+        )
+        return updated

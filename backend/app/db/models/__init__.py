@@ -2,5 +2,16 @@
 
 from app.db.models.app_preferences import AppPreferencesModel
 from app.db.models.audit_event import AuditEventModel
+from app.db.models.engagement import (
+    AuthorizationRecordModel,
+    EngagementModel,
+    TargetModel,
+)
 
-__all__ = ["AppPreferencesModel", "AuditEventModel"]
+__all__ = [
+    "AppPreferencesModel",
+    "AuditEventModel",
+    "AuthorizationRecordModel",
+    "EngagementModel",
+    "TargetModel",
+]

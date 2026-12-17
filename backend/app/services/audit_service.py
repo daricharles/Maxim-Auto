@@ -37,6 +37,7 @@ class AuditService:
         resource_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         occurred_at: datetime | None = None,
+        commit: bool = True,
     ) -> AuditEventRecord:
         """Validate, sanitize, and append an immutable audit event."""
         cleaned_type = event_type.strip()
@@ -71,7 +72,7 @@ class AuditService:
             metadata=sanitized_metadata,
             occurred_at=timestamp,
         )
-        record = await self._repository.append(new_event)
+        record = await self._repository.append(new_event, commit=commit)
         logger.info(
             "Audit event recorded",
             extra={

@@ -36,7 +36,7 @@ class AuditRepository(Protocol):
     Intentionally exposes no update or delete methods.
     """
 
-    async def append(self, event: NewAuditEvent) -> AuditEventRecord:
+    async def append(self, event: NewAuditEvent, *, commit: bool = True) -> AuditEventRecord:
         """Persist a new audit event and return the stored immutable record."""
         ...
 
@@ -61,7 +61,7 @@ class SQLAlchemyAuditRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def append(self, event: NewAuditEvent) -> AuditEventRecord:
+    async def append(self, event: NewAuditEvent, *, commit: bool = True) -> AuditEventRecord:
         occurred_at = event.occurred_at or datetime.now(UTC)
         if occurred_at.tzinfo is None:
             occurred_at = occurred_at.replace(tzinfo=UTC)
@@ -81,8 +81,11 @@ class SQLAlchemyAuditRepository:
             occurred_at=occurred_at,
         )
         self._session.add(row)
-        await self._session.commit()
-        await self._session.refresh(row)
+        if commit:
+            await self._session.commit()
+            await self._session.refresh(row)
+        else:
+            await self._session.flush()
         return _to_domain(row)
 
     async def get_by_id(self, event_id: str) -> AuditEventRecord | None:

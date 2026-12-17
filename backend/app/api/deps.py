@@ -12,9 +12,15 @@ from app.core.config import Settings
 from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.db.session import DatabaseManager
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
+from app.repositories.authorization_repository import SQLAlchemyAuthorizationRepository
+from app.repositories.engagement_repository import SQLAlchemyEngagementRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
+from app.repositories.target_repository import SQLAlchemyTargetRepository
 from app.services.audit_service import AuditService
+from app.services.authorization_service import AuthorizationService
+from app.services.engagement_service import EngagementService
 from app.services.preferences_service import PreferencesService
+from app.services.target_service import TargetService
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -54,6 +60,35 @@ def get_preferences_service(
     repository = SQLAlchemyPreferencesRepository(session)
     audit_service = AuditService(SQLAlchemyAuditRepository(session))
     return PreferencesService(repository, audit_service=audit_service)
+
+
+def get_engagement_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> EngagementService:
+    """Provide an EngagementService bound to the current request session."""
+    repository = SQLAlchemyEngagementRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    return EngagementService(repository, audit_service=audit_service)
+
+
+def get_target_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> TargetService:
+    """Provide a TargetService bound to the current request session."""
+    target_repo = SQLAlchemyTargetRepository(session)
+    engagement_repo = SQLAlchemyEngagementRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    return TargetService(target_repo, engagement_repo, audit_service=audit_service)
+
+
+def get_authorization_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> AuthorizationService:
+    """Provide an AuthorizationService bound to the current request session."""
+    auth_repo = SQLAlchemyAuthorizationRepository(session)
+    engagement_repo = SQLAlchemyEngagementRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    return AuthorizationService(auth_repo, engagement_repo, audit_service=audit_service)
 
 
 def require_api_token(
