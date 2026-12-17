@@ -12,7 +12,9 @@ from app.core.config import Settings
 from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.db.session import DatabaseManager
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
+from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
 from app.services.audit_service import AuditService
+from app.services.preferences_service import PreferencesService
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -43,6 +45,15 @@ def get_audit_service(
     """Provide an append-only AuditService bound to the current request session."""
     repository = SQLAlchemyAuditRepository(session)
     return AuditService(repository)
+
+
+def get_preferences_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> PreferencesService:
+    """Provide a PreferencesService bound to the current request session."""
+    repository = SQLAlchemyPreferencesRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    return PreferencesService(repository, audit_service=audit_service)
 
 
 def require_api_token(

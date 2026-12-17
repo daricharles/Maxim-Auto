@@ -2,12 +2,32 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../app/App';
+import { BackendHealthProvider } from '../hooks/useBackendHealth';
+import type { BackendIpcClient } from '../lib/backendIpc';
 import { AppThemeProvider } from '../theme/ThemeProvider';
 import {
   THEME_CHANGE_EVENT,
   THEME_COOKIE,
   type ThemePersistenceAdapter,
 } from '../theme/themePersistence';
+
+const mockReadyClient: BackendIpcClient = {
+  getBackendStatus: async () => ({
+    state: 'ready',
+    ready: true,
+    database: 'ok',
+    checkedAt: '2026-12-17T20:00:00Z',
+    error: null,
+  }),
+  getBackendInfo: async () => ({
+    ok: true,
+    data: {
+      service: 'cybersentinel-backend',
+      version: '0.1.0',
+      timestamp: '2026-12-17T20:00:00Z',
+    },
+  }),
+};
 
 describe('Crystalline theme and dark mode contract', () => {
   beforeEach(() => {
@@ -31,9 +51,11 @@ describe('Crystalline theme and dark mode contract', () => {
 
     render(
       <AppThemeProvider persistenceAdapter={adapter}>
-        <MemoryRouter initialEntries={['/']}>
-          <AppRoutes />
-        </MemoryRouter>
+        <BackendHealthProvider client={mockReadyClient} pollIntervalMs={0}>
+          <MemoryRouter initialEntries={['/']}>
+            <AppRoutes />
+          </MemoryRouter>
+        </BackendHealthProvider>
       </AppThemeProvider>,
     );
 
@@ -60,9 +82,11 @@ describe('Crystalline theme and dark mode contract', () => {
 
     render(
       <AppThemeProvider persistenceAdapter={adapter}>
-        <MemoryRouter initialEntries={['/']}>
-          <AppRoutes />
-        </MemoryRouter>
+        <BackendHealthProvider client={mockReadyClient} pollIntervalMs={0}>
+          <MemoryRouter initialEntries={['/']}>
+            <AppRoutes />
+          </MemoryRouter>
+        </BackendHealthProvider>
       </AppThemeProvider>,
     );
 

@@ -10,5 +10,5 @@ pub mod commands;
 
 pub use commands::{
     BackendInfoResponse, BackendStatusKind, BackendStatusResponse, DatabaseStatusKind, IpcError,
-    IpcErrorCode,
+    IpcErrorCode, PreferencesResponse, UpdatePreferencesRequest,
 };

@@ -12,9 +12,11 @@
     <script>
       (function () {
         var m = document.cookie.match(/(?:^|;\s*)cybersentinel_theme=(\w+)/);
-        var mode = m ? m[1]
+        var pref = m ? m[1] : 'system';
+        var mode = (pref === 'dark' || pref === 'light')
+          ? pref
           : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-        document.documentElement.dataset.theme = mode === 'dark' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = mode;
       })();
     </script>
   </head>

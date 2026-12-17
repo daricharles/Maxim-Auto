@@ -1,8 +1,5 @@
 /**
  * Typed IPC contracts matching `src-tauri/src/ipc/commands.rs`.
- *
- * Phase 2C.2 defines the type contract only; frontend health UI integration
- * is intentionally deferred to Phase 2C.3.
  */
 
 export type BackendStatusKind =
@@ -21,6 +18,7 @@ export type IpcErrorCode =
   | 'backend_exited_unexpectedly'
   | 'backend_not_ready'
   | 'request_timeout'
+  | 'invalid_request'
   | 'invalid_backend_response'
   | 'response_too_large'
   | 'unauthorized'
@@ -43,4 +41,15 @@ export interface BackendInfoResponse {
   service: string;
   version: string;
   timestamp: string;
+}
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export interface PreferencesResponse {
+  theme: ThemePreference;
+  updatedAt: string | null;
+}
+
+export interface UpdatePreferencesRequest {
+  theme: ThemePreference;
 }

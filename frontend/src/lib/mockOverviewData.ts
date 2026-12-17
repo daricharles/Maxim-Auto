@@ -59,7 +59,7 @@ export const MOCK_RECENT_ACTIVITY: readonly PreviewActivityItem[] = [
     id: 'preview-3',
     timestamp: 'Sample — 09:05 UTC',
     category: 'Runtime',
-    summary: 'Isolated Docker tool execution and LLM providers remain disabled in Phase 2B.',
+    summary: 'Isolated Docker tool execution and LLM providers remain disabled in this stage.',
     actor: 'System',
     statusLabel: 'Disabled',
     statusTint: 'locked',

@@ -1,15 +1,17 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BackendHealthProvider, useBackendHealth } from '../hooks/useBackendHealth';
 import { OverviewPage } from '../pages/OverviewPage';
 import {
   ActivityLogPage,
   AssessmentsPage,
   FindingsPage,
   ReportsPage,
-  SettingsPage,
   TargetsPage,
 } from '../pages/SectionPlaceholderPages';
-import { AppThemeProvider } from '../theme/ThemeProvider';
+import { SettingsPage } from '../pages/SettingsPage';
+import { AppThemeProvider, useAppTheme } from '../theme/ThemeProvider';
+import { tauriThemePersistenceAdapter } from '../theme/themePersistence';
 import { NAVIGATION_SECTIONS, resolveActiveNavKey } from './routes';
 import { CrystallineShell } from './shell/CrystallineShell';
 import type { SidebarRenderLinkProps } from './shell/Sidebar';
@@ -52,12 +54,35 @@ export function AppRoutes() {
   );
 }
 
+/**
+ * Connects backend readiness transitions to theme persistence recovery without
+ * coupling `AppThemeProvider` directly to `BackendHealthProvider`.
+ */
+export function ThemeBackendSyncBridge() {
+  const { health } = useBackendHealth();
+  const { notifyBackendReady } = useAppTheme();
+  const previousStateRef = useRef(health.state);
+
+  useEffect(() => {
+    const previous = previousStateRef.current;
+    previousStateRef.current = health.state;
+    if (health.state === 'ready' && previous !== 'ready') {
+      notifyBackendReady();
+    }
+  }, [health.state, notifyBackendReady]);
+
+  return null;
+}
+
 export function App() {
   return (
-    <AppThemeProvider>
-      <BrowserRouter>
-        <AppRoutes />
-      </BrowserRouter>
+    <AppThemeProvider persistenceAdapter={tauriThemePersistenceAdapter}>
+      <BackendHealthProvider>
+        <ThemeBackendSyncBridge />
+        <BrowserRouter>
+          <AppRoutes />
+        </BrowserRouter>
+      </BackendHealthProvider>
     </AppThemeProvider>
   );
 }

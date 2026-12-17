@@ -1,10 +1,12 @@
-//! Narrowly scoped Tauri IPC commands for Phase 2C.2.
+//! Narrowly scoped Tauri IPC commands for CyberSentinelAI desktop communication.
 //!
 //! Exposed commands:
 //! - `get_backend_status`: Lifecycle-aware readiness check against `/api/v1/ready`.
 //! - `get_backend_info`: Typed backend service metadata from `/api/v1/health`.
+//! - `get_preferences`: Authenticated read of durable local preferences (`/api/v1/settings/preferences`).
+//! - `update_preferences`: Authenticated, validated update of local theme preference.
 
-use crate::backend::client::{BackendApiClient, BackendClientError};
+use crate::backend::client::{BackendApiClient, BackendClientError, ThemePreference};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -37,6 +39,7 @@ pub enum IpcErrorCode {
     BackendExitedUnexpectedly,
     BackendNotReady,
     RequestTimeout,
+    InvalidRequest,
     InvalidBackendResponse,
     ResponseTooLarge,
     Unauthorized,
@@ -78,6 +81,10 @@ impl From<BackendClientError> for IpcError {
                 code: IpcErrorCode::RequestTimeout,
                 message: "Timed out waiting for local backend response.".to_string(),
             },
+            BackendClientError::InvalidRequest => Self {
+                code: IpcErrorCode::InvalidRequest,
+                message: "The submitted preference value is invalid.".to_string(),
+            },
             BackendClientError::InvalidResponse(_) => Self {
                 code: IpcErrorCode::InvalidBackendResponse,
                 message: "Received an invalid response from the local backend.".to_string(),
@@ -118,6 +125,21 @@ pub struct BackendInfoResponse {
     pub service: String,
     pub version: String,
     pub timestamp: String,
+}
+
+/// Typed IPC response returned by `get_preferences` and `update_preferences`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferencesResponse {
+    pub theme: ThemePreference,
+    pub updated_at: Option<String>,
+}
+
+/// Strictly validated IPC request accepted by `update_preferences`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdatePreferencesRequest {
+    pub theme: ThemePreference,
 }
 
 /// Core testable implementation of `get_backend_status`.
@@ -190,6 +212,32 @@ pub async fn resolve_backend_info(
     })
 }
 
+/// Core testable implementation of `get_preferences`.
+pub async fn resolve_get_preferences(
+    client: &BackendApiClient,
+) -> Result<PreferencesResponse, IpcError> {
+    let payload = client.get_preferences().await.map_err(IpcError::from)?;
+    Ok(PreferencesResponse {
+        theme: payload.theme,
+        updated_at: payload.updated_at,
+    })
+}
+
+/// Core testable implementation of `update_preferences`.
+pub async fn resolve_update_preferences(
+    client: &BackendApiClient,
+    request: UpdatePreferencesRequest,
+) -> Result<PreferencesResponse, IpcError> {
+    let payload = client
+        .update_preferences(request.theme)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(PreferencesResponse {
+        theme: payload.theme,
+        updated_at: payload.updated_at,
+    })
+}
+
 /// Narrowly scoped Tauri IPC command returning live backend readiness and lifecycle status.
 ///
 /// Uses the public `/api/v1/ready` endpoint over loopback; accepts no arbitrary inputs
@@ -210,4 +258,25 @@ pub async fn get_backend_info(
     client: State<'_, BackendApiClient>,
 ) -> Result<BackendInfoResponse, IpcError> {
     resolve_backend_info(client.inner()).await
+}
+
+/// Narrowly scoped Tauri IPC command reading durable local application preferences.
+///
+/// Authenticates internally via Rust-managed Bearer token without exposing credentials to React.
+#[tauri::command]
+pub async fn get_preferences(
+    client: State<'_, BackendApiClient>,
+) -> Result<PreferencesResponse, IpcError> {
+    resolve_get_preferences(client.inner()).await
+}
+
+/// Narrowly scoped Tauri IPC command updating validated local application preferences.
+///
+/// Authenticates internally via Rust-managed Bearer token without exposing credentials to React.
+#[tauri::command]
+pub async fn update_preferences(
+    request: UpdatePreferencesRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<PreferencesResponse, IpcError> {
+    resolve_update_preferences(client.inner(), request).await
 }

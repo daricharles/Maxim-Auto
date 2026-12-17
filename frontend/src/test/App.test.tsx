@@ -1,28 +1,53 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 import { AppRoutes } from '../app/App';
+import { BackendHealthProvider } from '../hooks/useBackendHealth';
+import type { BackendIpcClient } from '../lib/backendIpc';
 import { AppThemeProvider } from '../theme/ThemeProvider';
+
+const mockReadyClient: BackendIpcClient = {
+  getBackendStatus: async () => ({
+    state: 'ready',
+    ready: true,
+    database: 'ok',
+    checkedAt: '2026-12-17T20:00:00Z',
+    error: null,
+  }),
+  getBackendInfo: async () => ({
+    ok: true,
+    data: {
+      service: 'cybersentinel-backend',
+      version: '0.1.0',
+      timestamp: '2026-12-17T20:00:00Z',
+    },
+  }),
+};
 
 function renderAt(initialPath: string) {
   return render(
     <AppThemeProvider>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <AppRoutes />
-      </MemoryRouter>
+      <BackendHealthProvider client={mockReadyClient} pollIntervalMs={0}>
+        <MemoryRouter initialEntries={[initialPath]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </BackendHealthProvider>
     </AppThemeProvider>,
   );
 }
 
 describe('CyberSentinelAI desktop shell and navigation', () => {
-  it('renders CyberSentinelAI branding without Bureau Veritas branding', () => {
+  it('renders CyberSentinelAI branding without Bureau Veritas branding', async () => {
     renderAt('/');
 
     expect(screen.getByText('CyberSentinelAI')).toBeInTheDocument();
     expect(document.body.textContent ?? '').not.toMatch(/Bureau Veritas/i);
+    await waitFor(() => {
+      expect(screen.getByTestId('header-backend-status')).toHaveTextContent('Backend Ready');
+    });
   });
 
-  it('renders all 7 navigation items and Overview dashboard with mock notice', () => {
+  it('renders all 7 navigation items, live backend status, and Overview demonstration notice', async () => {
     renderAt('/');
 
     const expectedNavLabels = [
@@ -39,18 +64,26 @@ describe('CyberSentinelAI desktop shell and navigation', () => {
     }
 
     expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
-    expect(screen.getByText(/Preview layout with static placeholder data/i)).toBeInTheDocument();
+    expect(screen.getByText('Local Backend Status')).toBeInTheDocument();
+    expect(screen.getByText(/Static demonstration metrics below/i)).toBeInTheDocument();
     expect(screen.getByText('Recent Activity')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/cybersentinel-backend v0\.1\.0/i)).toBeInTheDocument();
+    });
 
     const startButton = screen.getByRole('button', { name: /Start Assessment/i });
     fireEvent.click(startButton);
     expect(screen.getByText('Assessment Execution Not Enabled Yet')).toBeInTheDocument();
   });
 
-  it('navigates to placeholder pages for unimplemented sections', () => {
+  it('navigates to placeholder pages for unimplemented sections', async () => {
     renderAt('/targets');
 
     expect(screen.getByRole('heading', { level: 1, name: 'Targets' })).toBeInTheDocument();
     expect(screen.getByText(/Targets is not implemented yet/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('header-backend-status')).toHaveTextContent('Backend Ready');
+    });
   });
 });

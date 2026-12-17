@@ -2,7 +2,7 @@
 //! Secure Rust-Mediated IPC and Typed Backend Communication.
 
 use cybersentinel_desktop_lib::backend::client::{
-    BackendApiClient, BackendApiClientConfig, BackendClientError,
+    BackendApiClient, BackendApiClientConfig, BackendClientError, ThemePreference,
 };
 use cybersentinel_desktop_lib::backend::config::{
     BackendError, BackendExecutable, BackendExecutableResolver, BackendExecutionMode,
@@ -12,8 +12,9 @@ use cybersentinel_desktop_lib::backend::health::{ReadinessOutcome, ReadinessProb
 use cybersentinel_desktop_lib::backend::manager::BackendManager;
 use cybersentinel_desktop_lib::backend::process::{ManagedProcess, ProcessLauncher};
 use cybersentinel_desktop_lib::ipc::commands::{
-    resolve_backend_info, resolve_backend_status, BackendStatusKind, DatabaseStatusKind,
-    IpcErrorCode,
+    resolve_backend_info, resolve_backend_status, resolve_get_preferences,
+    resolve_update_preferences, BackendStatusKind, DatabaseStatusKind, IpcErrorCode,
+    UpdatePreferencesRequest,
 };
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -939,8 +940,8 @@ fn ipc_commands_cannot_accept_arbitrary_urls_methods_or_headers_and_client_has_n
 
     assert_eq!(
         command_signatures.len(),
-        2,
-        "Only 2 narrowly scoped IPC commands should exist in Phase 2C.2"
+        4,
+        "Only 4 narrowly scoped IPC commands should exist in Phase 2C.4"
     );
 
     for sig in &command_signatures {
@@ -964,5 +965,142 @@ fn ipc_commands_cannot_accept_arbitrary_urls_methods_or_headers_and_client_has_n
     let snapshot_debug = format!("{:?}", manager.snapshot());
     assert!(!snapshot_debug.contains(&generated_token));
     manager.shutdown().expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 5. Phase 2C.4 Preferences IPC: validation, lifecycle states, persistence & token isolation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn update_preferences_request_rejects_invalid_theme_and_unknown_fields() {
+    let valid: UpdatePreferencesRequest =
+        serde_json::from_str(r#"{"theme":"dark"}"#).expect("valid dark theme");
+    assert_eq!(valid.theme, ThemePreference::Dark);
+
+    assert!(serde_json::from_str::<UpdatePreferencesRequest>(r#"{"theme":"system"}"#).is_ok());
+    assert!(serde_json::from_str::<UpdatePreferencesRequest>(r#"{"theme":"light"}"#).is_ok());
+
+    assert!(
+        serde_json::from_str::<UpdatePreferencesRequest>(r#"{"theme":"midnight"}"#).is_err(),
+        "Invalid theme value must fail deserialization"
+    );
+    assert!(
+        serde_json::from_str::<UpdatePreferencesRequest>(r#"{"theme":"dark","url":"http://x"}"#)
+            .is_err(),
+        "Extra unknown fields must be rejected by deny_unknown_fields"
+    );
+}
+
+#[tokio::test]
+async fn preference_ipc_commands_handle_unavailable_and_shutting_down_states() {
+    let dir = temp_test_dir("prefs_lifecycle");
+    let cfg = BackendRuntimeConfig::new(dummy_executable(), dir.clone());
+    let manager = Arc::new(BackendManager::with_components(
+        cfg,
+        Arc::new(StubLauncher::new()),
+        Arc::new(ControlledProbe::ready()),
+        Arc::new(|| Ok(19511)),
+    ));
+    let client = BackendApiClient::new(Arc::clone(&manager)).expect("client");
+
+    // Stopped / unavailable state
+    let get_err = resolve_get_preferences(&client).await.unwrap_err();
+    assert_eq!(get_err.code, IpcErrorCode::BackendUnavailable);
+    let put_err = resolve_update_preferences(
+        &client,
+        UpdatePreferencesRequest {
+            theme: ThemePreference::Dark,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(put_err.code, IpcErrorCode::BackendUnavailable);
+
+    // Shutting down state
+    let (launcher2, entered_rx, release_tx) = StubLauncher::with_blocking_terminate();
+    let dir2 = temp_test_dir("prefs_stopping");
+    let cfg2 = BackendRuntimeConfig::new(dummy_executable(), dir2.clone());
+    let manager2 = Arc::new(BackendManager::with_components(
+        cfg2,
+        Arc::new(launcher2),
+        Arc::new(ControlledProbe::ready()),
+        Arc::new(|| Ok(19512)),
+    ));
+    manager2.start().expect("start");
+    let client2 = BackendApiClient::new(Arc::clone(&manager2)).expect("client2");
+
+    let shutdown_mgr = Arc::clone(&manager2);
+    let shutdown_handle = thread::spawn(move || shutdown_mgr.shutdown());
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("shutdown entered Stopping");
+
+    let stop_get_err = resolve_get_preferences(&client2).await.unwrap_err();
+    assert_eq!(stop_get_err.code, IpcErrorCode::BackendShuttingDown);
+    let stop_put_err = resolve_update_preferences(
+        &client2,
+        UpdatePreferencesRequest {
+            theme: ThemePreference::Light,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stop_put_err.code, IpcErrorCode::BackendShuttingDown);
+
+    let _ = release_tx.send(());
+    shutdown_handle.join().expect("join").expect("shutdown ok");
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&dir2);
+}
+
+#[tokio::test]
+async fn real_fastapi_preferences_persist_across_backend_restart_without_token_leak() {
+    let executable = BackendExecutableResolver::resolve_default()
+        .expect("development backend/.venv must exist for integration test");
+    let dir = temp_test_dir("real_fastapi_prefs");
+
+    // Launch #1: verify default -> update to Dark -> verify read & zero token leak
+    let cfg1 = BackendRuntimeConfig::new(executable.clone(), dir.clone());
+    let manager1 = Arc::new(BackendManager::new(cfg1));
+    manager1.start().expect("backend #1 start");
+    let client1 = BackendApiClient::new(Arc::clone(&manager1)).expect("client #1");
+
+    let initial = resolve_get_preferences(&client1)
+        .await
+        .expect("initial get_preferences");
+    assert_eq!(initial.theme, ThemePreference::System);
+    assert!(initial.updated_at.is_none());
+
+    let updated = resolve_update_preferences(
+        &client1,
+        UpdatePreferencesRequest {
+            theme: ThemePreference::Dark,
+        },
+    )
+    .await
+    .expect("update_preferences to dark");
+    assert_eq!(updated.theme, ThemePreference::Dark);
+    assert!(updated.updated_at.is_some());
+
+    let serialized = serde_json::to_string(&updated).expect("serialize");
+    assert!(!serialized.contains("CYBERSENTINEL_API_TOKEN"));
+    assert!(!serialized.contains("Bearer"));
+
+    manager1.shutdown().expect("backend #1 shutdown");
+
+    // Launch #2 against the SAME SQLite app_data_dir (simulates cold restart + new 256-bit token)
+    let cfg2 = BackendRuntimeConfig::new(executable, dir.clone());
+    let manager2 = Arc::new(BackendManager::new(cfg2));
+    manager2.start().expect("backend #2 start");
+    let client2 = BackendApiClient::new(Arc::clone(&manager2)).expect("client #2");
+
+    let reloaded = resolve_get_preferences(&client2)
+        .await
+        .expect("reloaded get_preferences");
+    assert_eq!(reloaded.theme, ThemePreference::Dark);
+    assert_eq!(reloaded.updated_at, updated.updated_at);
+
+    manager2.shutdown().expect("backend #2 shutdown");
     let _ = fs::remove_dir_all(&dir);
 }

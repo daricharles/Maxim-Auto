@@ -15,7 +15,7 @@
 use crate::backend::config::{ApiToken, LOOPBACK_HOST};
 use crate::backend::log_lifecycle;
 use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
-use reqwest::header::{ACCEPT, AUTHORIZATION};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,9 @@ use std::time::Duration;
 
 /// Default maximum response size accepted from the local backend (256 KiB).
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Maximum serialized request body size sent by the Rust client (4 KiB).
+pub const MAX_REQUEST_BYTES: usize = 4 * 1024;
 
 /// Configuration for `BackendApiClient` timeouts and response-size caps.
 #[derive(Debug, Clone)]
@@ -52,6 +55,7 @@ enum BackendEndpoint {
     Health,
     Ready,
     AuditEventsProbe,
+    Preferences,
 }
 
 impl BackendEndpoint {
@@ -60,15 +64,40 @@ impl BackendEndpoint {
             Self::Health => "/api/v1/health",
             Self::Ready => "/api/v1/ready",
             Self::AuditEventsProbe => "/api/v1/audit/events?limit=1&offset=0",
+            Self::Preferences => "/api/v1/settings/preferences",
         }
     }
 
     const fn requires_auth(self) -> bool {
         match self {
             Self::Health | Self::Ready => false,
-            Self::AuditEventsProbe => true,
+            Self::AuditEventsProbe | Self::Preferences => true,
         }
     }
+}
+
+/// Strictly validated desktop theme preference shared across Rust IPC and FastAPI.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    System,
+    Light,
+    Dark,
+}
+
+/// Typed deserialization of FastAPI `GET/PUT /api/v1/settings/preferences`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendPreferencesPayload {
+    pub theme: ThemePreference,
+    pub updated_at: Option<String>,
+}
+
+/// Typed request payload for FastAPI `PUT /api/v1/settings/preferences`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BackendPreferencesUpdatePayload {
+    theme: ThemePreference,
 }
 
 /// Typed deserialization of FastAPI `GET /api/v1/health`.
@@ -120,6 +149,7 @@ pub enum BackendClientError {
     BackendUnavailable(String),
     BackendNotReady(BackendReadinessPayload),
     RequestTimeout,
+    InvalidRequest,
     Unauthorized,
     UnexpectedStatus(u16),
     ResponseTooLarge { max_bytes: usize },
@@ -141,6 +171,7 @@ impl fmt::Display for BackendClientError {
                 payload.status, payload.checks.database
             ),
             Self::RequestTimeout => write!(f, "backend request timed out"),
+            Self::InvalidRequest => write!(f, "backend rejected invalid preference request"),
             Self::Unauthorized => write!(f, "backend rejected internal authentication"),
             Self::UnexpectedStatus(status) => {
                 write!(f, "backend returned unexpected HTTP status {status}")
@@ -291,6 +322,93 @@ impl BackendApiClient {
     ) -> Result<BackendAuditProbePayload, BackendClientError> {
         self.execute_get(BackendEndpoint::AuditEventsProbe, true)
             .await
+    }
+
+    /// Query authenticated `GET /api/v1/settings/preferences`.
+    pub async fn get_preferences(&self) -> Result<BackendPreferencesPayload, BackendClientError> {
+        self.execute_get(BackendEndpoint::Preferences, true).await
+    }
+
+    /// Update authenticated `PUT /api/v1/settings/preferences` with a validated theme value.
+    pub async fn update_preferences(
+        &self,
+        theme: ThemePreference,
+    ) -> Result<BackendPreferencesPayload, BackendClientError> {
+        let payload = BackendPreferencesUpdatePayload { theme };
+        self.execute_put_json(BackendEndpoint::Preferences, &payload)
+            .await
+    }
+
+    async fn execute_put_json<Req: Serialize, Resp: DeserializeOwned>(
+        &self,
+        endpoint: BackendEndpoint,
+        body: &Req,
+    ) -> Result<Resp, BackendClientError> {
+        let serialized =
+            serde_json::to_vec(body).map_err(|_| BackendClientError::InvalidRequest)?;
+        if serialized.len() > MAX_REQUEST_BYTES {
+            return Err(BackendClientError::InvalidRequest);
+        }
+
+        let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
+        let url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
+
+        let mut req = self
+            .http
+            .put(&url)
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .body(serialized);
+
+        if let Some(token) = maybe_token {
+            req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
+        }
+
+        let resp = req.send().await.map_err(|err| {
+            let mapped = self.map_transport_error_with_lifecycle(err);
+            log_lifecycle(
+                "WARN",
+                "backend_client_transport_error",
+                serde_json::json!({
+                    "endpoint": endpoint.path(),
+                    "error": mapped.to_string(),
+                }),
+            );
+            mapped
+        })?;
+
+        let status = resp.status().as_u16();
+        let bytes = self
+            .read_bounded_body(resp, self.config.max_response_bytes)
+            .await?;
+
+        match status {
+            200 => parse_json_payload(&bytes),
+            400 | 422 => {
+                log_lifecycle(
+                    "WARN",
+                    "backend_client_invalid_request",
+                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
+                );
+                Err(BackendClientError::InvalidRequest)
+            }
+            401 | 403 => {
+                log_lifecycle(
+                    "ERROR",
+                    "backend_client_unauthorized",
+                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
+                );
+                Err(BackendClientError::Unauthorized)
+            }
+            other => {
+                log_lifecycle(
+                    "WARN",
+                    "backend_client_unexpected_status",
+                    serde_json::json!({ "endpoint": endpoint.path(), "status": other }),
+                );
+                Err(BackendClientError::UnexpectedStatus(other))
+            }
+        }
     }
 
     async fn execute_get<T: DeserializeOwned>(

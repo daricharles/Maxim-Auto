@@ -102,6 +102,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ipc::commands::get_backend_status,
             ipc::commands::get_backend_info,
+            ipc::commands::get_preferences,
+            ipc::commands::update_preferences,
         ])
         .build(tauri::generate_context!())
         .expect("error while building CyberSentinelAI desktop application");

@@ -18,6 +18,7 @@ import {
   Typography,
 } from '@mui/material';
 import { useState } from 'react';
+import { BackendHealthCard } from '../components/BackendHealthCard';
 import { IconInfoCircle, IconPlus } from '../components/Icons';
 import { PageHeader } from '../components/PageHeader';
 import { StatCard } from '../components/StatCard';
@@ -44,16 +45,18 @@ export function OverviewPage() {
         }
       />
 
+      <BackendHealthCard />
+
       <Alert
         severity="info"
         icon={<IconInfoCircle />}
         sx={{ mb: '24px' }}
       >
         <Typography variant="body2" sx={{ color: 'inherit', fontWeight: 600 }}>
-          Preview layout with static placeholder data
+          Static demonstration metrics below
         </Typography>
         <Typography variant="caption" sx={{ color: 'inherit', display: 'block', mt: '2px' }}>
-          Metrics and activity below are mock placeholders for the Phase 2B desktop foundation and do not represent live scans, active targets, or real security findings.
+          Backend status above reflects live desktop readiness. Assessment, finding, target, and recent-activity placeholders below are static demonstration data and do not represent real scans or security findings.
         </Typography>
       </Alert>
 
@@ -129,7 +132,7 @@ export function OverviewPage() {
             Launching an assessment requires an authorized engagement, deterministic scope policy validation, and an isolated execution adapter.
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Phase 2B establishes the desktop shell and design system only. No real scanning, target discovery, Docker execution, or LLM calls are active in this stage.
+            Real scanning, target discovery, Docker execution, and LLM calls remain disabled until engagement scope policy and tool adapters are implemented in later phases.
           </Typography>
         </DialogContent>
         <DialogActions>
