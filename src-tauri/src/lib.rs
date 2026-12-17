@@ -104,6 +104,7 @@ pub fn run() {
             ipc::commands::get_backend_info,
             ipc::commands::get_preferences,
             ipc::commands::update_preferences,
+            ipc::commands::list_audit_events,
         ])
         .build(tauri::generate_context!())
         .expect("error while building CyberSentinelAI desktop application");

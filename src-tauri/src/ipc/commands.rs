@@ -5,8 +5,11 @@
 //! - `get_backend_info`: Typed backend service metadata from `/api/v1/health`.
 //! - `get_preferences`: Authenticated read of durable local preferences (`/api/v1/settings/preferences`).
 //! - `update_preferences`: Authenticated, validated update of local theme preference.
+//! - `list_audit_events`: Authenticated, read-only paginated listing of `/api/v1/audit/events`.
 
-use crate::backend::client::{BackendApiClient, BackendClientError, ThemePreference};
+use crate::backend::client::{
+    AuditEventsQuery, AuditOutcome, BackendApiClient, BackendClientError, ThemePreference,
+};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -83,7 +86,7 @@ impl From<BackendClientError> for IpcError {
             },
             BackendClientError::InvalidRequest => Self {
                 code: IpcErrorCode::InvalidRequest,
-                message: "The submitted preference value is invalid.".to_string(),
+                message: "The submitted request parameters are invalid.".to_string(),
             },
             BackendClientError::InvalidResponse(_) => Self {
                 code: IpcErrorCode::InvalidBackendResponse,
@@ -140,6 +143,41 @@ pub struct PreferencesResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdatePreferencesRequest {
     pub theme: ThemePreference,
+}
+
+/// Strictly validated IPC request accepted by `list_audit_events`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListAuditEventsRequest {
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+    pub event_type: Option<String>,
+}
+
+/// Typed read-only audit event DTO returned to the frontend over Tauri IPC.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEventDto {
+    pub id: String,
+    pub schema_version: u32,
+    pub event_type: String,
+    pub actor: String,
+    pub source: String,
+    pub outcome: AuditOutcome,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+    pub metadata: serde_json::Map<String, serde_json::Value>,
+    pub occurred_at: String,
+}
+
+/// Typed paginated read-only audit events list returned by `list_audit_events`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEventsResponse {
+    pub items: Vec<AuditEventDto>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
 }
 
 /// Core testable implementation of `get_backend_status`.
@@ -238,6 +276,40 @@ pub async fn resolve_update_preferences(
     })
 }
 
+/// Core testable implementation of `list_audit_events`.
+pub async fn resolve_list_audit_events(
+    client: &BackendApiClient,
+    request: ListAuditEventsRequest,
+) -> Result<AuditEventsResponse, IpcError> {
+    let query = AuditEventsQuery::validate(request.limit, request.offset, request.event_type)
+        .map_err(IpcError::from)?;
+    let payload = client
+        .list_audit_events(query)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(AuditEventsResponse {
+        items: payload
+            .items
+            .into_iter()
+            .map(|item| AuditEventDto {
+                id: item.id,
+                schema_version: item.schema_version,
+                event_type: item.event_type,
+                actor: item.actor,
+                source: item.source,
+                outcome: item.outcome,
+                resource_type: item.resource_type,
+                resource_id: item.resource_id,
+                metadata: item.metadata,
+                occurred_at: item.occurred_at,
+            })
+            .collect(),
+        total: payload.total,
+        limit: payload.limit,
+        offset: payload.offset,
+    })
+}
+
 /// Narrowly scoped Tauri IPC command returning live backend readiness and lifecycle status.
 ///
 /// Uses the public `/api/v1/ready` endpoint over loopback; accepts no arbitrary inputs
@@ -279,4 +351,15 @@ pub async fn update_preferences(
     client: State<'_, BackendApiClient>,
 ) -> Result<PreferencesResponse, IpcError> {
     resolve_update_preferences(client.inner(), request).await
+}
+
+/// Narrowly scoped, read-only Tauri IPC command listing persisted audit events.
+///
+/// Authenticates internally via Rust-managed Bearer token without exposing credentials to React.
+#[tauri::command]
+pub async fn list_audit_events(
+    request: Option<ListAuditEventsRequest>,
+    client: State<'_, BackendApiClient>,
+) -> Result<AuditEventsResponse, IpcError> {
+    resolve_list_audit_events(client.inner(), request.unwrap_or_default()).await
 }

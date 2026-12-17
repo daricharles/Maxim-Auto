@@ -2,7 +2,8 @@
 //! Secure Rust-Mediated IPC and Typed Backend Communication.
 
 use cybersentinel_desktop_lib::backend::client::{
-    BackendApiClient, BackendApiClientConfig, BackendClientError, ThemePreference,
+    AuditEventsQuery, AuditOutcome, BackendApiClient, BackendApiClientConfig, BackendClientError,
+    ThemePreference,
 };
 use cybersentinel_desktop_lib::backend::config::{
     BackendError, BackendExecutable, BackendExecutableResolver, BackendExecutionMode,
@@ -13,8 +14,8 @@ use cybersentinel_desktop_lib::backend::manager::BackendManager;
 use cybersentinel_desktop_lib::backend::process::{ManagedProcess, ProcessLauncher};
 use cybersentinel_desktop_lib::ipc::commands::{
     resolve_backend_info, resolve_backend_status, resolve_get_preferences,
-    resolve_update_preferences, BackendStatusKind, DatabaseStatusKind, IpcErrorCode,
-    UpdatePreferencesRequest,
+    resolve_list_audit_events, resolve_update_preferences, BackendStatusKind, DatabaseStatusKind,
+    IpcErrorCode, ListAuditEventsRequest, UpdatePreferencesRequest,
 };
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -940,8 +941,8 @@ fn ipc_commands_cannot_accept_arbitrary_urls_methods_or_headers_and_client_has_n
 
     assert_eq!(
         command_signatures.len(),
-        4,
-        "Only 4 narrowly scoped IPC commands should exist in Phase 2C.4"
+        5,
+        "Only 5 narrowly scoped IPC commands should exist in Phase 2C.5"
     );
 
     for sig in &command_signatures {
@@ -1102,5 +1103,279 @@ async fn real_fastapi_preferences_persist_across_backend_restart_without_token_l
     assert_eq!(reloaded.updated_at, updated.updated_at);
 
     manager2.shutdown().expect("backend #2 shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// 6. Phase 2C.5 Activity Log IPC: validation, security, lifecycle & real FastAPI
+// ---------------------------------------------------------------------------
+
+#[test]
+fn list_audit_events_request_validates_bounds_characters_and_unknown_fields() {
+    let default_q = AuditEventsQuery::validate(None, None, None).expect("default valid");
+    assert_eq!(default_q.limit, 25);
+    assert_eq!(default_q.offset, 0);
+    assert!(default_q.event_type.is_none());
+
+    assert_eq!(
+        AuditEventsQuery::validate(Some(0), None, None).unwrap_err(),
+        BackendClientError::InvalidRequest
+    );
+    assert_eq!(
+        AuditEventsQuery::validate(Some(101), None, None).unwrap_err(),
+        BackendClientError::InvalidRequest
+    );
+    assert_eq!(
+        AuditEventsQuery::validate(Some(10), Some(1_000_001), None).unwrap_err(),
+        BackendClientError::InvalidRequest
+    );
+    assert_eq!(
+        AuditEventsQuery::validate(Some(10), Some(0), Some("bad?query=1".to_string())).unwrap_err(),
+        BackendClientError::InvalidRequest
+    );
+    assert_eq!(
+        AuditEventsQuery::validate(Some(10), Some(0), Some("a".repeat(129))).unwrap_err(),
+        BackendClientError::InvalidRequest
+    );
+
+    let ok_filter = AuditEventsQuery::validate(
+        Some(10),
+        Some(5),
+        Some("  preferences.theme_updated  ".to_string()),
+    )
+    .expect("valid dotted event_type");
+    assert_eq!(
+        ok_filter.event_type.as_deref(),
+        Some("preferences.theme_updated")
+    );
+
+    // Extra unknown fields must be rejected at IPC deserialization boundary
+    assert!(serde_json::from_str::<ListAuditEventsRequest>(
+        r#"{"limit":10,"url":"http://evil.invalid"}"#
+    )
+    .is_err());
+}
+
+#[tokio::test]
+async fn list_audit_events_handles_lifecycle_redirects_malformed_and_oversized_responses() {
+    // 1. Stopped / unavailable
+    let dir_stopped = temp_test_dir("audit_stopped");
+    let manager_stopped = Arc::new(BackendManager::with_components(
+        BackendRuntimeConfig::new(dummy_executable(), dir_stopped.clone()),
+        Arc::new(StubLauncher::new()),
+        Arc::new(ControlledProbe::ready()),
+        Arc::new(|| Ok(19521)),
+    ));
+    let client_stopped = BackendApiClient::new(Arc::clone(&manager_stopped)).expect("client");
+    let err_stopped = resolve_list_audit_events(&client_stopped, ListAuditEventsRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err_stopped.code, IpcErrorCode::BackendUnavailable);
+    let _ = fs::remove_dir_all(&dir_stopped);
+
+    // 2. Stopping state
+    let (launcher_stop, entered_rx, release_tx) = StubLauncher::with_blocking_terminate();
+    let dir_stop = temp_test_dir("audit_stopping");
+    let manager_stop = Arc::new(BackendManager::with_components(
+        BackendRuntimeConfig::new(dummy_executable(), dir_stop.clone()),
+        Arc::new(launcher_stop),
+        Arc::new(ControlledProbe::ready()),
+        Arc::new(|| Ok(19522)),
+    ));
+    manager_stop.start().expect("start");
+    let client_stop = BackendApiClient::new(Arc::clone(&manager_stop)).expect("client");
+    let shutdown_mgr = Arc::clone(&manager_stop);
+    let shutdown_handle = thread::spawn(move || shutdown_mgr.shutdown());
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("entered Stopping");
+    let err_stopping = resolve_list_audit_events(&client_stop, ListAuditEventsRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err_stopping.code, IpcErrorCode::BackendShuttingDown);
+    let _ = release_tx.send(());
+    shutdown_handle.join().expect("join").expect("shutdown");
+    let _ = fs::remove_dir_all(&dir_stop);
+
+    // 3. 302 redirect must NOT be followed and must NOT forward Authorization
+    let target_listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind target");
+    let target_port = target_listener.local_addr().expect("addr").port();
+    let target_hit = Arc::new(AtomicBool::new(false));
+    let target_hit_clone = Arc::clone(&target_hit);
+    let target_task = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = target_listener.accept().await {
+            target_hit_clone.store(true, Ordering::SeqCst);
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let redirect_resp = format!(
+        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{target_port}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    let unauth_resp =
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 18\r\nConnection: close\r\n\r\nsecret-token-leak!".to_vec();
+    let bad_json_resp =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"bad\":\"data\"}".to_vec();
+    let oversized_body = "x".repeat(512);
+    let oversized_resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        oversized_body.len(),
+        oversized_body
+    )
+    .into_bytes();
+
+    let mock_port = spawn_mock_http_sequence(vec![
+        (redirect_resp, Duration::ZERO),
+        (unauth_resp, Duration::ZERO),
+        (bad_json_resp, Duration::ZERO),
+        (oversized_resp, Duration::ZERO),
+    ])
+    .await;
+
+    let (mock_mgr, _mock_launcher, mock_dir) = running_manager_pointed_at(mock_port);
+    let bounded_client = BackendApiClient::with_config(
+        Arc::clone(&mock_mgr),
+        BackendApiClientConfig {
+            connect_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
+            max_response_bytes: 256,
+        },
+    )
+    .expect("client");
+
+    let err_302 = resolve_list_audit_events(&bounded_client, ListAuditEventsRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err_302.code, IpcErrorCode::UnexpectedStatus);
+    assert!(
+        !target_hit.load(Ordering::SeqCst),
+        "302 redirect target must never be contacted"
+    );
+
+    let err_401 = resolve_list_audit_events(&bounded_client, ListAuditEventsRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err_401.code, IpcErrorCode::Unauthorized);
+    assert!(!err_401.message.contains("secret-token-leak"));
+
+    let err_malformed =
+        resolve_list_audit_events(&bounded_client, ListAuditEventsRequest::default())
+            .await
+            .unwrap_err();
+    assert_eq!(err_malformed.code, IpcErrorCode::InvalidBackendResponse);
+
+    let err_oversized =
+        resolve_list_audit_events(&bounded_client, ListAuditEventsRequest::default())
+            .await
+            .unwrap_err();
+    assert_eq!(err_oversized.code, IpcErrorCode::ResponseTooLarge);
+
+    target_task.abort();
+    mock_mgr.shutdown().expect("shutdown");
+    let _ = fs::remove_dir_all(&mock_dir);
+}
+
+#[tokio::test]
+async fn real_fastapi_audit_events_ipc_pagination_filter_and_token_isolation() {
+    let executable = BackendExecutableResolver::resolve_default()
+        .expect("development backend/.venv must exist for integration test");
+    let dir = temp_test_dir("real_fastapi_audit_ipc");
+    let cfg = BackendRuntimeConfig::new(executable, dir.clone());
+    let manager = Arc::new(BackendManager::new(cfg));
+    manager.start().expect("backend start");
+    let client = BackendApiClient::new(Arc::clone(&manager)).expect("client");
+
+    // Initially empty audit log
+    let empty = resolve_list_audit_events(&client, ListAuditEventsRequest::default())
+        .await
+        .expect("empty audit list");
+    assert_eq!(empty.total, 0);
+    assert!(empty.items.is_empty());
+
+    // Generate two real persisted audit events via authenticated preferences updates
+    resolve_update_preferences(
+        &client,
+        UpdatePreferencesRequest {
+            theme: ThemePreference::Dark,
+        },
+    )
+    .await
+    .expect("update dark");
+    resolve_update_preferences(
+        &client,
+        UpdatePreferencesRequest {
+            theme: ThemePreference::Light,
+        },
+    )
+    .await
+    .expect("update light");
+
+    // Fetch newest-first page 1 (limit=1, offset=0)
+    let page1 = resolve_list_audit_events(
+        &client,
+        ListAuditEventsRequest {
+            limit: Some(1),
+            offset: Some(0),
+            event_type: Some("preferences.theme_updated".to_string()),
+        },
+    )
+    .await
+    .expect("page 1");
+    assert_eq!(page1.total, 2);
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].event_type, "preferences.theme_updated");
+    assert_eq!(page1.items[0].outcome, AuditOutcome::Success);
+    assert_eq!(
+        page1.items[0]
+            .metadata
+            .get("theme")
+            .and_then(|v| v.as_str()),
+        Some("light")
+    );
+
+    // Fetch page 2 (limit=1, offset=1)
+    let page2 = resolve_list_audit_events(
+        &client,
+        ListAuditEventsRequest {
+            limit: Some(1),
+            offset: Some(1),
+            event_type: Some("preferences.theme_updated".to_string()),
+        },
+    )
+    .await
+    .expect("page 2");
+    assert_eq!(page2.total, 2);
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(
+        page2.items[0]
+            .metadata
+            .get("theme")
+            .and_then(|v| v.as_str()),
+        Some("dark")
+    );
+
+    // Filter matching no events
+    let no_match = resolve_list_audit_events(
+        &client,
+        ListAuditEventsRequest {
+            limit: Some(25),
+            offset: Some(0),
+            event_type: Some("nonexistent.event".to_string()),
+        },
+    )
+    .await
+    .expect("no match");
+    assert_eq!(no_match.total, 0);
+    assert!(no_match.items.is_empty());
+
+    // Confirm zero API token or Bearer header leakage in serialized DTO
+    let serialized = serde_json::to_string(&page1).expect("serialize");
+    assert!(!serialized.contains("CYBERSENTINEL_API_TOKEN"));
+    assert!(!serialized.contains("Bearer"));
+
+    manager.shutdown().expect("shutdown");
     let _ = fs::remove_dir_all(&dir);
 }

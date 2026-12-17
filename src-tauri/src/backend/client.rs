@@ -29,6 +29,18 @@ pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// Maximum serialized request body size sent by the Rust client (4 KiB).
 pub const MAX_REQUEST_BYTES: usize = 4 * 1024;
 
+/// Default page size for read-only Activity Log audit-event queries.
+pub const DEFAULT_AUDIT_EVENTS_LIMIT: u32 = 25;
+
+/// Upper bound on audit events returned in a single IPC call.
+pub const MAX_AUDIT_EVENTS_LIMIT: u32 = 100;
+
+/// Upper bound on audit-event pagination offset.
+pub const MAX_AUDIT_EVENTS_OFFSET: u32 = 1_000_000;
+
+/// Maximum length of an `event_type` filter matching FastAPI validation.
+pub const MAX_AUDIT_EVENT_TYPE_LEN: usize = 128;
+
 /// Configuration for `BackendApiClient` timeouts and response-size caps.
 #[derive(Debug, Clone)]
 pub struct BackendApiClientConfig {
@@ -55,6 +67,7 @@ enum BackendEndpoint {
     Health,
     Ready,
     AuditEventsProbe,
+    AuditEvents,
     Preferences,
 }
 
@@ -64,6 +77,7 @@ impl BackendEndpoint {
             Self::Health => "/api/v1/health",
             Self::Ready => "/api/v1/ready",
             Self::AuditEventsProbe => "/api/v1/audit/events?limit=1&offset=0",
+            Self::AuditEvents => "/api/v1/audit/events",
             Self::Preferences => "/api/v1/settings/preferences",
         }
     }
@@ -71,8 +85,106 @@ impl BackendEndpoint {
     const fn requires_auth(self) -> bool {
         match self {
             Self::Health | Self::Ready => false,
-            Self::AuditEventsProbe | Self::Preferences => true,
+            Self::AuditEventsProbe | Self::AuditEvents | Self::Preferences => true,
         }
+    }
+}
+
+/// Normalized audit outcome matching FastAPI `AuditOutcome`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditOutcome {
+    Success,
+    Denied,
+    Failure,
+    Info,
+}
+
+/// Typed read-only deserialization of an item from `GET /api/v1/audit/events`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendAuditEventPayload {
+    pub id: String,
+    pub schema_version: u32,
+    pub event_type: String,
+    pub actor: String,
+    pub source: String,
+    pub outcome: AuditOutcome,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+    pub metadata: serde_json::Map<String, serde_json::Value>,
+    pub occurred_at: String,
+}
+
+/// Typed read-only deserialization of `GET /api/v1/audit/events`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendAuditEventsListPayload {
+    pub items: Vec<BackendAuditEventPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+/// Validated query parameters for `GET /api/v1/audit/events`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEventsQuery {
+    pub limit: u32,
+    pub offset: u32,
+    pub event_type: Option<String>,
+}
+
+impl Default for AuditEventsQuery {
+    fn default() -> Self {
+        Self {
+            limit: DEFAULT_AUDIT_EVENTS_LIMIT,
+            offset: 0,
+            event_type: None,
+        }
+    }
+}
+
+impl AuditEventsQuery {
+    /// Validate pagination bounds and filter characters strictly before sending HTTP I/O.
+    pub fn validate(
+        limit: Option<u32>,
+        offset: Option<u32>,
+        event_type: Option<String>,
+    ) -> Result<Self, BackendClientError> {
+        let resolved_limit = limit.unwrap_or(DEFAULT_AUDIT_EVENTS_LIMIT);
+        if resolved_limit == 0 || resolved_limit > MAX_AUDIT_EVENTS_LIMIT {
+            return Err(BackendClientError::InvalidRequest);
+        }
+
+        let resolved_offset = offset.unwrap_or(0);
+        if resolved_offset > MAX_AUDIT_EVENTS_OFFSET {
+            return Err(BackendClientError::InvalidRequest);
+        }
+
+        let resolved_event_type = match event_type {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    if trimmed.len() > MAX_AUDIT_EVENT_TYPE_LEN
+                        || !trimmed.chars().all(|ch| {
+                            ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ':')
+                        })
+                    {
+                        return Err(BackendClientError::InvalidRequest);
+                    }
+                    Some(trimmed.to_string())
+                }
+            }
+            None => None,
+        };
+
+        Ok(Self {
+            limit: resolved_limit,
+            offset: resolved_offset,
+            event_type: resolved_event_type,
+        })
     }
 }
 
@@ -171,7 +283,7 @@ impl fmt::Display for BackendClientError {
                 payload.status, payload.checks.database
             ),
             Self::RequestTimeout => write!(f, "backend request timed out"),
-            Self::InvalidRequest => write!(f, "backend rejected invalid preference request"),
+            Self::InvalidRequest => write!(f, "backend rejected invalid request parameters"),
             Self::Unauthorized => write!(f, "backend rejected internal authentication"),
             Self::UnexpectedStatus(status) => {
                 write!(f, "backend returned unexpected HTTP status {status}")
@@ -322,6 +434,88 @@ impl BackendApiClient {
     ) -> Result<BackendAuditProbePayload, BackendClientError> {
         self.execute_get(BackendEndpoint::AuditEventsProbe, true)
             .await
+    }
+
+    /// Query authenticated, read-only `GET /api/v1/audit/events` with validated pagination/filter.
+    pub async fn list_audit_events(
+        &self,
+        query: AuditEventsQuery,
+    ) -> Result<BackendAuditEventsListPayload, BackendClientError> {
+        let mut query_pairs: Vec<(&'static str, String)> = vec![
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        if let Some(event_type) = query.event_type {
+            query_pairs.push(("event_type", event_type));
+        }
+
+        let payload: BackendAuditEventsListPayload = self
+            .execute_get_with_query(BackendEndpoint::AuditEvents, &query_pairs)
+            .await?;
+
+        validate_audit_events_payload(payload)
+    }
+
+    async fn execute_get_with_query<T: DeserializeOwned>(
+        &self,
+        endpoint: BackendEndpoint,
+        query_pairs: &[(&'static str, String)],
+    ) -> Result<T, BackendClientError> {
+        let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
+        let base_url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
+        let url = reqwest::Url::parse_with_params(&base_url, query_pairs)
+            .map_err(|_| BackendClientError::InvalidRequest)?;
+
+        let mut req = self.http.get(url).header(ACCEPT, "application/json");
+        if let Some(token) = maybe_token {
+            req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
+        }
+
+        let resp = req.send().await.map_err(|err| {
+            let mapped = self.map_transport_error_with_lifecycle(err);
+            log_lifecycle(
+                "WARN",
+                "backend_client_transport_error",
+                serde_json::json!({
+                    "endpoint": endpoint.path(),
+                    "error": mapped.to_string(),
+                }),
+            );
+            mapped
+        })?;
+
+        let status = resp.status().as_u16();
+        let bytes = self
+            .read_bounded_body(resp, self.config.max_response_bytes)
+            .await?;
+
+        match status {
+            200 => parse_json_payload(&bytes),
+            400 | 422 => {
+                log_lifecycle(
+                    "WARN",
+                    "backend_client_invalid_request",
+                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
+                );
+                Err(BackendClientError::InvalidRequest)
+            }
+            401 | 403 => {
+                log_lifecycle(
+                    "ERROR",
+                    "backend_client_unauthorized",
+                    serde_json::json!({ "endpoint": endpoint.path(), "status": status }),
+                );
+                Err(BackendClientError::Unauthorized)
+            }
+            other => {
+                log_lifecycle(
+                    "WARN",
+                    "backend_client_unexpected_status",
+                    serde_json::json!({ "endpoint": endpoint.path(), "status": other }),
+                );
+                Err(BackendClientError::UnexpectedStatus(other))
+            }
+        }
     }
 
     /// Query authenticated `GET /api/v1/settings/preferences`.
@@ -573,4 +767,32 @@ fn map_transport_error(err: reqwest::Error) -> BackendClientError {
 fn parse_json_payload<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, BackendClientError> {
     serde_json::from_slice::<T>(bytes)
         .map_err(|_| BackendClientError::InvalidResponse("malformed JSON payload".to_string()))
+}
+
+fn validate_audit_events_payload(
+    payload: BackendAuditEventsListPayload,
+) -> Result<BackendAuditEventsListPayload, BackendClientError> {
+    if payload.limit == 0 || payload.limit > MAX_AUDIT_EVENTS_LIMIT {
+        return Err(BackendClientError::InvalidResponse(
+            "audit events limit out of bounds".to_string(),
+        ));
+    }
+    if payload.items.len() > payload.limit as usize {
+        return Err(BackendClientError::InvalidResponse(
+            "audit events item count exceeded requested limit".to_string(),
+        ));
+    }
+    for item in &payload.items {
+        if item.id.trim().is_empty()
+            || item.event_type.trim().is_empty()
+            || item.actor.trim().is_empty()
+            || item.source.trim().is_empty()
+            || item.occurred_at.trim().is_empty()
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "audit event contained empty required field".to_string(),
+            ));
+        }
+    }
+    Ok(payload)
 }

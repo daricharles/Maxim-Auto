@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings
 from app.core.exceptions import ValidationAppError
 from app.core.logging import REDACTED_VALUE
+from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
+from app.main import create_app
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.services.audit_service import AuditService
 
@@ -157,3 +162,133 @@ async def test_audit_api_is_strictly_read_only(
     assert (await api_client.put(f"/api/v1/audit/events/{event.id}", json={})).status_code == 405
     assert (await api_client.patch(f"/api/v1/audit/events/{event.id}", json={})).status_code == 405
     assert (await api_client.delete(f"/api/v1/audit/events/{event.id}")).status_code == 405
+
+
+@pytest.mark.asyncio
+async def test_audit_api_returns_empty_list_when_no_events_exist(
+    api_client: AsyncClient,
+) -> None:
+    resp = await api_client.get("/api/v1/audit/events")
+    assert resp.status_code == 200
+    assert resp.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+
+
+@pytest.mark.asyncio
+async def test_audit_api_pagination_newest_first_ordering_and_event_type_filter(
+    api_client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    service = AuditService(SQLAlchemyAuditRepository(db_session))
+    t0 = datetime(2026, 12, 17, 10, 0, 0, tzinfo=UTC)
+    ev1 = await service.record_event(
+        event_type="system.startup",
+        actor="system",
+        source="backend",
+        outcome=AuditOutcome.INFO,
+        occurred_at=t0,
+    )
+    ev2 = await service.record_event(
+        event_type="preferences.theme_updated",
+        actor="local_user",
+        source="desktop_api",
+        outcome=AuditOutcome.SUCCESS,
+        resource_type="app_preferences",
+        resource_id="default",
+        metadata={"theme": "dark", "api_key": "super-secret-value"},
+        occurred_at=t0 + timedelta(seconds=10),
+    )
+    ev3 = await service.record_event(
+        event_type="preferences.theme_updated",
+        actor="local_user",
+        source="desktop_api",
+        outcome=AuditOutcome.SUCCESS,
+        resource_type="app_preferences",
+        resource_id="default",
+        metadata={"theme": "light"},
+        occurred_at=t0 + timedelta(seconds=20),
+    )
+
+    # Newest-first pagination: page 1 (limit=2, offset=0) -> [ev3, ev2]
+    page1 = await api_client.get("/api/v1/audit/events", params={"limit": 2, "offset": 0})
+    assert page1.status_code == 200
+    body1 = page1.json()
+    assert body1["total"] == 3
+    assert body1["limit"] == 2
+    assert body1["offset"] == 0
+    assert [item["id"] for item in body1["items"]] == [ev3.id, ev2.id]
+    # Sensitive metadata remains redacted in API response
+    assert body1["items"][1]["metadata"]["api_key"] == REDACTED_VALUE
+    assert "super-secret-value" not in str(body1)
+
+    # Page 2 (limit=2, offset=2) -> [ev1]
+    page2 = await api_client.get("/api/v1/audit/events", params={"limit": 2, "offset": 2})
+    assert page2.status_code == 200
+    body2 = page2.json()
+    assert body2["total"] == 3
+    assert [item["id"] for item in body2["items"]] == [ev1.id]
+
+    # Exact event_type filter
+    filtered = await api_client.get(
+        "/api/v1/audit/events",
+        params={"event_type": "preferences.theme_updated"},
+    )
+    assert filtered.status_code == 200
+    filtered_body = filtered.json()
+    assert filtered_body["total"] == 2
+    assert [item["id"] for item in filtered_body["items"]] == [ev3.id, ev2.id]
+
+    # Verify read operations did not alter persisted audit records
+    after_ev2 = await service.get_event(ev2.id)
+    assert after_ev2 == ev2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": 0},
+        {"limit": 201},
+        {"offset": -1},
+        {"event_type": "a" * 129},
+    ],
+)
+async def test_audit_api_rejects_invalid_pagination_and_filter_params(
+    api_client: AsyncClient,
+    params: dict[str, int | str],
+) -> None:
+    resp = await api_client.get("/api/v1/audit/events", params=params)
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_audit_api_enforces_bearer_token_authentication(
+    temp_db_url: str,
+    migrated_db_manager: DatabaseManager,
+    tmp_path: Path,
+) -> None:
+    token = "audit-test-token-256bit-value"
+    settings = Settings(
+        _env_file=None,
+        env="testing",
+        database_url=temp_db_url,
+        work_dir=tmp_path / "work",
+        api_token=SecretStr(token),
+    )
+    app = create_app(settings=settings, db_manager=migrated_db_manager)
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            assert (await client.get("/api/v1/audit/events")).status_code == 401
+            assert (
+                await client.get(
+                    "/api/v1/audit/events",
+                    headers={"Authorization": "Bearer wrong-token"},
+                )
+            ).status_code == 401
+
+            ok = await client.get(
+                "/api/v1/audit/events",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert ok.status_code == 200
+            assert ok.json()["items"] == []

@@ -9,6 +9,7 @@
 pub mod commands;
 
 pub use commands::{
-    BackendInfoResponse, BackendStatusKind, BackendStatusResponse, DatabaseStatusKind, IpcError,
-    IpcErrorCode, PreferencesResponse, UpdatePreferencesRequest,
+    AuditEventDto, AuditEventsResponse, BackendInfoResponse, BackendStatusKind,
+    BackendStatusResponse, DatabaseStatusKind, IpcError, IpcErrorCode, ListAuditEventsRequest,
+    PreferencesResponse, UpdatePreferencesRequest,
 };

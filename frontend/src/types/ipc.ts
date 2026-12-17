@@ -53,3 +53,31 @@ export interface PreferencesResponse {
 export interface UpdatePreferencesRequest {
   theme: ThemePreference;
 }
+
+export type AuditOutcome = 'success' | 'denied' | 'failure' | 'info';
+
+export interface AuditEventDto {
+  id: string;
+  schemaVersion: number;
+  eventType: string;
+  actor: string;
+  source: string;
+  outcome: AuditOutcome;
+  resourceType: string | null;
+  resourceId: string | null;
+  metadata: Record<string, unknown>;
+  occurredAt: string;
+}
+
+export interface AuditEventsResponse {
+  items: AuditEventDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListAuditEventsRequest {
+  limit?: number;
+  offset?: number;
+  eventType?: string | null;
+}

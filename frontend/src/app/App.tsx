@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { BackendHealthProvider, useBackendHealth } from '../hooks/useBackendHealth';
+import { ActivityLogPage } from '../pages/ActivityLogPage';
 import { OverviewPage } from '../pages/OverviewPage';
 import {
-  ActivityLogPage,
   AssessmentsPage,
   FindingsPage,
   ReportsPage,
