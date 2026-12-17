@@ -278,6 +278,37 @@ class EngagementPolicyEvaluator:
                     explanation="Target value is not in canonical form.",
                 )
 
+            if candidate is not None:
+                try:
+                    candidate_canonical = canonicalize_target_value(
+                        candidate.candidate_type,
+                        candidate.value,
+                    )
+                except ValidationAppError:
+                    return self._deny(
+                        decision_id=decision_id,
+                        engagement_id=engagement.id,
+                        target_id=target.id,
+                        assessment_id=assessment_id,
+                        checkpoint=checkpoint,
+                        evaluated_at=now_utc,
+                        reason_codes=(PolicyReasonCode.POLICY_INPUT_INVALID,),
+                        explanation="Supplied candidate destination failed canonical validation.",
+                    )
+                if candidate.candidate_type is not target.target_type or (
+                    candidate_canonical != target.value
+                ):
+                    return self._deny(
+                        decision_id=decision_id,
+                        engagement_id=engagement.id,
+                        target_id=target.id,
+                        assessment_id=assessment_id,
+                        checkpoint=checkpoint,
+                        evaluated_at=now_utc,
+                        reason_codes=(PolicyReasonCode.POLICY_INPUT_INVALID,),
+                        explanation="Supplied target and candidate destination do not match.",
+                    )
+
         # 4. Authorization sufficiency (each record evaluated independently)
         owned_auths = [auth for auth in authorizations if auth.engagement_id == engagement.id]
         if not owned_auths:

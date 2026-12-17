@@ -38,8 +38,84 @@ ALLOWED_URL_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 _ASCII_HOSTNAME_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _HEX_LITERAL_LABEL_RE = re.compile(r"^0x[0-9a-f]+$")
 _INVALID_PERCENT_RE = re.compile(r"%(?![0-9A-Fa-f]{2})")
+# Strict URL path safety: reject encoded dots (%2e), slashes (%2f), backslashes (%5c),
+# NUL bytes (%00), and encoded percent signs (%25) to prevent multi-layer encoding bypasses.
+_FORBIDDEN_URL_PATH_ENCODINGS_RE = re.compile(r"%(?:2e|2f|5c|00|25)", re.IGNORECASE)
+_PERCENT_HEX_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+# RFC 3986 Section 2.3 unreserved ASCII characters excluding '.' (0x2E is rejected above).
+_RFC3986_UNRESERVED_DECODABLE_BYTES: frozenset[int] = frozenset(
+    {
+        *range(ord("A"), ord("Z") + 1),
+        *range(ord("a"), ord("z") + 1),
+        *range(ord("0"), ord("9") + 1),
+        ord("-"),
+        ord("_"),
+        ord("~"),
+    }
+)
 _FORBIDDEN_HOSTNAME_CHARS = frozenset("*:/?#@\\[]% ")
 _DISALLOWED_UNICODE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
+
+
+def normalize_and_validate_url_path(raw_path: str) -> str:
+    """Validate and normalize a URL path per RFC 3986 §2.3 & §6.2.2.2 without I/O.
+
+    Enforces:
+    - Leading '/' and no backslashes or repeated '//' separators.
+    - Rejects malformed percent-encoding, '%25', '%2e', '%2f', '%5c', and '%00'.
+    - Decodes percent-encoded RFC 3986 unreserved ASCII characters (A-Z, a-z, 0-9, -, _, ~).
+    - Normalizes remaining percent-encoded hex digits to uppercase (preserving UTF-8 e.g. %C3%A9).
+    - Rejects '.' and '..' dot-segments before and after normalization.
+    """
+    path = raw_path if raw_path else "/"
+    if not path.startswith("/"):
+        raise ValidationAppError("URL path must start with '/'.")
+    if _INVALID_PERCENT_RE.search(path):
+        raise ValidationAppError("URL path contains malformed percent-encoding.")
+    if "\\" in path or "//" in path:
+        raise ValidationAppError("URL path contains ambiguous or prohibited separators.")
+    if _FORBIDDEN_URL_PATH_ENCODINGS_RE.search(path):
+        raise ValidationAppError(
+            "URL path contains prohibited encoded traversal, separator, or re-encoding sequences."
+        )
+
+    def _replace(match: re.Match[str]) -> str:
+        hex_pair = match.group(1)
+        byte_val = int(hex_pair, 16)
+        if byte_val in _RFC3986_UNRESERVED_DECODABLE_BYTES:
+            return chr(byte_val)
+        return f"%{hex_pair.upper()}"
+
+    normalized = _PERCENT_HEX_RE.sub(_replace, path)
+
+    # Encode literal non-ASCII characters directly to uppercase UTF-8 percent-escapes
+    # without applying NFC/NFD/NFKC/NFKD normalization. Reject surrogates / invalid UTF-8.
+    if any(ord(ch) >= 0x80 for ch in normalized):
+        parts: list[str] = []
+        for ch in normalized:
+            code = ord(ch)
+            if code < 0x80:
+                parts.append(ch)
+            else:
+                if 0xD800 <= code <= 0xDFFF:
+                    raise ValidationAppError(
+                        "URL path contains invalid Unicode surrogate code point."
+                    )
+                try:
+                    utf8_bytes = ch.encode("utf-8", errors="strict")
+                except UnicodeEncodeError as exc:
+                    raise ValidationAppError(
+                        "URL path contains invalid Unicode characters."
+                    ) from exc
+                parts.append("".join(f"%{b:02X}" for b in utf8_bytes))
+        normalized = "".join(parts)
+
+    if not normalized.startswith("/") or "\\" in normalized or "//" in normalized:
+        raise ValidationAppError("Normalized URL path contains prohibited separators.")
+    if any(seg in {".", ".."} for seg in normalized.split("/")):
+        raise ValidationAppError("URL path must not contain dot-segment traversal ('.' or '..').")
+
+    return normalized
 
 
 def _has_control_chars(value: str) -> bool:
@@ -240,7 +316,7 @@ def canonicalize_url(raw: str) -> str:
     else:
         canonical_netloc = canonical_host
 
-    canonical_path = parsed.path if parsed.path else "/"
+    canonical_path = normalize_and_validate_url_path(parsed.path)
     reconstructed = urlunsplit((scheme, canonical_netloc, canonical_path, parsed.query, ""))
     if not parsed.query and "?" in cleaned:
         return f"{reconstructed}?"

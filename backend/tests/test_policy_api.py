@@ -276,6 +276,18 @@ async def test_scope_exclusions_crud_canonicalization_ownership_and_audit(
             json={"exclusion_type": "ip", "value": "192.0.2.1", "include_subdomains": True},
         )
     ).status_code == 422
+    # Unsafe URL path exclusions cannot be persisted via API (M-1 / M-2)
+    for bad_url in (
+        "https://example.com/app//secret",
+        "https://example.com/app/%2e%2e/secret",
+        "https://example.com/app/%2561dmin",
+    ):
+        assert (
+            await api_client.post(
+                f"/api/v1/engagements/{eng_a['id']}/exclusions",
+                json={"exclusion_type": "url", "value": bad_url},
+            )
+        ).status_code == 422
 
     # List & get within owning engagement; cross-engagement access rejected (404)
     listed = await api_client.get(f"/api/v1/engagements/{eng_a['id']}/exclusions")
@@ -911,3 +923,115 @@ async def test_policy_evaluation_audit_failure_rolls_back_and_api_exposes_3b2_fi
             event_type="policy.evaluated"
         )
         assert count_after == count_before
+
+
+@pytest.mark.asyncio
+async def test_shared_url_validation_alignment_across_targets_exclusions_and_evaluation(
+    api_client: AsyncClient,
+) -> None:
+    eng = (
+        await api_client.post(
+            "/api/v1/engagements",
+            json={"name": "URL Alignment Eng", "status": "active"},
+        )
+    ).json()
+    now = datetime.now(UTC)
+    await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/authorizations",
+        json={
+            "authorization_reference": "SOW-URL-ALIGN",
+            "authorized_by": "CISO",
+            "valid_from": (now - timedelta(hours=1)).isoformat(),
+            "valid_until": (now + timedelta(hours=4)).isoformat(),
+        },
+    )
+
+    unsafe_urls = (
+        "https://app.example.com/app//users",
+        "https://app.example.com/app/./users",
+        "https://app.example.com/app/../admin",
+        "https://app.example.com/app/%2e%2e/admin",
+        "https://app.example.com/app/%2fadmin",
+        "https://app.example.com/app/%5cadmin",
+        "https://app.example.com/app/%00admin",
+        "https://app.example.com/app/%25",
+        "https://app.example.com/app/%252e%252e/admin",
+        "https://app.example.com/app/%25252e%25252e/admin",
+        "https://app.example.com/app/%ZZ",
+    )
+    for bad_url in unsafe_urls:
+        r_target = await api_client.post(
+            f"/api/v1/engagements/{eng['id']}/targets",
+            json={"name": "Bad URL", "target_type": "url", "value": bad_url},
+        )
+        assert r_target.status_code == 422, f"Target registration should reject {bad_url}"
+
+        r_excl = await api_client.post(
+            f"/api/v1/engagements/{eng['id']}/exclusions",
+            json={"exclusion_type": "url", "value": bad_url},
+        )
+        assert r_excl.status_code == 422, f"Exclusion creation should reject {bad_url}"
+
+    # Valid normalized URLs (UTF-8 percent-encoding, unreserved decoding, IPv6, trailing '?')
+    r_utf8 = await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/targets",
+        json={
+            "name": "UTF8 Target",
+            "target_type": "url",
+            "value": "https://app.example.com/caf%c3%a9/%61pp/?",
+        },
+    )
+    assert r_utf8.status_code == 201
+    assert r_utf8.json()["value"] == "https://app.example.com/caf%C3%A9/app/?"
+
+    r_v6 = await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/targets",
+        json={
+            "name": "IPv6 URL",
+            "target_type": "url",
+            "value": "https://[2606:2800:220:1:248:1893:25c8:1946]:443/portal/",
+        },
+    )
+    assert r_v6.status_code == 201
+    assert r_v6.json()["value"] == "https://[2606:2800:220:1:248:1893:25c8:1946]/portal/"
+
+    # Exclusion with unreserved percent-encoding normalizes identically to target and denies
+    r_excl_norm = await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/exclusions",
+        json={
+            "exclusion_type": "url",
+            "value": "https://app.example.com/caf%C3%A9/app/",
+        },
+    )
+    assert r_excl_norm.status_code == 201
+    assert r_excl_norm.json()["canonical_value"] == "https://app.example.com/caf%C3%A9/app/"
+
+    eval_resp = await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/policy/evaluate",
+        json={"target_id": r_utf8.json()["id"]},
+    )
+    assert eval_resp.status_code == 200
+    assert eval_resp.json()["outcome"] == "deny"
+    assert eval_resp.json()["allows_execution"] is False
+    assert eval_resp.json()["reason_codes"] == ["EXCLUSION_MATCHED"]
+
+    # Literal-Unicode URL target normalizes to match a percent-encoded UTF-8 exclusion and denies
+    r_literal_unicode = await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/targets",
+        json={
+            "name": "Literal Unicode URL",
+            "target_type": "url",
+            "value": "https://app.example.com/café/app/users",
+        },
+    )
+    assert r_literal_unicode.status_code == 201
+    assert r_literal_unicode.json()["value"] == "https://app.example.com/caf%C3%A9/app/users"
+
+    eval_unicode = await api_client.post(
+        f"/api/v1/engagements/{eng['id']}/policy/evaluate",
+        json={"target_id": r_literal_unicode.json()["id"]},
+    )
+    assert eval_unicode.status_code == 200
+    assert eval_unicode.json()["outcome"] == "deny"
+    assert eval_unicode.json()["allows_execution"] is False
+    assert eval_unicode.json()["reason_codes"] == ["EXCLUSION_MATCHED"]

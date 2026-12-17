@@ -95,10 +95,12 @@ class AddressClassification:
 # ---------------------------------------------------------------------------
 
 _IPV4_TIER1_RULES: tuple[tuple[ipaddress.IPv4Network, AddressCategory], ...] = (
-    # Cloud instance metadata endpoints (always prohibited, before link-local)
+    # Cloud instance metadata endpoints (always prohibited, before link-local & CGNAT)
     (ipaddress.IPv4Network("169.254.169.254/32"), AddressCategory.METADATA_SERVICE),
     (ipaddress.IPv4Network("169.254.169.253/32"), AddressCategory.METADATA_SERVICE),
     (ipaddress.IPv4Network("169.254.170.2/32"), AddressCategory.METADATA_SERVICE),
+    # Alibaba Cloud ECS instance metadata service (inside 100.64.0.0/10 CGNAT; must be Tier 1)
+    (ipaddress.IPv4Network("100.100.100.200/32"), AddressCategory.METADATA_SERVICE),
     # Unspecified / "This host on this network" (RFC 1122 / RFC 791)
     (ipaddress.IPv4Network("0.0.0.0/8"), AddressCategory.UNSPECIFIED),
     # Loopback (RFC 1122)
@@ -154,16 +156,18 @@ _IPV6_TIER1_RULES: tuple[tuple[ipaddress.IPv6Network, AddressCategory], ...] = (
     (ipaddress.IPv6Network("::ffff:0:0:0/96"), AddressCategory.TRANSITION_UNSAFE),
     (ipaddress.IPv6Network("2001::/32"), AddressCategory.TRANSITION_UNSAFE),  # Teredo (RFC 4380)
     (ipaddress.IPv6Network("2002::/16"), AddressCategory.TRANSITION_UNSAFE),  # 6to4 (RFC 3056)
-    # Benchmarking (RFC 5180)
+    # Benchmarking (RFC 5180) — more specific than 2001::/23
     (ipaddress.IPv6Network("2001:2::/48"), AddressCategory.BENCHMARKING),
-    # Specific IANA non-globally-reachable IETF protocol sub-ranges (RFC 6890 / RFC 7343 / RFC 7723)
-    (ipaddress.IPv6Network("2001:1::1/128"), AddressCategory.IETF_PROTOCOL),
-    (ipaddress.IPv6Network("2001:1::2/128"), AddressCategory.IETF_PROTOCOL),
-    (ipaddress.IPv6Network("2001:3::/32"), AddressCategory.IETF_PROTOCOL),
-    (ipaddress.IPv6Network("2001:4:112::/48"), AddressCategory.IETF_PROTOCOL),
-    (ipaddress.IPv6Network("2001:10::/28"), AddressCategory.IETF_PROTOCOL),
-    (ipaddress.IPv6Network("2001:20::/28"), AddressCategory.IETF_PROTOCOL),
-    (ipaddress.IPv6Network("2001:30::/28"), AddressCategory.IETF_PROTOCOL),
+    # IANA IETF Protocol Assignments parent block (RFC 2928 / RFC 6890 / RFC 8190):
+    # Globally Reachable = False by default. Specific globally-reachable sub-allocations
+    # inside 2001::/23 (2001:1::1/128 PCP Anycast, 2001:1::2/128 TURN Anycast,
+    # 2001:3::/32 AMT, 2001:4:112::/48 AS112-v6, 2001:20::/28 ORCHIDv2,
+    # 2001:30::/28 Drone Remote ID) are intentionally kept Tier 1 prohibited as
+    # special-purpose protocol infrastructure rather than general assessment targets.
+    # Placing 2001::/23 after Teredo (2001::/32) and Benchmarking (2001:2::/48)
+    # preserves those specific categories while preventing unallocated 2001::/23
+    # addresses (e.g. 2001:5::1, 2001:1ff::1) from falling through to Tier 3.
+    (ipaddress.IPv6Network("2001::/23"), AddressCategory.IETF_PROTOCOL),
     # Deprecated Site-Local (RFC 3879)
     (ipaddress.IPv6Network("fec0::/10"), AddressCategory.RESERVED),
 )

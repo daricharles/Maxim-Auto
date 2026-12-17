@@ -90,10 +90,7 @@ class EngagementPolicyService:
             exclusions = await self._exclusion_repository.list_all_for_engagement(engagement.id)
             targets = await self._target_repository.list_all_for_engagement(engagement.id)
             if target_id is not None:
-                target = await self._target_repository.get_by_id_for_engagement(
-                    engagement.id,
-                    target_id,
-                )
+                target = next((t for t in targets if t.id == target_id), None)
                 if target is not None:
                     registered_target_ids = {t.id for t in targets}
 

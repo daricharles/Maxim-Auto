@@ -187,10 +187,13 @@ def test_invalid_or_overbroad_cidrs_are_rejected(raw: str) -> None:
         ("https://example.com/path?x=1&y=2", "https://example.com/path?x=1&y=2"),
         ("https://example.com?x=1&y=2", "https://example.com/?x=1&y=2"),
         (
-            "https://example.com/a%20b/c%2Fd?q=1%2B2&k=v",
-            "https://example.com/a%20b/c%2Fd?q=1%2B2&k=v",
+            "https://example.com/a%20b/c%2Bd?q=1%2B2&k=v",
+            "https://example.com/a%20b/c%2Bd?q=1%2B2&k=v",
         ),
         ("https://example.com/a%3Fb", "https://example.com/a%3Fb"),
+        ("https://example.com/caf%c3%a9", "https://example.com/caf%C3%A9"),
+        ("https://example.com/app/%61dmin", "https://example.com/app/admin"),
+        ("https://example.com/%7euser/%2d%5f%30", "https://example.com/~user/-_0"),
         ("https://bücher.example:443/search", "https://xn--bcher-kva.example/search"),
         ("https://straße.de:443/info", "https://xn--strae-oqa.de/info"),
         ("http://192.0.2.10:80/health", "http://192.0.2.10/health"),
@@ -245,8 +248,70 @@ def test_valid_urls_canonicalize_and_strip_default_ports(raw: str, expected: str
         "https://[not-ipv6]/",
         "https://[2001:db8::1]:/",
         "https://[2001:db8::1]extra/",
+        "https://example.com/app//users",
+        "https://example.com/app/./users",
+        "https://example.com/app/../admin",
+        "https://example.com/app/%2e%2e/admin",
+        "https://example.com/app/%2fadmin",
+        "https://example.com/app/%2Fadmin",
+        "https://example.com/app/%5cadmin",
+        "https://example.com/app/%00admin",
+        "https://example.com/app/%25",
+        "https://example.com/app/%252e%252e/admin",
+        "https://example.com/app/%25252e%25252e/admin",
+        "https://example.com/app/%2561dmin",
     ],
 )
 def test_invalid_urls_are_rejected(raw: str) -> None:
     with pytest.raises(ValidationAppError):
         canonicalize_url(raw)
+
+
+def test_unicode_url_path_canonicalization_and_idempotency() -> None:
+    # Literal UTF-8, uppercase percent-encoded, and lowercase percent-encoded all match
+    assert canonicalize_url("https://app.example.com/café") == "https://app.example.com/caf%C3%A9"
+    assert (
+        canonicalize_url("https://app.example.com/caf%C3%A9") == "https://app.example.com/caf%C3%A9"
+    )
+    assert (
+        canonicalize_url("https://app.example.com/caf%c3%a9") == "https://app.example.com/caf%C3%A9"
+    )
+
+    # Multiple non-ASCII code points (Greek, CJK) and non-BMP (emoji / supplementary plane)
+    assert (
+        canonicalize_url("https://app.example.com/βόλος/東京")
+        == "https://app.example.com/%CE%B2%CF%8C%CE%BB%CE%BF%CF%82/%E6%9D%B1%E4%BA%AC"
+    )
+    assert (
+        canonicalize_url("https://app.example.com/path/🚀")
+        == "https://app.example.com/path/%F0%9F%9A%80"
+    )
+
+    # NFC ('\u00e9') and NFD ('e\u0301') remain distinct (no Unicode normalization applied)
+    nfc = canonicalize_url("https://app.example.com/caf\u00e9")
+    nfd = canonicalize_url("https://app.example.com/cafe\u0301")
+    assert nfc == "https://app.example.com/caf%C3%A9"
+    assert nfd == "https://app.example.com/cafe%CC%81"
+    assert nfc != nfd
+
+    # Invalid Unicode surrogate code point rejected safely
+    with pytest.raises(ValidationAppError):
+        canonicalize_url("https://app.example.com/bad\ud800path")
+
+    # Malformed percent-encoded UTF-8 sequences intentionally preserved with uppercase hex
+    assert canonicalize_url("https://app.example.com/raw%ff%c3") == (
+        "https://app.example.com/raw%FF%C3"
+    )
+
+    # Idempotency across Unicode, unreserved, and reserved percent-encodings
+    samples = (
+        "https://app.example.com/café",
+        "https://app.example.com/caf%c3%a9/%61pp/%7euser",
+        "https://app.example.com/a%20b/c%2bd/e%3ff/g%23h/i%3aj",
+        "https://app.example.com/path/🚀/?q=1",
+        "https://app.example.com/raw%ff%c3",
+    )
+    for sample in samples:
+        once = canonicalize_url(sample)
+        twice = canonicalize_url(once)
+        assert twice == once

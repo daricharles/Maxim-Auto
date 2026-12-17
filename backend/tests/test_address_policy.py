@@ -166,3 +166,52 @@ def test_cidr_classification_without_enumeration() -> None:
 def test_invalid_ip_inputs_raise_validation_error(bad_ip: str) -> None:
     with pytest.raises(ValidationAppError):
         classify_ip_address(bad_ip)
+
+
+def test_ipv6_2001_slash_23_ietf_protocol_assignments_and_boundaries() -> None:
+    # Unallocated portions inside 2001::/23 must be Tier 1 IETF_PROTOCOL, never Tier 3 public
+    for addr in ("2001:5::1", "2001:1ff::1", "2001:100::1"):
+        res = classify_ip_address(addr)
+        assert res.tier is AddressPolicyTier.TIER_1_PROHIBITED
+        assert res.category is AddressCategory.IETF_PROTOCOL
+
+    # More-specific Tier 1 categories retain precedence over 2001::/23
+    assert classify_ip_address("2001::1").category is AddressCategory.TRANSITION_UNSAFE
+    assert classify_ip_address("2001:2::1").category is AddressCategory.BENCHMARKING
+
+    # Conservatively Tier 1 IANA protocol sub-allocations inside 2001::/23
+    for addr in (
+        "2001:1::1",
+        "2001:1::2",
+        "2001:3::1",
+        "2001:4:112::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:30::1",
+    ):
+        res = classify_ip_address(addr)
+        assert res.tier is AddressPolicyTier.TIER_1_PROHIBITED
+        assert res.category is AddressCategory.IETF_PROTOCOL
+
+    # Adjacent address immediately outside 2001::/23 (2001:200::/23) remains Tier 3 PUBLIC_GLOBAL
+    adjacent = classify_ip_address("2001:200::1")
+    assert adjacent.tier is AddressPolicyTier.TIER_3_PUBLIC_GLOBAL
+    assert adjacent.category is AddressCategory.PUBLIC_GLOBAL
+
+
+def test_alibaba_cloud_metadata_endpoint_overrides_cgnat_tier2() -> None:
+    meta = classify_ip_address("100.100.100.200")
+    assert meta.tier is AddressPolicyTier.TIER_1_PROHIBITED
+    assert meta.category is AddressCategory.METADATA_SERVICE
+    assert meta.requires_private_target_opt_in is False
+
+    # CIDR containing 100.100.100.200 is Tier 1 METADATA_SERVICE
+    meta_cidr = classify_ip_network("100.100.100.0/24")
+    assert meta_cidr.tier is AddressPolicyTier.TIER_1_PROHIBITED
+    assert meta_cidr.category is AddressCategory.METADATA_SERVICE
+
+    # Adjacent CGNAT addresses remain Tier 2 SHARED_CGNAT
+    for cgnat in ("100.64.0.1", "100.100.100.199", "100.100.100.201"):
+        res = classify_ip_address(cgnat)
+        assert res.tier is AddressPolicyTier.TIER_2_PRIVATE_OPT_IN
+        assert res.category is AddressCategory.SHARED_CGNAT

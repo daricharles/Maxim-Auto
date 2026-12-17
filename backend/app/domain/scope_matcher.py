@@ -15,7 +15,6 @@ Responsibilities:
 from __future__ import annotations
 
 import ipaddress
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -38,13 +37,6 @@ from app.domain.target_canonicalizer import (
 )
 
 SCOPE_MATCHER_VERSION = "1.0.0"
-
-# Strict URL path safety patterns: reject encoded traversal, double-encoded traversal/separators,
-# encoded slashes/backslashes, and null bytes.
-_FORBIDDEN_URL_PATH_ENCODINGS_RE = re.compile(
-    r"%(?:2e|2f|5c|00|25(?:2e|2f|5c|00))",
-    re.IGNORECASE,
-)
 
 
 class ScopeMatchStatus(StrEnum):
@@ -95,31 +87,15 @@ class ScopeMatchResult:
 
 
 def parse_and_validate_url_for_scope(raw_url: str) -> ParsedURLScope:
-    """Canonicalize a URL and enforce strict offline path-safety invariants.
+    """Canonicalize a URL via the shared domain canonicalizer and decompose for scope matching.
 
-    Rejects:
-    - Any URL failing `canonicalize_url` (bad scheme, credentials, fragments, backslashes, etc.).
-    - Encoded dots (`%2e`), encoded slashes (`%2f`), encoded backslashes (`%5c`),
-      null bytes (`%00`), and double-encoded forms (`%252e`, `%252f`, `%255c`, `%2500`).
-    - Dot-segments (`/.`, `/..`) anywhere in the path.
-    - Consecutive slashes (`//`) in the path (ambiguous proxy normalization).
+    All path-safety invariants (RFC 3986 unreserved normalization, uppercase hex, rejection of
+    `%25`, `%2e`, `%2f`, `%5c`, `%00`, dot-segments, backslashes, and `//`) are enforced by
+    `canonicalize_url` -> `normalize_and_validate_url_path`.
     """
     canonical = canonicalize_url(raw_url)
     parsed = urlsplit(canonical)
-    path = parsed.path or "/"
-
-    if not path.startswith("/"):
-        raise ValidationAppError("URL path must start with '/'.")
-    if "\\" in path or "//" in path:
-        raise ValidationAppError("URL path contains ambiguous or prohibited separators.")
-    if _FORBIDDEN_URL_PATH_ENCODINGS_RE.search(path):
-        raise ValidationAppError(
-            "URL path contains prohibited encoded traversal or separator sequences."
-        )
-
-    segments = path.split("/")
-    if any(seg in {".", ".."} for seg in segments):
-        raise ValidationAppError("URL path must not contain dot-segment traversal ('.' or '..').")
+    normalized_path = parsed.path or "/"
 
     scheme = parsed.scheme
     default_port = 80 if scheme == "http" else 443
@@ -142,7 +118,7 @@ def parse_and_validate_url_for_scope(raw_url: str) -> ParsedURLScope:
         host=normalized_host,
         host_ip=host_ip,
         effective_port=effective_port,
-        path=path,
+        path=normalized_path,
         query=parsed.query,
         has_query_delimiter=has_query_delimiter,
     )
@@ -251,6 +227,24 @@ def _cidr_excluded_by_rule(
     return False
 
 
+def _validate_owned_exclusion(excl: ScopeExclusionRecord) -> None:
+    """Strictly validate a persisted engagement exclusion so invalid rules fail closed."""
+    if excl.exclusion_type is TargetType.HOSTNAME:
+        canonical = canonicalize_hostname(excl.canonical_value)
+        if canonical != excl.canonical_value:
+            raise ValidationAppError("Persisted hostname exclusion is not canonical.")
+    elif excl.exclusion_type is TargetType.IP:
+        canonicalize_ip(excl.canonical_value)
+        normalize_ip_address(excl.canonical_value)
+    elif excl.exclusion_type is TargetType.CIDR:
+        canonicalize_cidr(excl.canonical_value)
+        normalize_ip_network(excl.canonical_value)
+    elif excl.exclusion_type is TargetType.URL:
+        parse_and_validate_url_for_scope(excl.canonical_value)
+    else:
+        raise ValidationAppError("Unsupported persisted exclusion type.")
+
+
 class ScopeMatcher:
     """Pure, deterministic, versioned offline scope matcher."""
 
@@ -265,6 +259,25 @@ class ScopeMatcher:
         """Evaluate whether `candidate` is included, excluded, not included, or invalid."""
         owned_targets = [t for t in targets if t.engagement_id == engagement_id]
         owned_exclusions = [e for e in exclusions if e.engagement_id == engagement_id]
+
+        # Fail closed if ANY persisted engagement exclusion is malformed or invalid.
+        for excl in owned_exclusions:
+            try:
+                _validate_owned_exclusion(excl)
+            except ValidationAppError:
+                return ScopeMatchResult(
+                    status=ScopeMatchStatus.INVALID,
+                    candidate_type=candidate.candidate_type,
+                    canonical_candidate=None,
+                    reason_code=PolicyReasonCode.POLICY_INPUT_INVALID,
+                    explanation=(
+                        "A persisted engagement scope exclusion failed validation; "
+                        "scope evaluation failed closed."
+                    ),
+                    matcher_version=SCOPE_MATCHER_VERSION,
+                    requires_dns_validation=candidate.candidate_type
+                    in (TargetType.HOSTNAME, TargetType.URL),
+                )
 
         if candidate.candidate_type is TargetType.HOSTNAME:
             return self._match_hostname(candidate.value, owned_targets, owned_exclusions)
@@ -442,16 +455,15 @@ class ScopeMatcher:
         matched_exclusion_ids: list[str] = []
         for excl in exclusions:
             if excl.exclusion_type is TargetType.URL:
-                try:
-                    excl_url = parse_and_validate_url_for_scope(excl.canonical_value)
-                except ValidationAppError:
-                    continue
+                excl_url = parse_and_validate_url_for_scope(excl.canonical_value)
+                # Empty trailing '?' must not weaken an exclusion; only an explicit non-empty
+                # query narrows the exclusion to that exact query string.
                 if (
                     cand.scheme == excl_url.scheme
                     and cand.effective_port == excl_url.effective_port
                     and cand.host == excl_url.host
                     and _url_path_matches(cand.path, excl_url.path)
-                    and (not excl_url.has_query_delimiter or cand.query == excl_url.query)
+                    and (not excl_url.query or cand.query == excl_url.query)
                 ):
                     matched_exclusion_ids.append(excl.id)
             elif excl.exclusion_type is TargetType.HOSTNAME and cand.host_ip is None:

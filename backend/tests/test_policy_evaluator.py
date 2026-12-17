@@ -573,6 +573,85 @@ def test_phase_3b2_ip_classification_private_opt_in_and_out_of_scope_decisions()
     assert d_url_meta.outcome is PolicyOutcome.DENY
     assert d_url_meta.reason_codes == (PolicyReasonCode.DESTINATION_TIER1_PROHIBITED,)
 
+    # 7. Alibaba Cloud IMDS (100.100.100.200) denied as Tier 1 across IP, CIDR, and URL
+    for t_type, val in (
+        (TargetType.IP, "100.100.100.200"),
+        (TargetType.CIDR, "100.100.100.0/24"),
+        (TargetType.URL, "http://100.100.100.200/latest/meta-data"),
+    ):
+        t_ali = _make_target(target_type=t_type, value=val)
+        d_ali = evaluator.evaluate(
+            engagement_id=ENG_ID,
+            engagement=_make_engagement(allow_private_targets=True),
+            authorizations=[auth],
+            target=t_ali,
+            targets=[t_ali],
+            now=NOW,
+        )
+        assert d_ali.outcome is PolicyOutcome.DENY
+        assert d_ali.allows_execution is False
+        assert d_ali.address_tier == "tier_1_prohibited"
+        assert d_ali.reason_codes == (PolicyReasonCode.DESTINATION_TIER1_PROHIBITED,)
+
+
+def test_evaluator_rejects_mismatched_target_and_candidate_but_allows_matching_pair() -> None:
+    evaluator = EngagementPolicyEvaluator()
+    eng = _make_engagement()
+    auth = _make_auth()
+    pub_target = _make_target(target_type=TargetType.IP, value="93.184.216.34")
+
+    # Matching (target, candidate) passes offline checks (INDETERMINATE, allows_execution=False)
+    matched = evaluator.evaluate(
+        engagement_id=ENG_ID,
+        engagement=eng,
+        authorizations=[auth],
+        target=pub_target,
+        targets=[pub_target],
+        candidate=ScopeCandidate(TargetType.IP, "93.184.216.34"),
+        now=NOW,
+    )
+    assert matched.outcome is PolicyOutcome.INDETERMINATE
+    assert matched.allows_execution is False
+
+    # Mismatched candidate value -> DENY (POLICY_INPUT_INVALID)
+    mismatch_val = evaluator.evaluate(
+        engagement_id=ENG_ID,
+        engagement=eng,
+        authorizations=[auth],
+        target=pub_target,
+        targets=[pub_target],
+        candidate=ScopeCandidate(TargetType.IP, "8.8.8.8"),
+        now=NOW,
+    )
+    assert mismatch_val.outcome is PolicyOutcome.DENY
+    assert mismatch_val.reason_codes == (PolicyReasonCode.POLICY_INPUT_INVALID,)
+
+    # Mismatched candidate type -> DENY (POLICY_INPUT_INVALID)
+    mismatch_type = evaluator.evaluate(
+        engagement_id=ENG_ID,
+        engagement=eng,
+        authorizations=[auth],
+        target=pub_target,
+        targets=[pub_target],
+        candidate=ScopeCandidate(TargetType.HOSTNAME, "app.example.com"),
+        now=NOW,
+    )
+    assert mismatch_type.outcome is PolicyOutcome.DENY
+    assert mismatch_type.reason_codes == (PolicyReasonCode.POLICY_INPUT_INVALID,)
+
+    # Candidate-only evaluation (target=None) still functions against registered targets
+    cand_only = evaluator.evaluate(
+        engagement_id=ENG_ID,
+        engagement=eng,
+        authorizations=[auth],
+        target=None,
+        targets=[pub_target],
+        candidate=ScopeCandidate(TargetType.IP, "93.184.216.34"),
+        now=NOW,
+    )
+    assert cand_only.outcome is PolicyOutcome.INDETERMINATE
+    assert cand_only.allows_execution is False
+
 
 def test_determinism_naive_timestamp_rejection_and_fail_closed_exception_handling(
     monkeypatch: pytest.MonkeyPatch,

@@ -393,3 +393,141 @@ def test_url_rejects_traversal_encoded_separators_backslashes_and_fragments(
     )
     assert res.status is ScopeMatchStatus.INVALID
     assert res.reason_code is PolicyReasonCode.POLICY_INPUT_INVALID
+
+
+def test_url_percent_encoding_normalization_prevents_exclusion_bypass() -> None:
+    matcher = ScopeMatcher()
+    t_url = _target(TargetType.URL, "https://app.example.com/app")
+    excl_admin = _excl(TargetType.URL, "https://app.example.com/app/admin")
+    excl_pct = _excl(TargetType.URL, "https://app.example.com/app/caf%c3%a9")
+
+    # RFC 3986 unreserved percent-encoding (%61 == 'a') must NOT bypass /app/admin exclusion
+    for bypass_attempt in (
+        "https://app.example.com/app/%61dmin",
+        "https://app.example.com/app/%61dmin/",
+        "https://app.example.com/app/%61dmin/users",
+        "https://app.example.com/app/a%64m%69n",
+    ):
+        res = matcher.match(
+            engagement_id=ENG_ID,
+            candidate=ScopeCandidate(TargetType.URL, bypass_attempt),
+            targets=[t_url],
+            exclusions=[excl_admin],
+        )
+        assert res.status is ScopeMatchStatus.EXCLUDED, f"Expected EXCLUDED for {bypass_attempt}"
+
+    # Segment boundary still preserved after normalization (/app/%61dmin-public != /app/admin)
+    assert (
+        matcher.match(
+            engagement_id=ENG_ID,
+            candidate=ScopeCandidate(TargetType.URL, "https://app.example.com/app/%61dmin-public"),
+            targets=[t_url],
+            exclusions=[excl_admin],
+        ).status
+        is ScopeMatchStatus.INCLUDED
+    )
+
+    # Lowercase vs uppercase hex in remaining percent-encodings normalize identically
+    assert (
+        matcher.match(
+            engagement_id=ENG_ID,
+            candidate=ScopeCandidate(TargetType.URL, "https://app.example.com/app/caf%C3%A9"),
+            targets=[t_url],
+            exclusions=[excl_pct],
+        ).status
+        is ScopeMatchStatus.EXCLUDED
+    )
+
+    # Encoded percent (%25), triple-encoded traversal, and malformed %ZZ rejected as INVALID
+    for bad in (
+        "https://app.example.com/app/%25",
+        "https://app.example.com/app/%2561dmin",
+        "https://app.example.com/app/%25252e%25252e/admin",
+        "https://app.example.com/app/%ZZadmin",
+    ):
+        res = matcher.match(
+            engagement_id=ENG_ID,
+            candidate=ScopeCandidate(TargetType.URL, bad),
+            targets=[t_url],
+            exclusions=[excl_admin],
+        )
+        assert res.status is ScopeMatchStatus.INVALID, f"Expected INVALID for {bad}"
+
+
+def test_url_exclusion_query_semantics_with_empty_trailing_delimiter() -> None:
+    matcher = ScopeMatcher()
+    t_url = _target(TargetType.URL, "https://app.example.com/app")
+    excl_empty_q = _excl(TargetType.URL, "https://app.example.com/app/admin?")
+    excl_specific_q = _excl(TargetType.URL, "https://app.example.com/app/search?mode=danger")
+
+    # Trailing '?' on exclusion must NOT be bypassed by adding query parameters
+    for cand in (
+        "https://app.example.com/app/admin",
+        "https://app.example.com/app/admin?",
+        "https://app.example.com/app/admin?debug=1",
+    ):
+        assert (
+            matcher.match(
+                engagement_id=ENG_ID,
+                candidate=ScopeCandidate(TargetType.URL, cand),
+                targets=[t_url],
+                exclusions=[excl_empty_q],
+            ).status
+            is ScopeMatchStatus.EXCLUDED
+        )
+
+    # Non-empty query on exclusion matches exact query and does not exclude unrelated query
+    assert (
+        matcher.match(
+            engagement_id=ENG_ID,
+            candidate=ScopeCandidate(
+                TargetType.URL, "https://app.example.com/app/search?mode=danger"
+            ),
+            targets=[t_url],
+            exclusions=[excl_specific_q],
+        ).status
+        is ScopeMatchStatus.EXCLUDED
+    )
+    assert (
+        matcher.match(
+            engagement_id=ENG_ID,
+            candidate=ScopeCandidate(
+                TargetType.URL, "https://app.example.com/app/search?mode=safe"
+            ),
+            targets=[t_url],
+            exclusions=[excl_specific_q],
+        ).status
+        is ScopeMatchStatus.INCLUDED
+    )
+
+
+def test_invalid_persisted_exclusions_always_fail_closed_regardless_of_order() -> None:
+    matcher = ScopeMatcher()
+    t_url = _target(TargetType.URL, "https://app.example.com/app")
+    t_ip = _target(TargetType.IP, "93.184.216.34")
+    t_host = _target(TargetType.HOSTNAME, "app.example.com")
+
+    valid_excl = _excl(TargetType.HOSTNAME, "other.example.com")
+    invalid_exclusions = [
+        _excl(TargetType.URL, "https://app.example.com/app//legacy-double-slash"),
+        _excl(TargetType.URL, "https://app.example.com/app/%2e%2e/legacy-traversal"),
+        _excl(TargetType.IP, "not-a-valid-ip"),
+        _excl(TargetType.CIDR, "10.0.0.1/24"),
+        _excl(TargetType.HOSTNAME, "UPPERCASE.EXAMPLE.COM"),
+    ]
+
+    for bad_excl in invalid_exclusions:
+        for excl_list in ([bad_excl, valid_excl], [valid_excl, bad_excl]):
+            for cand, targets in (
+                (ScopeCandidate(TargetType.URL, "https://app.example.com/app"), [t_url]),
+                (ScopeCandidate(TargetType.IP, "93.184.216.34"), [t_ip]),
+                (ScopeCandidate(TargetType.HOSTNAME, "app.example.com"), [t_host]),
+            ):
+                res = matcher.match(
+                    engagement_id=ENG_ID,
+                    candidate=cand,
+                    targets=targets,
+                    exclusions=excl_list,
+                )
+                assert res.status is ScopeMatchStatus.INVALID
+                assert res.reason_code is PolicyReasonCode.POLICY_INPUT_INVALID
