@@ -74,6 +74,13 @@ def _to_domain(model: AssessmentExecutionModel) -> AssessmentExecutionRecord:
         heartbeat_at=model.heartbeat_at,
         created_at=model.created_at,
         updated_at=model.updated_at,
+        run_id=model.run_id,
+        tool_slot_index=model.tool_slot_index,
+        tool_profile_id=model.tool_profile_id,
+        tool_environment_id=model.tool_environment_id,
+        tool_commit_sha=model.tool_commit_sha,
+        llm_provider_id=model.llm_provider_id,
+        llm_model_id=model.llm_model_id,
     )
 
 
@@ -103,6 +110,13 @@ class ExecutionRepository(Protocol):
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         cleanup_status: CleanupStatus = CleanupStatus.NOT_STARTED,
         allows_execution: bool = False,
+        run_id: str | None = None,
+        tool_slot_index: int | None = None,
+        tool_profile_id: str | None = None,
+        tool_environment_id: str | None = None,
+        tool_commit_sha: str | None = None,
+        llm_provider_id: str | None = None,
+        llm_model_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord: ...
 
@@ -131,6 +145,17 @@ class ExecutionRepository(Protocol):
         self,
         assessment_id: str,
     ) -> AssessmentExecutionRecord | None: ...
+
+    async def get_active_for_run_slot(
+        self,
+        run_id: str,
+        tool_slot_index: int,
+    ) -> AssessmentExecutionRecord | None: ...
+
+    async def list_by_run(
+        self,
+        run_id: str,
+    ) -> list[AssessmentExecutionRecord]: ...
 
     async def list_active(self, *, limit: int = 100) -> list[AssessmentExecutionRecord]: ...
 
@@ -212,6 +237,13 @@ class SQLAlchemyExecutionRepository:
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
         cleanup_status: CleanupStatus = CleanupStatus.NOT_STARTED,
         allows_execution: bool = False,
+        run_id: str | None = None,
+        tool_slot_index: int | None = None,
+        tool_profile_id: str | None = None,
+        tool_environment_id: str | None = None,
+        tool_commit_sha: str | None = None,
+        llm_provider_id: str | None = None,
+        llm_model_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord:
         utc_now = _normalize_utc(now)
@@ -236,6 +268,13 @@ class SQLAlchemyExecutionRepository:
             timeout_seconds=timeout_seconds,
             created_at=utc_now,
             updated_at=utc_now,
+            run_id=run_id,
+            tool_slot_index=tool_slot_index,
+            tool_profile_id=tool_profile_id,
+            tool_environment_id=tool_environment_id,
+            tool_commit_sha=tool_commit_sha,
+            llm_provider_id=llm_provider_id,
+            llm_model_id=llm_model_id,
         )
 
         row = AssessmentExecutionModel(
@@ -269,6 +308,13 @@ class SQLAlchemyExecutionRepository:
             heartbeat_at=None,
             created_at=utc_now,
             updated_at=utc_now,
+            run_id=validated.run_id,
+            tool_slot_index=validated.tool_slot_index,
+            tool_profile_id=validated.tool_profile_id,
+            tool_environment_id=validated.tool_environment_id,
+            tool_commit_sha=validated.tool_commit_sha,
+            llm_provider_id=validated.llm_provider_id,
+            llm_model_id=validated.llm_model_id,
         )
         self._session.add(row)
         try:
@@ -354,6 +400,38 @@ class SQLAlchemyExecutionRepository:
         )
         row = (await self._session.execute(stmt)).scalar_one_or_none()
         return _to_domain(row) if row is not None else None
+
+    async def get_active_for_run_slot(
+        self,
+        run_id: str,
+        tool_slot_index: int,
+    ) -> AssessmentExecutionRecord | None:
+        stmt = (
+            select(AssessmentExecutionModel)
+            .where(
+                AssessmentExecutionModel.run_id == run_id,
+                AssessmentExecutionModel.tool_slot_index == tool_slot_index,
+                AssessmentExecutionModel.status.in_(_ACTIVE_STATUS_VALUES),
+            )
+            .limit(1)
+        )
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        return _to_domain(row) if row is not None else None
+
+    async def list_by_run(
+        self,
+        run_id: str,
+    ) -> list[AssessmentExecutionRecord]:
+        stmt = (
+            select(AssessmentExecutionModel)
+            .where(AssessmentExecutionModel.run_id == run_id)
+            .order_by(
+                AssessmentExecutionModel.tool_slot_index.asc(),
+                AssessmentExecutionModel.attempt_number.asc(),
+            )
+        )
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [_to_domain(row) for row in rows]
 
     async def list_active(self, *, limit: int = 100) -> list[AssessmentExecutionRecord]:
         stmt = (

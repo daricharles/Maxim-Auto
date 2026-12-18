@@ -1,5 +1,4 @@
 import {
-  IconAlertTriangle,
   IconBook,
   IconClipboardText,
   IconFileText,
@@ -14,22 +13,35 @@ export const NAVIGATION_SECTIONS: readonly NavSection[] = [
     label: 'Navigation',
     items: [
       { key: 'overview', label: 'Overview', href: '/', icon: <IconLayoutDashboard /> },
-      { key: 'assessments', label: 'Assessments', href: '/assessments', icon: <IconClipboardText /> },
-      { key: 'targets', label: 'Targets', href: '/targets', icon: <IconTargetScope /> },
-      { key: 'findings', label: 'Findings', href: '/findings', icon: <IconAlertTriangle /> },
+      {
+        key: 'new-assessment',
+        label: 'New Assessment',
+        href: '/new-assessment',
+        icon: <IconTargetScope />,
+      },
+      {
+        key: 'assessments',
+        label: 'Assessments',
+        href: '/assessments',
+        icon: <IconClipboardText />,
+      },
+      {
+        key: 'tool-library',
+        label: 'Tool Library',
+        href: '/tools',
+        icon: <IconBook />,
+      },
       { key: 'reports', label: 'Reports', href: '/reports', icon: <IconFileText /> },
-      { key: 'activity-log', label: 'Activity Log', href: '/activity-log', icon: <IconBook /> },
       { key: 'settings', label: 'Settings', href: '/settings', icon: <IconSettings /> },
     ],
   },
 ];
 
 export function resolveActiveNavKey(pathname: string): NavRouteKey {
-  if (pathname.startsWith('/assessments')) return 'assessments';
-  if (pathname.startsWith('/targets')) return 'targets';
-  if (pathname.startsWith('/findings')) return 'findings';
-  if (pathname.startsWith('/reports')) return 'reports';
-  if (pathname.startsWith('/activity-log')) return 'activity-log';
-  if (pathname.startsWith('/settings')) return 'settings';
+  if (pathname.startsWith('/new-assessment')) return 'new-assessment';
+  if (pathname.startsWith('/assessments') || pathname.startsWith('/targets')) return 'assessments';
+  if (pathname.startsWith('/tools')) return 'tool-library';
+  if (pathname.startsWith('/reports') || pathname.startsWith('/findings')) return 'reports';
+  if (pathname.startsWith('/settings') || pathname.startsWith('/activity-log')) return 'settings';
   return 'overview';
 }

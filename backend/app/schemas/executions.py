@@ -76,6 +76,8 @@ class ExecutionRead(BaseModel):
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    run_id: str | None = None
+    tool_slot_index: int | None = None
 
     @classmethod
     def from_domain(cls, record: AssessmentExecutionRecord) -> ExecutionRead:
@@ -106,6 +108,8 @@ class ExecutionRead(BaseModel):
             finished_at=record.finished_at,
             created_at=record.created_at,
             updated_at=record.updated_at,
+            run_id=record.run_id,
+            tool_slot_index=record.tool_slot_index,
         )
 
 

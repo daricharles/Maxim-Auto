@@ -20,7 +20,7 @@ from uuid import UUID
 from app.core.exceptions import ValidationAppError
 from app.domain.scanners import MAX_SCANNER_OUTPUT_BYTES
 
-_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({"json", "txt", "log"})
+_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({"json", "txt", "log", "sarif", "md"})
 
 
 @dataclass(frozen=True, slots=True)

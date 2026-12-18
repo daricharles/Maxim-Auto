@@ -2,11 +2,10 @@ import type { ReactNode } from 'react';
 
 export type NavRouteKey =
   | 'overview'
+  | 'new-assessment'
   | 'assessments'
-  | 'targets'
-  | 'findings'
+  | 'tool-library'
   | 'reports'
-  | 'activity-log'
   | 'settings';
 
 export interface NavItem {

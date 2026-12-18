@@ -12,9 +12,10 @@ use crate::backend::client::BackendApiClient;
 use crate::backend::engagements::{
     deserialize_double_option, BackendAuthorizationCreatePayload, BackendAuthorizationPayload,
     BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload, BackendEngagementPayload,
+    BackendEngagementPolicySettingsPayload, BackendEngagementPolicySettingsUpdatePayload,
     BackendEngagementUpdatePayload, BackendTargetCreatePayload, BackendTargetPayload,
     BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery, PaginationQuery,
-    TargetType, ValidatedUuid,
+    RedirectPolicy, TargetType, ValidatedUuid,
 };
 use crate::ipc::commands::IpcError;
 use serde::{Deserialize, Serialize};
@@ -540,4 +541,324 @@ pub async fn update_authorization(
     client: State<'_, BackendApiClient>,
 ) -> Result<AuthorizationDto, IpcError> {
     resolve_update_authorization(client.inner(), request).await
+}
+
+
+// ---------------------------------------------------------------------------
+// Engagement Policy Settings IPC DTOs, Resolvers & Commands
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetEngagementPolicySettingsRequest {
+    pub engagement_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateEngagementPolicySettingsRequest {
+    pub engagement_id: String,
+    #[serde(default)]
+    pub allow_private_targets: Option<bool>,
+    #[serde(default)]
+    pub redirect_policy: Option<RedirectPolicy>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngagementPolicySettingsDto {
+    pub engagement_id: String,
+    pub allow_private_targets: bool,
+    pub redirect_policy: RedirectPolicy,
+    pub updated_at: String,
+}
+
+impl From<BackendEngagementPolicySettingsPayload> for EngagementPolicySettingsDto {
+    fn from(value: BackendEngagementPolicySettingsPayload) -> Self {
+        Self {
+            engagement_id: value.engagement_id,
+            allow_private_targets: value.allow_private_targets,
+            redirect_policy: value.redirect_policy,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+pub async fn resolve_get_engagement_policy_settings(
+    client: &BackendApiClient,
+    request: GetEngagementPolicySettingsRequest,
+) -> Result<EngagementPolicySettingsDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let resp = client
+        .get_engagement_policy_settings(engagement_id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_update_engagement_policy_settings(
+    client: &BackendApiClient,
+    request: UpdateEngagementPolicySettingsRequest,
+) -> Result<EngagementPolicySettingsDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let payload = BackendEngagementPolicySettingsUpdatePayload::validate(
+        request.allow_private_targets,
+        request.redirect_policy,
+    )
+    .map_err(IpcError::from)?;
+    let resp = client
+        .update_engagement_policy_settings(engagement_id, &payload)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+#[tauri::command]
+pub async fn get_engagement_policy_settings(
+    client: State<'_, BackendApiClient>,
+    request: GetEngagementPolicySettingsRequest,
+) -> Result<EngagementPolicySettingsDto, IpcError> {
+    resolve_get_engagement_policy_settings(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn update_engagement_policy_settings(
+    client: State<'_, BackendApiClient>,
+    request: UpdateEngagementPolicySettingsRequest,
+) -> Result<EngagementPolicySettingsDto, IpcError> {
+    resolve_update_engagement_policy_settings(client.inner(), request).await
+}
+
+#[cfg(test)]
+mod policy_settings_tests {
+    use super::*;
+    use crate::backend::config::{
+        BackendError, BackendExecutable, BackendExecutionMode, BackendRuntimeConfig,
+        ChildLaunchSpec,
+    };
+    use crate::backend::health::{ReadinessOutcome, ReadinessProbe};
+    use crate::backend::manager::BackendManager;
+    use crate::backend::process::{ManagedProcess, ProcessLauncher};
+    use crate::ipc::commands::IpcErrorCode;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct StubProc;
+    impl ManagedProcess for StubProc {
+        fn pid(&self) -> u32 {
+            70_001
+        }
+        fn try_wait(&mut self) -> Result<Option<Option<i32>>, BackendError> {
+            Ok(None)
+        }
+        fn signal_terminate(&mut self) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn force_kill(&mut self) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn wait_reap(&mut self) -> Result<Option<i32>, BackendError> {
+            Ok(Some(0))
+        }
+    }
+
+    struct StubLauncher {
+        token: Arc<Mutex<Option<String>>>,
+    }
+    impl ProcessLauncher for StubLauncher {
+        fn run_migrations(
+            &self,
+            _spec: &ChildLaunchSpec,
+            _timeout: Duration,
+        ) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn spawn_backend(
+            &self,
+            spec: &ChildLaunchSpec,
+            _redacted: Option<Arc<String>>,
+        ) -> Result<Box<dyn ManagedProcess>, BackendError> {
+            let tok = spec
+                .env
+                .iter()
+                .find(|(k, _)| k.as_str() == "CYBERSENTINEL_API_TOKEN")
+                .map(|(_, v)| v.clone());
+            *self.token.lock().unwrap() = tok;
+            Ok(Box::new(StubProc))
+        }
+    }
+
+    struct ReadyProbe;
+    impl ReadinessProbe for ReadyProbe {
+        fn check_ready(&self, _port: u16, _timeout: Duration) -> ReadinessOutcome {
+            ReadinessOutcome::Ready
+        }
+    }
+
+    fn running_client(port: u16) -> (Arc<BackendManager>, BackendApiClient, String) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("cs_policy_ipc_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let captured = Arc::new(Mutex::new(None));
+        let exec = BackendExecutable {
+            mode: BackendExecutionMode::DevelopmentVenv,
+            program: PathBuf::from("/usr/bin/python3"),
+            working_dir: PathBuf::from("/tmp"),
+            alembic_ini: Some(PathBuf::from("/tmp/alembic.ini")),
+        };
+        let mgr = Arc::new(BackendManager::with_components(
+            BackendRuntimeConfig::new(exec, dir),
+            Arc::new(StubLauncher {
+                token: Arc::clone(&captured),
+            }),
+            Arc::new(ReadyProbe),
+            Arc::new(move || Ok(port)),
+        ));
+        mgr.start().expect("start manager");
+        let tok = captured.lock().unwrap().clone().expect("token");
+        let client = BackendApiClient::new(Arc::clone(&mgr)).expect("client");
+        (mgr, client, tok)
+    }
+
+    #[test]
+    fn rejects_unknown_request_fields() {
+        let raw = r#"{"engagementId":"11111111-1111-4111-8111-111111111111","allowPrivateTargets":true,"extra":"bad"}"#;
+        let parsed: Result<UpdateEngagementPolicySettingsRequest, _> = serde_json::from_str(raw);
+        assert!(parsed.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_uuid_and_empty_update() {
+        let (mgr, client, _tok) = running_client(1);
+        let err_get = resolve_get_engagement_policy_settings(
+            &client,
+            GetEngagementPolicySettingsRequest {
+                engagement_id: "../etc/passwd".to_string(),
+            },
+        )
+        .await
+        .expect_err("invalid uuid must fail");
+        assert_eq!(err_get.code, IpcErrorCode::InvalidRequest);
+
+        let err_empty = resolve_update_engagement_policy_settings(
+            &client,
+            UpdateEngagementPolicySettingsRequest {
+                engagement_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                allow_private_targets: None,
+                redirect_policy: None,
+            },
+        )
+        .await
+        .expect_err("empty patch must fail");
+        assert_eq!(err_empty.code, IpcErrorCode::InvalidRequest);
+        let _ = mgr.shutdown();
+    }
+
+    #[tokio::test]
+    async fn routes_authenticated_get_and_patch_and_sanitizes_errors() {
+        let eng_id = "11111111-1111-4111-8111-111111111111";
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (mgr, client, token) = running_client(port);
+        let expected_token = token.clone();
+
+        let server = tokio::spawn(async move {
+            let mut buf = vec![0u8; 4096];
+            // 1. GET -> 200
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            let n = s1.read(&mut buf).await.expect("read 1");
+            let req1 = String::from_utf8_lossy(&buf[..n]);
+            assert!(req1.starts_with(&format!(
+                "GET /api/v1/engagements/{eng_id}/policy-settings HTTP/1.1"
+            )));
+            assert!(
+                req1.contains(&format!("authorization: Bearer {expected_token}"))
+                    || req1.contains(&format!("Authorization: Bearer {expected_token}"))
+            );
+            let body1 = format!(
+                r#"{{"engagement_id":"{eng_id}","allow_private_targets":false,"redirect_policy":"deny","updated_at":"2026-12-18T12:00:00Z"}}"#
+            );
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body1.len(),
+                body1
+            );
+            s1.write_all(resp1.as_bytes()).await.expect("write 1");
+            let _ = s1.shutdown().await;
+
+            // 2. PATCH -> 200
+            let (mut s2, _) = listener.accept().await.expect("accept 2");
+            let n2 = s2.read(&mut buf).await.expect("read 2");
+            let req2 = String::from_utf8_lossy(&buf[..n2]);
+            assert!(req2.starts_with(&format!(
+                "PATCH /api/v1/engagements/{eng_id}/policy-settings HTTP/1.1"
+            )));
+            assert!(req2.contains(r#""allow_private_targets":true"#));
+            let body2 = format!(
+                r#"{{"engagement_id":"{eng_id}","allow_private_targets":true,"redirect_policy":"deny","updated_at":"2026-12-18T12:05:00Z"}}"#
+            );
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body2.len(),
+                body2
+            );
+            s2.write_all(resp2.as_bytes()).await.expect("write 2");
+            let _ = s2.shutdown().await;
+
+            // 3. GET -> 404 sanitized error (never leaks secret)
+            let (mut s3, _) = listener.accept().await.expect("accept 3");
+            let _ = s3.read(&mut buf).await.expect("read 3");
+            let body3 = r#"{"detail":"Not found"}"#;
+            let resp3 = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body3.len(),
+                body3
+            );
+            s3.write_all(resp3.as_bytes()).await.expect("write 3");
+            let _ = s3.shutdown().await;
+        });
+
+        let got = resolve_get_engagement_policy_settings(
+            &client,
+            GetEngagementPolicySettingsRequest {
+                engagement_id: eng_id.to_string(),
+            },
+        )
+        .await
+        .expect("GET policy settings");
+        assert!(!got.allow_private_targets);
+        assert_eq!(got.redirect_policy, RedirectPolicy::Deny);
+
+        let updated = resolve_update_engagement_policy_settings(
+            &client,
+            UpdateEngagementPolicySettingsRequest {
+                engagement_id: eng_id.to_string(),
+                allow_private_targets: Some(true),
+                redirect_policy: None,
+            },
+        )
+        .await
+        .expect("PATCH policy settings");
+        assert!(updated.allow_private_targets);
+
+        let err = resolve_get_engagement_policy_settings(
+            &client,
+            GetEngagementPolicySettingsRequest {
+                engagement_id: eng_id.to_string(),
+            },
+        )
+        .await
+        .expect_err("404 must fail");
+        assert_eq!(err.code, IpcErrorCode::NotFound);
+        assert!(!err.message.contains(&token));
+
+        server.await.expect("server join");
+        let _ = mgr.shutdown();
+    }
 }

@@ -103,12 +103,21 @@ class AssessmentExecutionModel(Base):
             name="uq_assessment_executions_attempt",
         ),
         Index(
-            "uq_assessment_executions_one_active",
+            "uq_assessment_executions_one_active_standalone",
             "assessment_id",
             unique=True,
-            sqlite_where=text(ACTIVE_STATUSES_SQL),
-            postgresql_where=text(ACTIVE_STATUSES_SQL),
+            sqlite_where=text(f"run_id IS NULL AND {ACTIVE_STATUSES_SQL}"),
+            postgresql_where=text(f"run_id IS NULL AND {ACTIVE_STATUSES_SQL}"),
         ),
+        Index(
+            "uq_assessment_executions_one_active_per_slot",
+            "run_id",
+            "tool_slot_index",
+            unique=True,
+            sqlite_where=text(f"run_id IS NOT NULL AND {ACTIVE_STATUSES_SQL}"),
+            postgresql_where=text(f"run_id IS NOT NULL AND {ACTIVE_STATUSES_SQL}"),
+        ),
+        Index("ix_assessment_executions_run_slot", "run_id", "tool_slot_index"),
         Index("ix_assessment_executions_assessment_created", "assessment_id", "created_at"),
         Index("ix_assessment_executions_status", "status"),
     )
@@ -196,3 +205,15 @@ class AssessmentExecutionModel(Base):
     heartbeat_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("assessment_runs.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    tool_slot_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tool_profile_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    tool_environment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    tool_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    llm_provider_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    llm_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

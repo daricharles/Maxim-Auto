@@ -146,6 +146,13 @@ class ExecutionService:
         tool_image_digest: str | None = None,
         tool_config: Mapping[str, Any] | None = None,
         timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+        run_id: str | None = None,
+        tool_slot_index: int | None = None,
+        tool_profile_id: str | None = None,
+        tool_environment_id: str | None = None,
+        tool_commit_sha: str | None = None,
+        llm_provider_id: str | None = None,
+        llm_model_id: str | None = None,
         actor: str = "local_user",
         source: str = "execution_service",
     ) -> ExecutionPreparationResult:
@@ -185,13 +192,35 @@ class ExecutionService:
                 "Assessment is missing its required Checkpoint A snapshot provenance."
             )
 
-        existing_active = await self._execution_repository.get_active_for_assessment(assessment.id)
-        if existing_active is not None:
-            await self._end_read_transaction()
-            raise ConflictError(
-                f"Assessment already has an active execution in status "
-                f"'{existing_active.status.value}'."
+        if run_id is not None:
+            if (
+                isinstance(tool_slot_index, bool)
+                or not isinstance(tool_slot_index, int)
+                or tool_slot_index < 0
+            ):
+                await self._end_read_transaction()
+                raise ValidationAppError(
+                    "tool_slot_index must be a non-negative integer when run_id is provided."
+                )
+            existing_active = await self._execution_repository.get_active_for_run_slot(
+                run_id, tool_slot_index
             )
+            if existing_active is not None:
+                await self._end_read_transaction()
+                raise ConflictError(
+                    f"Run slot {tool_slot_index} already has an active execution in status "
+                    f"'{existing_active.status.value}'."
+                )
+        else:
+            existing_active = await self._execution_repository.get_active_for_assessment(
+                assessment.id
+            )
+            if existing_active is not None:
+                await self._end_read_transaction()
+                raise ConflictError(
+                    f"Assessment already has an active execution in status "
+                    f"'{existing_active.status.value}'."
+                )
 
         origin_engagement_id = assessment.engagement_id
         origin_target_id = assessment.target_id
@@ -232,13 +261,23 @@ class ExecutionService:
                         f"Assessment transitioned to '{fresh_assessment.status.value}' "
                         "during Checkpoint B evaluation and cannot be queued."
                     )
-                active_in_tx = await self._execution_repository.get_active_for_assessment(
-                    fresh_assessment.id
-                )
-                if active_in_tx is not None:
-                    raise ConflictError(
-                        "An active execution was concurrently created for this assessment."
+                if run_id is not None and tool_slot_index is not None:
+                    active_in_tx = await self._execution_repository.get_active_for_run_slot(
+                        run_id, tool_slot_index
                     )
+                    if active_in_tx is not None:
+                        raise ConflictError(
+                            "An active execution was concurrently created for run slot "
+                            f"{tool_slot_index}."
+                        )
+                else:
+                    active_in_tx = await self._execution_repository.get_active_for_assessment(
+                        fresh_assessment.id
+                    )
+                    if active_in_tx is not None:
+                        raise ConflictError(
+                            "An active execution was concurrently created for this assessment."
+                        )
                 initial_status = ExecutionStatus.QUEUED
             elif cp_result.outcome in (PolicyOutcome.DENY, PolicyOutcome.INDETERMINATE):
                 initial_status = ExecutionStatus.POLICY_BLOCKED
@@ -267,6 +306,13 @@ class ExecutionService:
                 timeout_seconds=timeout_seconds,
                 cleanup_status=CleanupStatus.NOT_STARTED,
                 allows_execution=False,
+                run_id=run_id,
+                tool_slot_index=tool_slot_index,
+                tool_profile_id=tool_profile_id,
+                tool_environment_id=tool_environment_id,
+                tool_commit_sha=tool_commit_sha,
+                llm_provider_id=llm_provider_id,
+                llm_model_id=llm_model_id,
                 commit=False,
             )
 

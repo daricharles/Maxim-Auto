@@ -395,3 +395,319 @@ export interface CancelExecutionRequest {
   executionId: string;
   reason?: string;
 }
+
+
+// ---------------------------------------------------------------------------
+// Engagement Policy Settings IPC Contracts
+// ---------------------------------------------------------------------------
+
+export type RedirectPolicy = 'deny' | 'allow_in_scope';
+
+export interface GetEngagementPolicySettingsRequest {
+  engagementId: string;
+}
+
+export interface UpdateEngagementPolicySettingsRequest {
+  engagementId: string;
+  allowPrivateTargets?: boolean;
+  redirectPolicy?: RedirectPolicy;
+}
+
+export interface EngagementPolicySettingsDto {
+  engagementId: string;
+  allowPrivateTargets: boolean;
+  redirectPolicy: RedirectPolicy;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Tool Library & Repository Management IPC Contracts (Milestone 1)
+// ---------------------------------------------------------------------------
+
+export type ToolReadinessStatus =
+  | 'imported'
+  | 'analyzing'
+  | 'analysis_completed'
+  | 'configuration_required'
+  | 'preparing_environment'
+  | 'validating_environment'
+  | 'ready'
+  | 'needs_attention'
+  | 'failed'
+  | 'disabled'
+  | 'removed';
+
+export type DuplicateImportStrategy = 'reject' | 'reuse' | 'new_version';
+
+export interface ImportToolRepositoryRequest {
+  repositoryUrl: string;
+  requestedRef?: string;
+  duplicateStrategy?: DuplicateImportStrategy;
+  runAsync?: boolean;
+}
+
+export interface ListToolsRequest {
+  status?: ToolReadinessStatus;
+  includeRemoved?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ToolIdRequest {
+  toolId: string;
+}
+
+export interface UpdateToolMetadataRequest {
+  toolId: string;
+  displayName?: string;
+  description?: string;
+  operatorNotes?: string;
+  markedForManualReview?: boolean;
+}
+
+export interface ToolManualOverridesDto {
+  displayName: string | null;
+  description: string | null;
+  operatorNotes: string | null;
+  markedForManualReview: boolean;
+  updatedAt: string | null;
+}
+
+export interface ToolEvidenceItem {
+  category: string;
+  summary: string;
+  file_path: string;
+  provenance: 'author_claim' | 'observed_fact' | 'inference' | 'unknown';
+  confidence: 'high' | 'medium' | 'low' | 'unknown';
+}
+
+export interface ToolSecurityRisk {
+  code: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  title: string;
+  description: string;
+  file_path: string;
+  provenance: string;
+}
+
+export interface ToolAnalysisPayload {
+  schema_version?: string;
+  static_analysis_disclaimer?: string;
+  identity?: {
+    detected_name?: string;
+    detected_description?: string | null;
+    detected_version?: string | null;
+    license_spdx?: string | null;
+  };
+  purpose_and_capabilities?: {
+    categories?: string[];
+    operating_model?: string;
+    author_claimed_summary?: string | null;
+  };
+  testing_approach?: {
+    approach?: string;
+    required_knowledge?: string;
+    credential_assumptions?: string[];
+    authorization_note?: string;
+  };
+  runtime_and_dependencies?: {
+    docker_detected?: boolean;
+    docker_compose_detected?: boolean;
+    languages?: string[];
+    manifests?: string[];
+    environment_variables?: string[];
+    config_files?: string[];
+    external_services?: string[];
+    entrypoints?: string[];
+  };
+  llm_requirements?: {
+    requirement_level?: string;
+    providers_detected?: string[];
+    model_references?: string[];
+    direct_provider_api_detected?: boolean;
+    broker_integration_notes?: string;
+  };
+  inputs_and_outputs?: {
+    target_input_mechanisms?: string[];
+    supported_target_types?: string[];
+    credential_inputs?: string[];
+    output_formats?: string[];
+    output_locations?: string[];
+  };
+  security_risks?: ToolSecurityRisk[];
+  evidence?: ToolEvidenceItem[];
+  unknowns?: string[];
+  stats?: {
+    files_inspected?: number;
+    files_skipped_oversized?: number;
+    files_skipped_binary?: number;
+    total_bytes_read?: number;
+    prompt_injection_signals?: number;
+  };
+}
+
+export interface ToolProfileDto {
+  id: string;
+  name: string;
+  effectiveName: string;
+  description: string | null;
+  effectiveDescription: string | null;
+  canonicalRepoUrl: string;
+  originalRepoUrl: string;
+  repoHost: string;
+  repoOwner: string;
+  repoName: string;
+  requestedRef: string | null;
+  pinnedCommitSha: string | null;
+  detectedVersion: string | null;
+  licenseSpdx: string | null;
+  status: ToolReadinessStatus;
+  isExecutable: boolean;
+  errorMessage: string | null;
+  analysis: ToolAnalysisPayload;
+  manualOverrides: ToolManualOverridesDto;
+  importedAt: string | null;
+  analyzedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  disabledAt: string | null;
+  removedAt: string | null;
+}
+
+export interface ToolProfileListResponse {
+  items: ToolProfileDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+// ---------------------------------------------------------------------------
+// LLM Providers & Tool Environment Preparation IPC Contracts (Milestone 2)
+// ---------------------------------------------------------------------------
+
+export type LLMProviderKind = 'openai_compatible' | 'gemini' | 'claude_proxy';
+export type LLMProviderLocality = 'local' | 'external_cloud';
+export type LLMHealthStatus =
+  | 'unknown'
+  | 'ok'
+  | 'connection_failed'
+  | 'auth_failed'
+  | 'unsupported_model'
+  | 'quota_exceeded'
+  | 'consent_required'
+  | 'invalid_config';
+
+export interface CreateLLMProviderRequest {
+  name: string;
+  providerKind: LLMProviderKind;
+  baseUrl: string;
+  defaultModel: string;
+  apiKey?: string;
+}
+
+export interface LLMProviderDto {
+  id: string;
+  name: string;
+  providerKind: LLMProviderKind;
+  locality: LLMProviderLocality;
+  baseUrl: string;
+  defaultModel: string;
+  credentialConfigured: boolean;
+  externalConsentRequired: boolean;
+  isEnabled: boolean;
+  lastHealthStatus: LLMHealthStatus;
+  lastHealthError: string | null;
+  lastCheckedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LLMProviderListResponse {
+  items: LLMProviderDto[];
+}
+
+export interface LLMHealthCheckDto {
+  providerId: string;
+  status: LLMHealthStatus;
+  detail: string;
+  availableModels: string[];
+  checkedAt: string;
+}
+
+export interface ToolConfigFieldSpecDto {
+  name: string;
+  required: boolean;
+  isSecret: boolean;
+  defaultValue: string | null;
+  evidencePath: string;
+  uncertain: boolean;
+  description: string;
+}
+
+export interface PreparationPlanDto {
+  toolProfileId: string;
+  pinnedCommitSha: string | null;
+  compatible: boolean;
+  compatibilityReason: string;
+  buildMethod: string;
+  dockerfilePath: string | null;
+  baseImages: string[];
+  mutableDependencyRisks: string[];
+  blockingSecurityFindings: string[];
+  configFields: ToolConfigFieldSpecDto[];
+  llmRequired: boolean;
+  llmProvidersDetected: string[];
+  builderIsolationMode: 'rootless_docker' | 'rootful_docker_constrained' | 'unavailable';
+  builderIsolationNote: string;
+  canPrepare: boolean;
+}
+
+export interface SaveToolConfigurationRequest {
+  toolId: string;
+  nonSecretValues: Record<string, string>;
+  secretValues: Record<string, string>;
+  llmProviderId?: string;
+  llmModel?: string;
+  operatorApproved: boolean;
+}
+
+export interface ToolConfigurationDto {
+  id: string;
+  toolProfileId: string;
+  nonSecretValues: Record<string, string>;
+  secretFieldsConfigured: string[];
+  llmProviderId: string | null;
+  llmModel: string | null;
+  operatorApproved: boolean;
+  approvedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ToolEnvironmentDto {
+  id: string;
+  toolProfileId: string;
+  pinnedCommitSha: string;
+  buildMethod: string;
+  builderIsolationMode: string;
+  status: 'pending' | 'preparing' | 'validating' | 'ready' | 'failed' | 'cancelled';
+  operatorApproved: boolean;
+  baseImages: string[];
+  mutableDependencyRisks: string[];
+  imageRef: string | null;
+  imageDigest: string | null;
+  healthCheckPassed: boolean;
+  healthCheckDetail: string | null;
+  cleanupVerified: boolean;
+  buildLogsExcerpt: string | null;
+  troubleshootingAdvice: string | null;
+  errorMessage: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ToolEnvironmentListResponse {
+  items: ToolEnvironmentDto[];
+}

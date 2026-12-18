@@ -47,16 +47,15 @@ describe('CyberSentinelAI desktop shell and navigation', () => {
     });
   });
 
-  it('renders all 7 navigation items, live backend status, and Overview demonstration notice', async () => {
+  it('renders all 6 primary navigation items, live backend status, and Overview demonstration notice', async () => {
     renderAt('/');
 
     const expectedNavLabels = [
       'Overview',
+      'New Assessment',
       'Assessments',
-      'Targets',
-      'Findings',
+      'Tool Library',
       'Reports',
-      'Activity Log',
       'Settings',
     ];
     for (const label of expectedNavLabels) {

@@ -20,18 +20,36 @@ use crate::backend::assessments::{
 use crate::backend::config::{ApiToken, LOOPBACK_HOST};
 use crate::backend::engagements::{
     validate_authorization_list_payload, validate_authorization_payload,
-    validate_engagement_list_payload, validate_engagement_payload, validate_target_list_payload,
-    validate_target_payload, BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
+    validate_engagement_list_payload, validate_engagement_payload,
+    validate_policy_settings_payload, validate_target_list_payload, validate_target_payload,
+    BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
     BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
-    BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementUpdatePayload,
-    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
-    BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery, ValidatedUuid,
-    MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+    BackendEngagementListPayload, BackendEngagementPayload,
+    BackendEngagementPolicySettingsPayload, BackendEngagementPolicySettingsUpdatePayload,
+    BackendEngagementUpdatePayload, BackendTargetCreatePayload, BackendTargetListPayload,
+    BackendTargetPayload, BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery,
+    ValidatedUuid, MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+};
+use crate::backend::environments::{
+    BackendLLMHealthCheckPayload, BackendLLMProviderCreatePayload, BackendLLMProviderListPayload,
+    BackendLLMProviderPayload, BackendLLMProviderTestPayload, BackendPreparationPlanPayload,
+    BackendToolConfigurationPayload, BackendToolConfigurationSavePayload,
+    BackendToolEnvironmentListPayload, BackendToolEnvironmentPayload,
+    BackendToolEnvironmentPreparePayload,
 };
 use crate::backend::executions::{
     validate_execution_payload, validate_execution_prepare_payload, BackendEvidenceListPayload,
     BackendExecutionCancelPayload, BackendExecutionCreatePayload, BackendExecutionPayload,
     BackendExecutionPreparePayload, BackendFindingListPayload,
+};
+use crate::backend::runs::{
+    validate_run_payload, BackendRunCancelPayload, BackendRunCreatePayload,
+    BackendRunDetailPayload, BackendRunFindingsPayload, BackendRunListPayload,
+};
+use crate::backend::tools::{
+    validate_tool_profile_list_payload, validate_tool_profile_payload, BackendToolImportPayload,
+    BackendToolMetadataUpdatePayload, BackendToolProfileListPayload, BackendToolProfilePayload,
+    ToolsListQuery,
 };
 use crate::backend::log_lifecycle;
 use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
@@ -96,6 +114,9 @@ enum BackendEndpoint {
     EngagementById {
         engagement_id: ValidatedUuid,
     },
+    EngagementPolicySettings {
+        engagement_id: ValidatedUuid,
+    },
     EngagementTargets {
         engagement_id: ValidatedUuid,
     },
@@ -134,6 +155,61 @@ enum BackendEndpoint {
     ExecutionCancel {
         execution_id: ValidatedUuid,
     },
+    Tools,
+    ToolsImport,
+    ToolById {
+        tool_id: ValidatedUuid,
+    },
+    ToolMetadata {
+        tool_id: ValidatedUuid,
+    },
+    ToolRetry {
+        tool_id: ValidatedUuid,
+    },
+    ToolCancel {
+        tool_id: ValidatedUuid,
+    },
+    ToolDisable {
+        tool_id: ValidatedUuid,
+    },
+    ToolEnable {
+        tool_id: ValidatedUuid,
+    },
+    LLMProviders,
+    LLMProviderById {
+        provider_id: ValidatedUuid,
+    },
+    LLMProviderTest {
+        provider_id: ValidatedUuid,
+    },
+    ToolPreparationPlan {
+        tool_id: ValidatedUuid,
+    },
+    ToolConfiguration {
+        tool_id: ValidatedUuid,
+    },
+    ToolPrepare {
+        tool_id: ValidatedUuid,
+    },
+    ToolEnvironments {
+        tool_id: ValidatedUuid,
+    },
+    AssessmentRuns {
+        assessment_id: ValidatedUuid,
+    },
+    RunById {
+        run_id: ValidatedUuid,
+    },
+    RunCancel {
+        run_id: ValidatedUuid,
+    },
+    RunChildCancel {
+        run_id: ValidatedUuid,
+        execution_id: ValidatedUuid,
+    },
+    RunFindings {
+        run_id: ValidatedUuid,
+    },
 }
 
 impl BackendEndpoint {
@@ -147,6 +223,9 @@ impl BackendEndpoint {
             Self::Engagements => Cow::Borrowed("/api/v1/engagements"),
             Self::EngagementById { engagement_id } => {
                 Cow::Owned(format!("/api/v1/engagements/{engagement_id}"))
+            }
+            Self::EngagementPolicySettings { engagement_id } => {
+                Cow::Owned(format!("/api/v1/engagements/{engagement_id}/policy-settings"))
             }
             Self::EngagementTargets { engagement_id } => {
                 Cow::Owned(format!("/api/v1/engagements/{engagement_id}/targets"))
@@ -190,6 +269,45 @@ impl BackendEndpoint {
             Self::ExecutionCancel { execution_id } => {
                 Cow::Owned(format!("/api/v1/executions/{execution_id}/cancel"))
             }
+            Self::Tools => Cow::Borrowed("/api/v1/tools"),
+            Self::ToolsImport => Cow::Borrowed("/api/v1/tools/import"),
+            Self::ToolById { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}")),
+            Self::ToolMetadata { tool_id } => {
+                Cow::Owned(format!("/api/v1/tools/{tool_id}/metadata"))
+            }
+            Self::ToolRetry { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}/retry")),
+            Self::ToolCancel { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}/cancel")),
+            Self::ToolDisable { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}/disable")),
+            Self::ToolEnable { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}/enable")),
+            Self::LLMProviders => Cow::Borrowed("/api/v1/llm/providers"),
+            Self::LLMProviderById { provider_id } => {
+                Cow::Owned(format!("/api/v1/llm/providers/{provider_id}"))
+            }
+            Self::LLMProviderTest { provider_id } => {
+                Cow::Owned(format!("/api/v1/llm/providers/{provider_id}/test"))
+            }
+            Self::ToolPreparationPlan { tool_id } => {
+                Cow::Owned(format!("/api/v1/tools/{tool_id}/preparation-plan"))
+            }
+            Self::ToolConfiguration { tool_id } => {
+                Cow::Owned(format!("/api/v1/tools/{tool_id}/configuration"))
+            }
+            Self::ToolPrepare { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}/prepare")),
+            Self::ToolEnvironments { tool_id } => {
+                Cow::Owned(format!("/api/v1/tools/{tool_id}/environments"))
+            }
+            Self::AssessmentRuns { assessment_id } => {
+                Cow::Owned(format!("/api/v1/assessments/{assessment_id}/runs"))
+            }
+            Self::RunById { run_id } => Cow::Owned(format!("/api/v1/runs/{run_id}")),
+            Self::RunCancel { run_id } => Cow::Owned(format!("/api/v1/runs/{run_id}/cancel")),
+            Self::RunChildCancel {
+                run_id,
+                execution_id,
+            } => Cow::Owned(format!(
+                "/api/v1/runs/{run_id}/executions/{execution_id}/cancel"
+            )),
+            Self::RunFindings { run_id } => Cow::Owned(format!("/api/v1/runs/{run_id}/findings")),
         }
     }
 
@@ -203,6 +321,9 @@ impl BackendEndpoint {
             Self::Preferences => "/api/v1/settings/preferences",
             Self::Engagements => "/api/v1/engagements",
             Self::EngagementById { .. } => "/api/v1/engagements/{engagement_id}",
+            Self::EngagementPolicySettings { .. } => {
+                "/api/v1/engagements/{engagement_id}/policy-settings"
+            }
             Self::EngagementTargets { .. } => "/api/v1/engagements/{engagement_id}/targets",
             Self::EngagementTargetById { .. } => {
                 "/api/v1/engagements/{engagement_id}/targets/{target_id}"
@@ -221,6 +342,26 @@ impl BackendEndpoint {
             Self::ExecutionFindings { .. } => "/api/v1/executions/{execution_id}/findings",
             Self::ExecutionEvidence { .. } => "/api/v1/executions/{execution_id}/evidence",
             Self::ExecutionCancel { .. } => "/api/v1/executions/{execution_id}/cancel",
+            Self::Tools => "/api/v1/tools",
+            Self::ToolsImport => "/api/v1/tools/import",
+            Self::ToolById { .. } => "/api/v1/tools/{tool_id}",
+            Self::ToolMetadata { .. } => "/api/v1/tools/{tool_id}/metadata",
+            Self::ToolRetry { .. } => "/api/v1/tools/{tool_id}/retry",
+            Self::ToolCancel { .. } => "/api/v1/tools/{tool_id}/cancel",
+            Self::ToolDisable { .. } => "/api/v1/tools/{tool_id}/disable",
+            Self::ToolEnable { .. } => "/api/v1/tools/{tool_id}/enable",
+            Self::LLMProviders => "/api/v1/llm/providers",
+            Self::LLMProviderById { .. } => "/api/v1/llm/providers/{provider_id}",
+            Self::LLMProviderTest { .. } => "/api/v1/llm/providers/{provider_id}/test",
+            Self::ToolPreparationPlan { .. } => "/api/v1/tools/{tool_id}/preparation-plan",
+            Self::ToolConfiguration { .. } => "/api/v1/tools/{tool_id}/configuration",
+            Self::ToolPrepare { .. } => "/api/v1/tools/{tool_id}/prepare",
+            Self::ToolEnvironments { .. } => "/api/v1/tools/{tool_id}/environments",
+            Self::AssessmentRuns { .. } => "/api/v1/assessments/{assessment_id}/runs",
+            Self::RunById { .. } => "/api/v1/runs/{run_id}",
+            Self::RunCancel { .. } => "/api/v1/runs/{run_id}/cancel",
+            Self::RunChildCancel { .. } => "/api/v1/runs/{run_id}/executions/{execution_id}/cancel",
+            Self::RunFindings { .. } => "/api/v1/runs/{run_id}/findings",
         }
     }
 
@@ -232,6 +373,7 @@ impl BackendEndpoint {
             | Self::Preferences
             | Self::Engagements
             | Self::EngagementById { .. }
+            | Self::EngagementPolicySettings { .. }
             | Self::EngagementTargets { .. }
             | Self::EngagementTargetById { .. }
             | Self::EngagementAuthorizations { .. }
@@ -243,7 +385,27 @@ impl BackendEndpoint {
             | Self::ExecutionById { .. }
             | Self::ExecutionFindings { .. }
             | Self::ExecutionEvidence { .. }
-            | Self::ExecutionCancel { .. } => true,
+            | Self::ExecutionCancel { .. }
+            | Self::Tools
+            | Self::ToolsImport
+            | Self::ToolById { .. }
+            | Self::ToolMetadata { .. }
+            | Self::ToolRetry { .. }
+            | Self::ToolCancel { .. }
+            | Self::ToolDisable { .. }
+            | Self::ToolEnable { .. }
+            | Self::LLMProviders
+            | Self::LLMProviderById { .. }
+            | Self::LLMProviderTest { .. }
+            | Self::ToolPreparationPlan { .. }
+            | Self::ToolConfiguration { .. }
+            | Self::ToolPrepare { .. }
+            | Self::ToolEnvironments { .. }
+            | Self::AssessmentRuns { .. }
+            | Self::RunById { .. }
+            | Self::RunCancel { .. }
+            | Self::RunChildCancel { .. }
+            | Self::RunFindings { .. } => true,
         }
     }
 
@@ -252,6 +414,7 @@ impl BackendEndpoint {
             Self::Preferences => MAX_REQUEST_BYTES,
             Self::Engagements
             | Self::EngagementById { .. }
+            | Self::EngagementPolicySettings { .. }
             | Self::EngagementTargets { .. }
             | Self::EngagementTargetById { .. }
             | Self::EngagementAuthorizations { .. }
@@ -259,7 +422,22 @@ impl BackendEndpoint {
             | Self::EngagementAssessments { .. }
             | Self::AssessmentCancel { .. }
             | Self::AssessmentExecutions { .. }
-            | Self::ExecutionCancel { .. } => MAX_MUTATION_REQUEST_BYTES,
+            | Self::ExecutionCancel { .. }
+            | Self::ToolsImport
+            | Self::ToolById { .. }
+            | Self::ToolMetadata { .. }
+            | Self::ToolRetry { .. }
+            | Self::ToolCancel { .. }
+            | Self::ToolDisable { .. }
+            | Self::ToolEnable { .. }
+            | Self::LLMProviders
+            | Self::LLMProviderById { .. }
+            | Self::LLMProviderTest { .. }
+            | Self::ToolConfiguration { .. }
+            | Self::ToolPrepare { .. }
+            | Self::AssessmentRuns { .. }
+            | Self::RunCancel { .. }
+            | Self::RunChildCancel { .. } => MAX_MUTATION_REQUEST_BYTES,
             Self::Health
             | Self::Ready
             | Self::AuditEventsProbe
@@ -267,7 +445,12 @@ impl BackendEndpoint {
             | Self::AssessmentById { .. }
             | Self::ExecutionById { .. }
             | Self::ExecutionFindings { .. }
-            | Self::ExecutionEvidence { .. } => 0,
+            | Self::ExecutionEvidence { .. }
+            | Self::Tools
+            | Self::ToolPreparationPlan { .. }
+            | Self::ToolEnvironments { .. }
+            | Self::RunById { .. }
+            | Self::RunFindings { .. } => 0,
         }
     }
 
@@ -278,7 +461,12 @@ impl BackendEndpoint {
             | Self::EngagementAuthorizations { .. }
             | Self::EngagementAssessments { .. }
             | Self::ExecutionFindings { .. }
-            | Self::ExecutionEvidence { .. } => MAX_LIST_RESPONSE_BYTES,
+            | Self::ExecutionEvidence { .. }
+            | Self::Tools
+            | Self::ToolById { .. }
+            | Self::LLMProviders
+            | Self::ToolPreparationPlan { .. }
+            | Self::ToolEnvironments { .. } => MAX_LIST_RESPONSE_BYTES,
             _ => DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
@@ -824,6 +1012,31 @@ impl BackendApiClient {
         validate_authorization_payload(resp, &expected_eng)
     }
 
+    /// Retrieve engagement policy settings via authenticated `GET /api/v1/engagements/{engagement_id}/policy-settings`.
+    pub async fn get_engagement_policy_settings(
+        &self,
+        engagement_id: ValidatedUuid,
+    ) -> Result<BackendEngagementPolicySettingsPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementPolicySettings { engagement_id };
+        let resp: BackendEngagementPolicySettingsPayload = self.execute_get(&endpoint, true).await?;
+        validate_policy_settings_payload(resp, &expected_eng)
+    }
+
+    /// Update engagement policy settings via authenticated `PATCH /api/v1/engagements/{engagement_id}/policy-settings`.
+    pub async fn update_engagement_policy_settings(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendEngagementPolicySettingsUpdatePayload,
+    ) -> Result<BackendEngagementPolicySettingsPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementPolicySettings { engagement_id };
+        let resp: BackendEngagementPolicySettingsPayload = self
+            .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
+            .await?;
+        validate_policy_settings_payload(resp, &expected_eng)
+    }
+
     /// Create a policy-gated assessment via authenticated `POST /api/v1/engagements/{engagement_id}/assessments`.
     pub async fn create_assessment(
         &self,
@@ -945,6 +1158,325 @@ impl BackendApiClient {
             .execute_json_mutation(Method::POST, &endpoint, payload, 200)
             .await?;
         validate_execution_payload(resp)
+    }
+
+    /// Import a Git tool repository via authenticated `POST /api/v1/tools/import`.
+    pub async fn import_tool_repository(
+        &self,
+        payload: &BackendToolImportPayload,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::POST, &BackendEndpoint::ToolsImport, payload, 201)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// List tool profiles via authenticated `GET /api/v1/tools`.
+    pub async fn list_tools(
+        &self,
+        query: ToolsListQuery,
+    ) -> Result<BackendToolProfileListPayload, BackendClientError> {
+        let mut query_pairs: Vec<(&'static str, String)> = vec![
+            ("include_removed", query.include_removed.to_string()),
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        if let Some(status) = query.status {
+            query_pairs.push(("status", status.as_query_value().to_string()));
+        }
+        let resp: BackendToolProfileListPayload = self
+            .execute_get_with_query(&BackendEndpoint::Tools, &query_pairs)
+            .await?;
+        validate_tool_profile_list_payload(resp)
+    }
+
+    /// Fetch a single tool profile via authenticated `GET /api/v1/tools/{tool_id}`.
+    pub async fn get_tool(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolById { tool_id };
+        let resp: BackendToolProfilePayload = self.execute_get(&endpoint, true).await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Update manual metadata overrides via authenticated `PATCH /api/v1/tools/{tool_id}/metadata`.
+    pub async fn update_tool_metadata(
+        &self,
+        tool_id: ValidatedUuid,
+        payload: &BackendToolMetadataUpdatePayload,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolMetadata { tool_id };
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Retry a failed tool import via authenticated `POST /api/v1/tools/{tool_id}/retry`.
+    pub async fn retry_tool_import(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolRetry { tool_id };
+        let empty = serde_json::json!({});
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::POST, &endpoint, &empty, 200)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Cancel an active tool import via authenticated `POST /api/v1/tools/{tool_id}/cancel`.
+    pub async fn cancel_tool_import(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolCancel { tool_id };
+        let empty = serde_json::json!({});
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::POST, &endpoint, &empty, 200)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Disable a tool via authenticated `POST /api/v1/tools/{tool_id}/disable`.
+    pub async fn disable_tool(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolDisable { tool_id };
+        let empty = serde_json::json!({});
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::POST, &endpoint, &empty, 200)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Re-enable a disabled tool via authenticated `POST /api/v1/tools/{tool_id}/enable`.
+    pub async fn enable_tool(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolEnable { tool_id };
+        let empty = serde_json::json!({});
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::POST, &endpoint, &empty, 200)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Soft-remove a tool via authenticated `DELETE /api/v1/tools/{tool_id}`.
+    pub async fn remove_tool(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolProfilePayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolById { tool_id };
+        let empty = serde_json::json!({});
+        let resp: BackendToolProfilePayload = self
+            .execute_json_mutation(Method::DELETE, &endpoint, &empty, 200)
+            .await?;
+        validate_tool_profile_payload(resp)
+    }
+
+    /// Create an LLM provider via authenticated `POST /api/v1/llm/providers`.
+    pub async fn create_llm_provider(
+        &self,
+        payload: &BackendLLMProviderCreatePayload,
+    ) -> Result<BackendLLMProviderPayload, BackendClientError> {
+        self.execute_json_mutation(Method::POST, &BackendEndpoint::LLMProviders, payload, 201)
+            .await
+    }
+
+    /// List LLM providers via authenticated `GET /api/v1/llm/providers`.
+    pub async fn list_llm_providers(
+        &self,
+    ) -> Result<BackendLLMProviderListPayload, BackendClientError> {
+        self.execute_get(&BackendEndpoint::LLMProviders, true).await
+    }
+
+    /// Test an LLM provider via authenticated `POST /api/v1/llm/providers/{provider_id}/test`.
+    pub async fn test_llm_provider(
+        &self,
+        provider_id: ValidatedUuid,
+        payload: &BackendLLMProviderTestPayload,
+    ) -> Result<BackendLLMHealthCheckPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::LLMProviderTest { provider_id };
+        self.execute_json_mutation(Method::POST, &endpoint, payload, 200)
+            .await
+    }
+
+    /// Delete an LLM provider via authenticated `DELETE /api/v1/llm/providers/{provider_id}`.
+    pub async fn delete_llm_provider(
+        &self,
+        provider_id: ValidatedUuid,
+    ) -> Result<(), BackendClientError> {
+        let endpoint = BackendEndpoint::LLMProviderById { provider_id };
+        let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
+        let url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
+        let mut req = self.http.delete(&url).header(ACCEPT, "application/json");
+        if let Some(token) = maybe_token {
+            req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|err| self.map_transport_error_with_lifecycle(err))?;
+        let status = resp.status().as_u16();
+        if status == 204 {
+            return Ok(());
+        }
+        let bytes = self
+            .read_bounded_body(resp, self.effective_max_response_bytes(&endpoint))
+            .await?;
+        let _: serde_json::Value = handle_json_status(&endpoint, status, 204, &bytes)?;
+        Ok(())
+    }
+
+    /// Fetch preparation plan via `GET /api/v1/tools/{tool_id}/preparation-plan`.
+    pub async fn get_tool_preparation_plan(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendPreparationPlanPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolPreparationPlan { tool_id };
+        self.execute_get(&endpoint, true).await
+    }
+
+    /// Fetch saved tool configuration via `GET /api/v1/tools/{tool_id}/configuration`.
+    pub async fn get_tool_configuration(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<Option<BackendToolConfigurationPayload>, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolConfiguration { tool_id };
+        self.execute_get(&endpoint, true).await
+    }
+
+    /// Save tool configuration via `PUT /api/v1/tools/{tool_id}/configuration`.
+    pub async fn save_tool_configuration(
+        &self,
+        tool_id: ValidatedUuid,
+        payload: &BackendToolConfigurationSavePayload,
+    ) -> Result<BackendToolConfigurationPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolConfiguration { tool_id };
+        self.execute_json_mutation(Method::PUT, &endpoint, payload, 200)
+            .await
+    }
+
+    /// Trigger approved environment preparation via `POST /api/v1/tools/{tool_id}/prepare`.
+    pub async fn prepare_tool_environment(
+        &self,
+        tool_id: ValidatedUuid,
+        payload: &BackendToolEnvironmentPreparePayload,
+    ) -> Result<BackendToolEnvironmentPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolPrepare { tool_id };
+        self.execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await
+    }
+
+    /// List tool environments via `GET /api/v1/tools/{tool_id}/environments`.
+    pub async fn list_tool_environments(
+        &self,
+        tool_id: ValidatedUuid,
+    ) -> Result<BackendToolEnvironmentListPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ToolEnvironments { tool_id };
+        self.execute_get(&endpoint, true).await
+    }
+
+    /// Create and prepare a multi-tool AssessmentRun via `POST /api/v1/assessments/{assessment_id}/runs`.
+    pub async fn create_assessment_run(
+        &self,
+        assessment_id: &ValidatedUuid,
+        payload: &BackendRunCreatePayload,
+    ) -> Result<BackendRunDetailPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentRuns {
+            assessment_id: assessment_id.clone(),
+        };
+        let detail: BackendRunDetailPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await?;
+        validate_run_payload(&detail.run)?;
+        for child in &detail.children {
+            validate_execution_payload(child.clone())?;
+        }
+        Ok(detail)
+    }
+
+    /// List multi-tool runs via `GET /api/v1/assessments/{assessment_id}/runs`.
+    pub async fn list_assessment_runs(
+        &self,
+        assessment_id: &ValidatedUuid,
+        limit: u32,
+        offset: u32,
+    ) -> Result<BackendRunListPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentRuns {
+            assessment_id: assessment_id.clone(),
+        };
+        let query = vec![("limit", limit.to_string()), ("offset", offset.to_string())];
+        let list: BackendRunListPayload = self.execute_get_with_query(&endpoint, &query).await?;
+        for item in &list.items {
+            validate_run_payload(item)?;
+        }
+        Ok(list)
+    }
+
+    /// Retrieve a multi-tool run and its child executions via `GET /api/v1/runs/{run_id}`.
+    pub async fn get_assessment_run(
+        &self,
+        run_id: &ValidatedUuid,
+    ) -> Result<BackendRunDetailPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::RunById {
+            run_id: run_id.clone(),
+        };
+        let detail: BackendRunDetailPayload = self.execute_get(&endpoint, true).await?;
+        validate_run_payload(&detail.run)?;
+        for child in &detail.children {
+            validate_execution_payload(child.clone())?;
+        }
+        Ok(detail)
+    }
+
+    /// Emergency Stop for a parent run via `POST /api/v1/runs/{run_id}/cancel`.
+    pub async fn cancel_assessment_run(
+        &self,
+        run_id: &ValidatedUuid,
+        payload: &BackendRunCancelPayload,
+    ) -> Result<BackendRunDetailPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::RunCancel {
+            run_id: run_id.clone(),
+        };
+        let detail: BackendRunDetailPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 200)
+            .await?;
+        validate_run_payload(&detail.run)?;
+        Ok(detail)
+    }
+
+    /// Independently cancel one child execution via `POST /api/v1/runs/{run_id}/executions/{execution_id}/cancel`.
+    pub async fn cancel_run_child_execution(
+        &self,
+        run_id: &ValidatedUuid,
+        execution_id: &ValidatedUuid,
+        payload: &BackendRunCancelPayload,
+    ) -> Result<BackendRunDetailPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::RunChildCancel {
+            run_id: run_id.clone(),
+            execution_id: execution_id.clone(),
+        };
+        let detail: BackendRunDetailPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 200)
+            .await?;
+        validate_run_payload(&detail.run)?;
+        Ok(detail)
+    }
+
+    /// List consolidated findings across a run via `GET /api/v1/runs/{run_id}/findings`.
+    pub async fn list_run_findings(
+        &self,
+        run_id: &ValidatedUuid,
+    ) -> Result<BackendRunFindingsPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::RunFindings {
+            run_id: run_id.clone(),
+        };
+        self.execute_get(&endpoint, true).await
     }
 
     async fn execute_get_with_query<T: DeserializeOwned>(

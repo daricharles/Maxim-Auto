@@ -233,11 +233,34 @@ class AssessmentExecutionRecord:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     heartbeat_at: datetime | None = None
+    run_id: str | None = None
+    tool_slot_index: int | None = None
+    tool_profile_id: str | None = None
+    tool_environment_id: str | None = None
+    tool_commit_sha: str | None = None
+    llm_provider_id: str | None = None
+    llm_model_id: str | None = None
 
     def __post_init__(self) -> None:
         # 1. Canonical UUID provenance validation
         _require_canonical_uuid(self.id, field_name="id")
         _require_canonical_uuid(self.assessment_id, field_name="assessment_id")
+        if self.run_id is not None:
+            _require_canonical_uuid(self.run_id, field_name="run_id")
+            if (
+                isinstance(self.tool_slot_index, bool)
+                or not isinstance(self.tool_slot_index, int)
+                or self.tool_slot_index < 0
+            ):
+                raise ValidationAppError(
+                    "Execution tool_slot_index must be a non-negative integer when run_id is set."
+                )
+        elif self.tool_slot_index is not None:
+            raise ValidationAppError("Execution tool_slot_index requires run_id to be set.")
+        for opt_uuid_field in ("tool_profile_id", "tool_environment_id", "llm_provider_id"):
+            opt_val = getattr(self, opt_uuid_field)
+            if opt_val is not None:
+                _require_canonical_uuid(opt_val, field_name=opt_uuid_field)
         _require_canonical_uuid(self.engagement_id, field_name="engagement_id")
         _require_canonical_uuid(self.target_id, field_name="target_id")
         _require_canonical_uuid(

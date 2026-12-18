@@ -23,6 +23,7 @@ from app.repositories.finding_repository import (
 )
 from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
+from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
 from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
 from app.repositories.target_repository import SQLAlchemyTargetRepository
 from app.services.assessment_service import AssessmentService
@@ -36,10 +37,19 @@ from app.services.engagement_policy.dns_resolver import (
 )
 from app.services.engagement_policy.service import EngagementPolicyService
 from app.services.engagement_service import EngagementService
+from app.services.environment_manager.docker_builder import IsolatedDockerBuilder
+from app.services.environment_manager.service import EnvironmentPreparationService
 from app.services.execution_service import ExecutionService
+from app.services.llm_manager.provider_service import LLMProviderService
+from app.services.llm_manager.secret_store import OSKeyringSecretStore, SecretStore
 from app.services.preferences_service import PreferencesService
+from app.services.repository_analyzer.git_cloner import GitCloner
+from app.services.repository_analyzer.url_validator import RepositoryUrlValidator
+from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
+from app.services.run_service import AssessmentRunService
 from app.services.scope_exclusion_service import ScopeExclusionService
 from app.services.target_service import TargetService
+from app.services.tool_library_service import ToolImportCoordinator, ToolLibraryService
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -225,6 +235,92 @@ def get_execution_service(
         execution_repository=execution_repo,
         checkpoint_service=checkpoint_service,
         audit_service=audit_service,
+    )
+
+
+def get_tool_import_coordinator(request: Request) -> ToolImportCoordinator:
+    """Return the app-scoped concurrency=1 ToolImportCoordinator."""
+    coordinator: ToolImportCoordinator | None = getattr(
+        request.app.state, "tool_import_coordinator", None
+    )
+    if coordinator is None:
+        coordinator = ToolImportCoordinator()
+        request.app.state.tool_import_coordinator = coordinator
+    return coordinator
+
+
+def get_tool_library_service(
+    session: AsyncSession = Depends(get_db_session),
+    db_manager: DatabaseManager = Depends(get_db_manager),
+    settings: Settings = Depends(get_app_settings),
+    dns_client: AsyncDNSClient = Depends(get_dns_client),
+    coordinator: ToolImportCoordinator = Depends(get_tool_import_coordinator),
+) -> ToolLibraryService:
+    """Provide a ToolLibraryService with managed workspace, DNS-validated URLs, and Git cloner."""
+    workspace = RepositoryWorkspaceManager(settings.work_dir / "tool_repos")
+    url_validator = RepositoryUrlValidator(dns_client=dns_client)
+    git_cloner = GitCloner(workspace)
+    return ToolLibraryService(
+        session=session,
+        db_manager=db_manager,
+        url_validator=url_validator,
+        workspace_manager=workspace,
+        git_cloner=git_cloner,
+        coordinator=coordinator,
+    )
+
+
+def get_secret_store() -> SecretStore:
+    """Provide the ADR-011 OS keyring secret store with explicit dev env overrides."""
+    return OSKeyringSecretStore()
+
+
+def get_llm_provider_service(
+    session: AsyncSession = Depends(get_db_session),
+    secret_store: SecretStore = Depends(get_secret_store),
+) -> LLMProviderService:
+    """Provide the provider-independent LLMProviderService."""
+    return LLMProviderService(session=session, secret_store=secret_store)
+
+
+def get_environment_preparation_service(
+    session: AsyncSession = Depends(get_db_session),
+    db_manager: DatabaseManager = Depends(get_db_manager),
+    settings: Settings = Depends(get_app_settings),
+    secret_store: SecretStore = Depends(get_secret_store),
+) -> EnvironmentPreparationService:
+    """Provide the isolated EnvironmentPreparationService."""
+    workspace = RepositoryWorkspaceManager(settings.work_dir / "tool_repos")
+    builder = IsolatedDockerBuilder(
+        allow_rootful_constrained_build=settings.allow_rootful_constrained_build,
+    )
+    return EnvironmentPreparationService(
+        session=session,
+        db_manager=db_manager,
+        workspace_manager=workspace,
+        secret_store=secret_store,
+        builder=builder,
+    )
+
+
+def get_run_repository(
+    session: AsyncSession = Depends(get_db_session),
+) -> SQLAlchemyAssessmentRunRepository:
+    """Provide the AssessmentRun persistence repository."""
+    return SQLAlchemyAssessmentRunRepository(session)
+
+
+def get_run_service(
+    session: AsyncSession = Depends(get_db_session),
+    execution_service: ExecutionService = Depends(get_execution_service),
+) -> AssessmentRunService:
+    """Provide the multi-tool AssessmentRun orchestration service."""
+    return AssessmentRunService(
+        run_repository=SQLAlchemyAssessmentRunRepository(session),
+        assessment_repository=SQLAlchemyAssessmentRepository(session),
+        execution_repository=SQLAlchemyExecutionRepository(session),
+        execution_service=execution_service,
+        audit_service=AuditService(SQLAlchemyAuditRepository(session)),
     )
 
 

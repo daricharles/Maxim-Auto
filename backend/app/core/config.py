@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     # Resource & privacy defaults (ADR-001, ADR-005)
     max_concurrent_assessments: int = Field(default=1, ge=1, le=4)
     external_llm_consent_default: bool = False
+    allow_rootful_constrained_build: bool = False
 
     # Bounded DNS resolver configuration (Phase 3B.3 Stage 3)
     dns_nameservers: Annotated[list[str] | None, NoDecode] = None

@@ -15,6 +15,7 @@ import {
   CreateEngagementDialog,
   EditEngagementDialog,
 } from '../components/engagements/EngagementDialogs';
+import { PolicySettingsSection } from '../components/engagements/PolicySettingsSection';
 import { TargetsSection } from '../components/engagements/TargetsSection';
 import {
   IconAlertTriangle,
@@ -578,6 +579,8 @@ function EngagementDetailView({ engagementId, client, nowMs }: EngagementDetailV
               </Box>
             </CardContent>
           </Card>
+
+          <PolicySettingsSection engagementId={engagement.id} />
 
           <TargetsSection
             targets={targets}

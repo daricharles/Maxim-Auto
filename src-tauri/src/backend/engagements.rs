@@ -701,3 +701,69 @@ pub fn validate_authorization_list_payload(
     }
     Ok(payload)
 }
+
+
+// ---------------------------------------------------------------------------
+// Engagement Policy Settings (allow_private_targets & redirect_policy)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedirectPolicy {
+    Deny,
+    AllowInScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendEngagementPolicySettingsPayload {
+    pub engagement_id: String,
+    pub allow_private_targets: bool,
+    pub redirect_policy: RedirectPolicy,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackendEngagementPolicySettingsUpdatePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_private_targets: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirect_policy: Option<RedirectPolicy>,
+}
+
+impl BackendEngagementPolicySettingsUpdatePayload {
+    pub fn validate(
+        allow_private_targets: Option<bool>,
+        redirect_policy: Option<RedirectPolicy>,
+    ) -> Result<Self, BackendClientError> {
+        if allow_private_targets.is_none() && redirect_policy.is_none() {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        Ok(Self {
+            allow_private_targets,
+            redirect_policy,
+        })
+    }
+}
+
+pub fn validate_policy_settings_payload(
+    payload: BackendEngagementPolicySettingsPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendEngagementPolicySettingsPayload, BackendClientError> {
+    let parsed_id = ValidatedUuid::parse(&payload.engagement_id).map_err(|_| {
+        BackendClientError::InvalidResponse(
+            "Policy settings payload contains invalid engagement_id UUID.".into(),
+        )
+    })?;
+    if &parsed_id != expected_engagement_id {
+        return Err(BackendClientError::InvalidResponse(
+            "Policy settings payload engagement_id did not match requested engagement.".into(),
+        ));
+    }
+    if payload.updated_at.trim().is_empty() {
+        return Err(BackendClientError::InvalidResponse(
+            "Policy settings payload missing updated_at timestamp.".into(),
+        ));
+    }
+    Ok(payload)
+}

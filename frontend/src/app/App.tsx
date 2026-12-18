@@ -5,8 +5,9 @@ import { ActivityLogPage } from '../pages/ActivityLogPage';
 import { AssessmentsPage } from '../pages/AssessmentsPage';
 import { EngagementsTargetsPage } from '../pages/EngagementsTargetsPage';
 import { OverviewPage } from '../pages/OverviewPage';
-import { FindingsPage, ReportsPage } from '../pages/SectionPlaceholderPages';
+import { FindingsPage, NewAssessmentPage, ReportsPage } from '../pages/SectionPlaceholderPages';
 import { SettingsPage } from '../pages/SettingsPage';
+import { ToolLibraryPage } from '../pages/ToolLibraryPage';
 import { AppThemeProvider, useAppTheme } from '../theme/ThemeProvider';
 import { tauriThemePersistenceAdapter } from '../theme/themePersistence';
 import { NAVIGATION_SECTIONS, resolveActiveNavKey } from './routes';
@@ -39,7 +40,9 @@ export function AppRoutes() {
     >
       <Routes>
         <Route path="/" element={<OverviewPage />} />
+        <Route path="/new-assessment" element={<NewAssessmentPage />} />
         <Route path="/assessments" element={<AssessmentsPage />} />
+        <Route path="/tools" element={<ToolLibraryPage />} />
         <Route path="/targets" element={<EngagementsTargetsPage />} />
         <Route path="/targets/:engagementId" element={<EngagementsTargetsPage />} />
         <Route path="/findings" element={<FindingsPage />} />

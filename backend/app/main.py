@@ -22,6 +22,7 @@ from app.services.docker_runtime import DockerCliRuntime
 from app.services.engagement_policy.dns_resolver import DnspythonResolver, DNSResolverConfig
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_worker import LocalExecutionWorker
+from app.services.tool_library_service import ToolImportCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,7 @@ def create_app(
 
     app.state.settings = resolved_settings
     app.state.db_manager = resolved_db_manager
+    app.state.tool_import_coordinator = ToolImportCoordinator()
 
     app.add_middleware(
         CORSMiddleware,

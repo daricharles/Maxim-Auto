@@ -13,7 +13,7 @@ from app.core.exceptions import ValidationAppError
 from app.domain.scanners import FindingSeverity
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SAFE_RELPATH_RE = re.compile(r"^[0-9a-f\-]{36}/[0-9a-f\-]{36}\.(json|txt|log)$")
+_SAFE_RELPATH_RE = re.compile(r"^[0-9a-f\-]{36}/[0-9a-f\-]{36}\.(json|txt|log|sarif|md)$")
 
 
 def _require_uuid(value: str, field_name: str) -> str:

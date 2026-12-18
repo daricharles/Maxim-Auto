@@ -41,6 +41,7 @@ from app.repositories.finding_repository import (
     SQLAlchemyFindingRepository,
 )
 from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
+from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
 from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
 from app.repositories.target_repository import SQLAlchemyTargetRepository
 from app.services.audit_service import AuditService
@@ -55,6 +56,7 @@ from app.services.engagement_policy.dns_resolver import AsyncDNSClient
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
 from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
+from app.services.run_service import AssessmentRunService
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +112,7 @@ class LocalExecutionWorker:
                 continue
             if rec.status is ExecutionStatus.CANCELLING:
                 await self._finalize_if_cancelling_or_fetch(rec.id)
+                await self._reconcile_parent_run(rec.run_id)
                 reconciled_count += 1
             elif rec.status in (ExecutionStatus.PREPARING, ExecutionStatus.RUNNING):
                 cleanup_receipt = await self._cleanup_verifier.verify_cleanup(rec)
@@ -120,6 +123,7 @@ class LocalExecutionWorker:
                     cleanup_status=cleanup_receipt.cleanup_status,
                     event_type="execution.failed",
                 )
+                await self._reconcile_parent_run(rec.run_id)
                 reconciled_count += 1
         return reconciled_count
 
@@ -195,6 +199,29 @@ class LocalExecutionWorker:
                 await session.rollback()
                 raise
 
+    async def _reconcile_parent_run(self, run_id: str | None) -> None:
+        """Recompute parent AssessmentRun aggregate status when a child changes state."""
+        if run_id is None:
+            return
+        async with self._db_manager.session_factory() as session:
+            exec_repo = SQLAlchemyExecutionRepository(session)
+            assess_repo = SQLAlchemyAssessmentRepository(session)
+            exec_svc = ExecutionService(
+                execution_repository=exec_repo,
+                assessment_repository=assess_repo,
+                checkpoint_service=self._build_checkpoint_service(session),
+                audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+                now_fn=self._now_fn,
+            )
+            run_svc = AssessmentRunService(
+                run_repository=SQLAlchemyAssessmentRunRepository(session),
+                assessment_repository=assess_repo,
+                execution_repository=exec_repo,
+                execution_service=exec_svc,
+                now_fn=self._now_fn,
+            )
+            await run_svc.reconcile_run(run_id)
+
     async def process_one(
         self,
         *,
@@ -204,7 +231,12 @@ class LocalExecutionWorker:
         claimed = await self.claim_next_queued()
         if claimed is None:
             return None
-        return await self.execute_claimed(claimed.id, cancel_event=cancel_event)
+        await self._reconcile_parent_run(claimed.run_id)
+        try:
+            result = await self.execute_claimed(claimed.id, cancel_event=cancel_event)
+        finally:
+            await self._reconcile_parent_run(claimed.run_id)
+        return result
 
     async def execute_claimed(
         self,

@@ -20,6 +20,7 @@ import {
   IconSun,
 } from '../components/Icons';
 import { PageHeader } from '../components/PageHeader';
+import { LLMProvidersCard } from '../components/settings/LLMProvidersCard';
 import { StatusBadge } from '../components/StatusBadge';
 import type { CrystallineTint } from '../theme/crystallineMuiTheme.js';
 import { useAppTheme } from '../theme/ThemeProvider';
@@ -300,6 +301,8 @@ export function SettingsPage() {
           </Box>
         </CardContent>
       </Card>
+
+      <LLMProvidersCard />
 
       <Alert severity="info" icon={<IconInfoCircle />}>
         <Typography variant="body2" sx={{ color: 'inherit', fontWeight: 600 }}>

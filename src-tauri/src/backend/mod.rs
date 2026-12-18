@@ -13,10 +13,13 @@ pub mod assessments;
 pub mod client;
 pub mod config;
 pub mod engagements;
+pub mod environments;
 pub mod executions;
 pub mod health;
 pub mod manager;
 pub mod process;
+pub mod runs;
+pub mod tools;
 
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};

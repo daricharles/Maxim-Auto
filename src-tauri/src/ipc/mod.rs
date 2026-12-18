@@ -9,7 +9,10 @@
 pub mod assessments;
 pub mod commands;
 pub mod engagements;
+pub mod environments;
 pub mod executions;
+pub mod runs;
+pub mod tools;
 
 pub use assessments::{
     AssessmentDto, AssessmentListResponse, CancelAssessmentRequest, CreateAssessmentRequest,
