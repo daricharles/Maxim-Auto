@@ -72,9 +72,10 @@ describe('CyberSentinelAI desktop shell and navigation', () => {
       expect(screen.getByText(/cybersentinel-backend v0\.1\.0/i)).toBeInTheDocument();
     });
 
-    const startButton = screen.getByRole('button', { name: /Start Assessment/i });
-    fireEvent.click(startButton);
-    expect(screen.getByText('Assessment Execution Not Enabled Yet')).toBeInTheDocument();
+    const createButton = screen.getByRole('button', { name: /Create Assessment/i });
+    fireEvent.click(createButton);
+    expect(await screen.findByRole('dialog')).toHaveTextContent(/Create Assessment/i);
+    expect(screen.getByRole('heading', { level: 1, name: 'Assessments', hidden: true })).toBeInTheDocument();
   });
 
   it('navigates to placeholder pages for unimplemented sections and mounts Engagements & Targets at /targets', async () => {

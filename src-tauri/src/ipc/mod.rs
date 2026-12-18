@@ -6,8 +6,14 @@
 //! - Every command accepts strictly validated inputs (zero arbitrary URLs,
 //!   methods, headers, or shell commands) and returns sanitized typed structs.
 
+pub mod assessments;
 pub mod commands;
 pub mod engagements;
+
+pub use assessments::{
+    AssessmentDto, AssessmentListResponse, CancelAssessmentRequest, CreateAssessmentRequest,
+    GetAssessmentRequest, ListAssessmentsRequest,
+};
 
 pub use commands::{
     AuditEventDto, AuditEventsResponse, BackendInfoResponse, BackendStatusKind,

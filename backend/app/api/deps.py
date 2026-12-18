@@ -11,14 +11,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.db.session import DatabaseManager
+from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.repositories.authorization_repository import SQLAlchemyAuthorizationRepository
 from app.repositories.engagement_repository import SQLAlchemyEngagementRepository
+from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
 from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
 from app.repositories.target_repository import SQLAlchemyTargetRepository
+from app.services.assessment_service import AssessmentService
 from app.services.audit_service import AuditService
 from app.services.authorization_service import AuthorizationService
+from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
+from app.services.engagement_policy.dns_resolver import (
+    AsyncDNSClient,
+    DnspythonResolver,
+    DNSResolverConfig,
+)
 from app.services.engagement_policy.service import EngagementPolicyService
 from app.services.engagement_service import EngagementService
 from app.services.preferences_service import PreferencesService
@@ -118,6 +127,43 @@ def get_engagement_policy_service(
         target_repo,
         auth_repo,
         exclusion_repo,
+        audit_service=audit_service,
+    )
+
+
+def get_dns_client(
+    settings: Settings = Depends(get_app_settings),
+) -> AsyncDNSClient:
+    """Provide the bounded asynchronous DNS resolver configured from Settings."""
+    return DnspythonResolver(config=DNSResolverConfig.from_settings(settings))
+
+
+def get_assessment_service(
+    session: AsyncSession = Depends(get_db_session),
+    dns_client: AsyncDNSClient = Depends(get_dns_client),
+) -> AssessmentService:
+    """Provide an AssessmentService sharing one AsyncSession with Checkpoint A and Audit."""
+    assessment_repo = SQLAlchemyAssessmentRepository(session)
+    engagement_repo = SQLAlchemyEngagementRepository(session)
+    target_repo = SQLAlchemyTargetRepository(session)
+    auth_repo = SQLAlchemyAuthorizationRepository(session)
+    exclusion_repo = SQLAlchemyScopeExclusionRepository(session)
+    snapshot_repo = SQLAlchemyPolicySnapshotRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    checkpoint_service = PolicyCheckpointService(
+        engagement_repository=engagement_repo,
+        target_repository=target_repo,
+        authorization_repository=auth_repo,
+        exclusion_repository=exclusion_repo,
+        snapshot_repository=snapshot_repo,
+        dns_client=dns_client,
+        audit_service=audit_service,
+    )
+    return AssessmentService(
+        assessment_repository=assessment_repo,
+        engagement_repository=engagement_repo,
+        target_repository=target_repo,
+        checkpoint_service=checkpoint_service,
         audit_service=audit_service,
     )
 

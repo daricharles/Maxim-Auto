@@ -108,11 +108,17 @@ class PolicySnapshotService:
         expected_resolver_version: str | None = None,
         checkpoint: PolicyCheckpoint | None = None,
         snapshot_id: str | None = None,
+        captured_at: datetime | None = None,
         actor: str = "local_user",
         source: str = "policy_service",
         commit: bool = True,
     ) -> StoredPolicySnapshot:
         """Authoritatively evaluate policy and persist an immutable snapshot.
+
+        Schema v1.0 semantics:
+        - `policy_snapshots.decision_outcome` records the deterministic offline
+          `EngagementPolicyEvaluator` outcome (never the combined checkpoint outcome
+          and never `allows_execution=True`).
 
         Transaction ownership:
         - `commit=True` (default): `PolicySnapshotService` owns the transaction; it commits
@@ -121,6 +127,18 @@ class PolicySnapshotService:
           shared `AsyncSession` transaction; this method flushes snapshot and audit rows
           without committing implicitly and propagates exceptions to the caller for rollback.
         """
+        if captured_at is not None:
+            if (
+                not isinstance(captured_at, datetime)
+                or captured_at.tzinfo is None
+                or captured_at.utcoffset() is None
+            ):
+                raise ValidationAppError(
+                    "captured_at must be a timezone-aware datetime when explicitly supplied."
+                )
+            resolved_captured_at = captured_at.astimezone(UTC)
+        else:
+            resolved_captured_at = self._now_fn().astimezone(UTC)
         engagement = await self._engagement_repository.get_by_id(engagement_id)
         if engagement is None:
             raise NotFoundError("Engagement not found.")
@@ -134,7 +152,6 @@ class PolicySnapshotService:
         exclusions = await self._exclusion_repository.list_all_for_engagement(engagement.id)
 
         resolved_snapshot_id = snapshot_id or str(uuid4())
-        captured_at = self._now_fn().astimezone(UTC)
         effective_checkpoint = checkpoint or (
             decision.checkpoint if decision is not None else PolicyCheckpoint.ASSESSMENT_CREATE
         )
@@ -148,7 +165,7 @@ class PolicySnapshotService:
             targets=targets,
             exclusions=exclusions,
             checkpoint=effective_checkpoint,
-            now=captured_at,
+            now=resolved_captured_at,
             registered_target_ids={t.id for t in targets},
         )
         if authoritative_decision.allows_execution:
@@ -211,7 +228,7 @@ class PolicySnapshotService:
             exclusions=exclusions,
             decision=authoritative_decision,
             dns_validation=verified_dns,
-            captured_at=captured_at,
+            captured_at=resolved_captured_at,
             checkpoint=effective_checkpoint,
         )
         canonical_bytes = canonicalize_snapshot_payload(payload)
@@ -242,7 +259,7 @@ class PolicySnapshotService:
                 allows_execution=False,
                 canonical_json=canonical_text,
                 sha256_digest=digest,
-                captured_at=captured_at,
+                captured_at=resolved_captured_at,
                 commit=False,
             )
 

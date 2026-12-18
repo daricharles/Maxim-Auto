@@ -116,6 +116,10 @@ pub fn run() {
             ipc::engagements::create_authorization,
             ipc::engagements::list_authorizations,
             ipc::engagements::update_authorization,
+            ipc::assessments::create_assessment,
+            ipc::assessments::list_assessments,
+            ipc::assessments::get_assessment,
+            ipc::assessments::cancel_assessment,
         ])
         .build(tauri::generate_context!())
         .expect("error while building CyberSentinelAI desktop application");

@@ -6,8 +6,13 @@ Responsibilities:
 - Checkpoint B (`PRE_EXECUTION`): Verifies Checkpoint A snapshot provenance -> Fresh Read
   + Fresh Bounded Async DNS (never reusing Checkpoint A pins or monotonic deadlines) ->
   Authoritative Re-Read, Re-Evaluation, and Atomic Snapshot + Audit Persistence.
-- Uses `BEGIN IMMEDIATE` on SQLite and `SELECT ... FOR UPDATE` on PostgreSQL for write
-  serialization without holding write locks across DNS network I/O.
+- Concurrency: Uses verified SQLite `BEGIN IMMEDIATE` write serialization without holding
+  write locks across DNS network I/O. Reliable PostgreSQL checkpoint concurrency is NOT
+  yet supported because engagement-scoped mutation services do not yet participate in a
+  coordinated row-locking or SERIALIZABLE protocol.
+- Schema v1.0 outcome semantics: `policy_snapshots.decision_outcome` records the offline
+  `EngagementPolicyEvaluator` outcome, while `policy.checkpoint_*_evaluated` audit metadata
+  explicitly records both `offline_policy_outcome` and `checkpoint_outcome`.
 - Always enforces `allows_execution=False` throughout Phase 3B.5.2.
 """
 
@@ -16,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy import text
@@ -74,6 +79,16 @@ def _target_requires_dns(target: TargetRecord) -> tuple[bool, str | None]:
     return False, None
 
 
+def _payload_target_requires_dns(target_type_str: str, canonical_value: str) -> bool:
+    """Return True iff a verified snapshot target payload requires DNS validation."""
+    if target_type_str == TargetType.HOSTNAME.value:
+        return True
+    if target_type_str == TargetType.URL.value:
+        parsed = parse_and_validate_url_for_scope(canonical_value)
+        return parsed.host_ip is None
+    return False
+
+
 class PolicyCheckpointService:
     """Orchestrates Checkpoint A (`ASSESSMENT_CREATE`) and Checkpoint B (`PRE_EXECUTION`)."""
 
@@ -111,7 +126,6 @@ class PolicyCheckpointService:
         self._evaluator = evaluator or EngagementPolicyEvaluator()
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
         self._monotonic_fn = monotonic_fn or time.monotonic
-        self._pinned_eval_now: datetime | None = None
 
         self._snapshot_service = PolicySnapshotService(
             snapshot_repository=snapshot_repository,
@@ -121,14 +135,9 @@ class PolicyCheckpointService:
             exclusion_repository=exclusion_repository,
             audit_service=audit_service,
             evaluator=self._evaluator,
-            now_fn=self._current_eval_now,
+            now_fn=self._now_fn,
             monotonic_fn=self._monotonic_fn,
         )
-
-    def _current_eval_now(self) -> datetime:
-        if self._pinned_eval_now is not None:
-            return self._pinned_eval_now
-        return self._now_fn()
 
     async def _end_read_transaction(self) -> None:
         """Release any open SQLAlchemy read transaction before awaiting network DNS I/O."""
@@ -136,22 +145,40 @@ class PolicyCheckpointService:
         if session is not None and session.in_transaction():
             await session.rollback()
 
-    async def _begin_write_transaction(self, engagement_id: str) -> None:
-        """Start a write-serialized transaction (SQLite BEGIN IMMEDIATE / Postgres FOR UPDATE)."""
+    async def _begin_write_transaction(self) -> None:
+        """Start a SQLite `BEGIN IMMEDIATE` write-serialized transaction.
+
+        Note: Reliable PostgreSQL checkpoint concurrency is not yet supported because
+        engagement-scoped mutation services do not yet participate in a coordinated
+        row-locking or SERIALIZABLE protocol.
+        """
         session = _extract_sqlalchemy_session(self._snapshot_repository)
         if session is None:
             return
         if session.in_transaction():
             await session.rollback()
         bind = session.get_bind()
-        dialect_name = bind.dialect.name
-        if dialect_name == "sqlite":
+        if bind.dialect.name == "sqlite":
             await session.execute(text("BEGIN IMMEDIATE"))
-        elif dialect_name == "postgresql":
-            await session.execute(
-                text("SELECT id FROM engagements WHERE id = :engagement_id FOR UPDATE"),
-                {"engagement_id": engagement_id},
+
+    async def _is_snapshot_marked_expired_post_commit(self, snapshot_id: str) -> bool:
+        """Return True if a compensating post-commit expiry audit event exists for `snapshot_id`."""
+        if self._audit_service is None:
+            return False
+        offset = 0
+        page_size = 200
+        while True:
+            events, total = await self._audit_service.list_events(
+                event_type="policy.checkpoint_pin_expired_post_commit",
+                limit=page_size,
+                offset=offset,
             )
+            for ev in events:
+                if ev.resource_id == snapshot_id or ev.metadata.get("snapshot_id") == snapshot_id:
+                    return True
+            offset += len(events)
+            if not events or offset >= total:
+                return False
 
     async def _resolve_dns_outside_write_tx(
         self,
@@ -258,6 +285,7 @@ class PolicyCheckpointService:
         snapshot_id: str | None = None,
         actor: str = "local_user",
         source: str = "policy_checkpoint_service",
+        on_before_commit: Callable[[PolicyCheckpointResult], Awaitable[None]] | None = None,
     ) -> PolicyCheckpointResult:
         """Execute Checkpoint A (`ASSESSMENT_CREATE`): Read -> Async DNS -> Atomic Re-Read/Save."""
         # A1: Short read + offline pre-check
@@ -318,6 +346,7 @@ class PolicyCheckpointService:
             resolver_failed=resolver_failed,
             actor=actor,
             source=source,
+            on_before_commit=on_before_commit,
         )
 
     async def evaluate_checkpoint_b(
@@ -351,19 +380,49 @@ class PolicyCheckpointService:
             )
 
         verification = verify_policy_snapshot(snap_a.canonical_json, snap_a.sha256_digest)
-        provenance_ok = (
+        parsed_a = verification.parsed_payload
+        provenance_ok = False
+        if (
             verification.status is SnapshotVerificationStatus.VALID
             and verification.is_current_policy_version
-            and verification.parsed_payload is not None
+            and parsed_a is not None
             and snap_a.engagement_id == engagement_id
             and snap_a.target_id == target_id
             and snap_a.checkpoint is PolicyCheckpoint.ASSESSMENT_CREATE
-            and verification.parsed_payload.get("engagement", {}).get("id") == engagement_id
-            and verification.parsed_payload.get("target", {}).get("id") == target_id
-            and verification.parsed_payload.get("checkpoint")
-            == PolicyCheckpoint.ASSESSMENT_CREATE.value
-        )
-        if not provenance_ok:
+            and snap_a.decision_outcome is not PolicyOutcome.DENY
+            and parsed_a.get("engagement", {}).get("id") == engagement_id
+            and parsed_a.get("target", {}).get("id") == target_id
+            and parsed_a.get("checkpoint") == PolicyCheckpoint.ASSESSMENT_CREATE.value
+        ):
+            decision_a = parsed_a.get("policy_decision", {})
+            reason_codes_a = decision_a.get("reason_codes", [])
+            dns_ctx_a = parsed_a.get("dns_context", {})
+            tgt_a = parsed_a.get("target", {})
+            tgt_a_type = str(tgt_a.get("target_type", ""))
+            tgt_a_val = str(tgt_a.get("canonical_value", ""))
+            offline_passed_a = (
+                decision_a.get("outcome") != PolicyOutcome.DENY.value
+                and PolicyReasonCode.SCOPE_MATCHED_OFFLINE.value in reason_codes_a
+            )
+            try:
+                a_requires_dns = _payload_target_requires_dns(tgt_a_type, tgt_a_val)
+            except Exception:
+                a_requires_dns = True
+                offline_passed_a = False
+
+            if a_requires_dns:
+                dns_passed_a = (
+                    dns_ctx_a.get("applicable") is True
+                    and dns_ctx_a.get("status") == DNSValidationStatus.VALID.value
+                    and bool(dns_ctx_a.get("pinned_destinations"))
+                )
+            else:
+                dns_passed_a = dns_ctx_a.get("applicable") is False
+
+            expired_post_commit = await self._is_snapshot_marked_expired_post_commit(snap_a.id)
+            provenance_ok = offline_passed_a and dns_passed_a and not expired_post_commit
+
+        if not provenance_ok or parsed_a is None:
             reason_code = (
                 PolicyReasonCode.CHECKPOINT_A_SNAPSHOT_STALE
                 if verification.status is SnapshotVerificationStatus.STALE_POLICY_VERSION
@@ -376,27 +435,14 @@ class PolicyCheckpointService:
                 parent_snapshot_id=checkpoint_a_snapshot_id,
                 reason_code=reason_code,
                 explanation=(
-                    "Checkpoint A snapshot failed integrity, version, or engagement/target "
-                    "provenance verification."
+                    "Checkpoint A snapshot failed integrity, outcome, DNS readiness, version, "
+                    "post-commit expiry, or engagement/target provenance verification."
                 ),
                 verification_status=verification.status,
                 actor=actor,
                 source=source,
             )
 
-        parsed_a = verification.parsed_payload
-        if parsed_a is None:
-            return await self._record_checkpoint_b_provenance_denial(
-                engagement_id=engagement_id,
-                target_id=target_id,
-                assessment_id=assessment_id,
-                parent_snapshot_id=checkpoint_a_snapshot_id,
-                reason_code=PolicyReasonCode.CHECKPOINT_A_SNAPSHOT_INVALID,
-                explanation="Checkpoint A snapshot payload was unavailable after verification.",
-                verification_status=verification.status,
-                actor=actor,
-                source=source,
-            )
         snap_a_target_type = str(parsed_a["target"]["target_type"])
         snap_a_target_value = str(parsed_a["target"]["canonical_value"])
 
@@ -461,6 +507,7 @@ class PolicyCheckpointService:
             resolver_failed=resolver_failed,
             actor=actor,
             source=source,
+            on_before_commit=None,
         )
 
     async def _record_checkpoint_b_provenance_denial(
@@ -500,8 +547,13 @@ class PolicyCheckpointService:
         )
         if self._audit_service is not None:
             try:
-                await self._begin_write_transaction(engagement_id)
-                await self._record_checkpoint_audit(result, actor=actor, source=source)
+                await self._begin_write_transaction()
+                await self._record_checkpoint_audit(
+                    result,
+                    offline_policy_outcome=None,
+                    actor=actor,
+                    source=source,
+                )
                 await self._snapshot_repository.commit()
             except Exception:
                 await self._snapshot_repository.rollback()
@@ -524,15 +576,16 @@ class PolicyCheckpointService:
         resolver_failed: DNSValidationResult | None,
         actor: str,
         source: str,
+        on_before_commit: Callable[[PolicyCheckpointResult], Awaitable[None]] | None = None,
     ) -> PolicyCheckpointResult:
         """Phase A3 / B3: Write-locked authoritative re-read, re-evaluation, snapshot + audit."""
         eval_now = self._now_fn().astimezone(UTC)
-        self._pinned_eval_now = eval_now
         verified_dns: DNSValidationResult | None = None
         current_hostname: str | None = None
+        checkpoint_audit_event_id: str | None = None
 
         try:
-            await self._begin_write_transaction(engagement_id)
+            await self._begin_write_transaction()
 
             # Authoritative re-read inside write transaction
             engagement = await self._engagement_repository.get_by_id(engagement_id)
@@ -617,6 +670,7 @@ class PolicyCheckpointService:
                 ),
                 checkpoint=checkpoint,
                 snapshot_id=snapshot_id,
+                captured_at=eval_now,
                 actor=actor,
                 source=source,
                 commit=False,
@@ -655,17 +709,70 @@ class PolicyCheckpointService:
             )
 
             if self._audit_service is not None:
-                await self._record_checkpoint_audit(result, actor=actor, source=source)
+                checkpoint_audit_event_id = await self._record_checkpoint_audit(
+                    result,
+                    offline_policy_outcome=final_offline.outcome,
+                    actor=actor,
+                    source=source,
+                )
+
+            # Pre-commit monotonic DNS expiry check (after flush, immediately before commit):
+            # if expired here, roll back so no ALLOW/SUCCESS snapshot or audit is committed.
+            if (
+                result.outcome is PolicyOutcome.ALLOW
+                and verified_dns is not None
+                and current_hostname is not None
+            ):
+                pre_commit_dns = verify_dns_result_for_context(
+                    verified_dns,
+                    engagement_id=engagement_id,
+                    target_id=target_id,
+                    authorized_hostname=current_hostname,
+                    monotonic_now=self._monotonic_fn(),
+                    expected_dns_policy_version=DNS_POLICY_VERSION,
+                    expected_classifier_version=ADDRESS_CLASSIFIER_VERSION,
+                    expected_resolver_version=self._dns_client.resolver_version,
+                )
+                if pre_commit_dns.status is not DNSValidationStatus.VALID:
+                    await self._snapshot_repository.rollback()
+                    return PolicyCheckpointResult(
+                        checkpoint=result.checkpoint,
+                        outcome=PolicyOutcome.INDETERMINATE,
+                        engagement_id=result.engagement_id,
+                        target_id=result.target_id,
+                        assessment_id=result.assessment_id,
+                        snapshot_id=None,
+                        parent_snapshot_id=result.parent_snapshot_id,
+                        reason_codes=(
+                            pre_commit_dns.reason_codes or (PolicyReasonCode.DNS_PIN_EXPIRED,)
+                        ),
+                        explanation=(
+                            "Validated DNS pin expired before transaction commit; "
+                            "transaction rolled back."
+                        ),
+                        evaluated_at=result.evaluated_at,
+                        policy_engine_version=result.policy_engine_version,
+                        scope_matcher_version=result.scope_matcher_version,
+                        address_classifier_version=result.address_classifier_version,
+                        dns_policy_version=result.dns_policy_version,
+                        resolver_version=result.resolver_version,
+                        dns_status=pre_commit_dns.status,
+                        dns_verified=False,
+                        allows_execution=False,
+                        checkpoint_a_verification_status=result.checkpoint_a_verification_status,
+                    )
+
+            if on_before_commit is not None:
+                await on_before_commit(result)
 
             await self._snapshot_repository.commit()
         except Exception:
             await self._snapshot_repository.rollback()
             raise
-        finally:
-            self._pinned_eval_now = None
 
-        # Post-commit monotonic expiry re-check: never return ALLOW on a pin that expired
-        # while awaiting persistence.
+        # Defense-in-depth post-commit monotonic expiry re-check:
+        # if expiry occurred after commit, append a compensating audit event so the
+        # append-only audit trail explicitly marks this snapshot as expired post-commit.
         if (
             result.outcome is PolicyOutcome.ALLOW
             and verified_dns is not None
@@ -682,6 +789,14 @@ class PolicyCheckpointService:
                 expected_resolver_version=self._dns_client.resolver_version,
             )
             if post_dns.status is not DNSValidationStatus.VALID:
+                if self._audit_service is not None and result.snapshot_id is not None:
+                    await self._record_post_commit_expiry_audit(
+                        result=result,
+                        original_checkpoint_event_id=checkpoint_audit_event_id,
+                        post_dns=post_dns,
+                        actor=actor,
+                        source=source,
+                    )
                 return PolicyCheckpointResult(
                     checkpoint=result.checkpoint,
                     outcome=PolicyOutcome.INDETERMINATE,
@@ -691,7 +806,10 @@ class PolicyCheckpointService:
                     snapshot_id=result.snapshot_id,
                     parent_snapshot_id=result.parent_snapshot_id,
                     reason_codes=post_dns.reason_codes or (PolicyReasonCode.DNS_PIN_EXPIRED,),
-                    explanation="Validated DNS pin expired before checkpoint completion.",
+                    explanation=(
+                        "Validated DNS pin expired immediately after persistence; "
+                        "compensating expiry event recorded."
+                    ),
                     evaluated_at=result.evaluated_at,
                     policy_engine_version=result.policy_engine_version,
                     scope_matcher_version=result.scope_matcher_version,
@@ -706,15 +824,60 @@ class PolicyCheckpointService:
 
         return result
 
+    async def _record_post_commit_expiry_audit(
+        self,
+        *,
+        result: PolicyCheckpointResult,
+        original_checkpoint_event_id: str | None,
+        post_dns: DNSValidationResult,
+        actor: str,
+        source: str,
+    ) -> None:
+        """Append compensating audit event when DNS pin expires immediately after commit."""
+        if self._audit_service is None or result.snapshot_id is None:
+            return
+        try:
+            await self._begin_write_transaction()
+            await self._audit_service.record_event(
+                event_type="policy.checkpoint_pin_expired_post_commit",
+                actor=actor,
+                source=source,
+                outcome=AuditOutcome.DENIED,
+                resource_type="policy_snapshot",
+                resource_id=result.snapshot_id,
+                metadata={
+                    "checkpoint": result.checkpoint.value,
+                    "engagement_id": result.engagement_id,
+                    "target_id": result.target_id,
+                    "assessment_id": result.assessment_id,
+                    "snapshot_id": result.snapshot_id,
+                    "original_checkpoint_event_id": original_checkpoint_event_id,
+                    "checkpoint_outcome": PolicyOutcome.INDETERMINATE.value,
+                    "allows_execution": False,
+                    "dns_status": post_dns.status.value,
+                    "dns_verified": False,
+                    "reason_codes": [
+                        code.value
+                        for code in (post_dns.reason_codes or (PolicyReasonCode.DNS_PIN_EXPIRED,))
+                    ],
+                },
+                commit=False,
+            )
+            await self._snapshot_repository.commit()
+        except Exception:
+            await self._snapshot_repository.rollback()
+            raise
+
     async def _record_checkpoint_audit(
         self,
         result: PolicyCheckpointResult,
         *,
+        offline_policy_outcome: PolicyOutcome | None,
         actor: str,
         source: str,
-    ) -> None:
+    ) -> str | None:
         if self._audit_service is None:
-            return
+            return None
         event_type = (
             "policy.checkpoint_a_evaluated"
             if result.checkpoint is PolicyCheckpoint.ASSESSMENT_CREATE
@@ -729,6 +892,10 @@ class PolicyCheckpointService:
             "target_id": result.target_id,
             "assessment_id": result.assessment_id,
             "outcome": result.outcome.value,
+            "checkpoint_outcome": result.outcome.value,
+            "offline_policy_outcome": (
+                offline_policy_outcome.value if offline_policy_outcome is not None else None
+            ),
             "allows_execution": False,
             "reason_codes": [code.value for code in result.reason_codes],
             "snapshot_id": result.snapshot_id,
@@ -746,7 +913,7 @@ class PolicyCheckpointService:
             "dns_status": result.dns_status.value if result.dns_status is not None else None,
             "dns_verified": result.dns_verified,
         }
-        await self._audit_service.record_event(
+        ev = await self._audit_service.record_event(
             event_type=event_type,
             actor=actor,
             source=source,
@@ -756,3 +923,4 @@ class PolicyCheckpointService:
             metadata=metadata,
             commit=False,
         )
+        return ev.id

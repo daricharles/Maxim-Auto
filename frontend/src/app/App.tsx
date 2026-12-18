@@ -2,13 +2,10 @@ import { useCallback, useEffect, useRef } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { BackendHealthProvider, useBackendHealth } from '../hooks/useBackendHealth';
 import { ActivityLogPage } from '../pages/ActivityLogPage';
+import { AssessmentsPage } from '../pages/AssessmentsPage';
 import { EngagementsTargetsPage } from '../pages/EngagementsTargetsPage';
 import { OverviewPage } from '../pages/OverviewPage';
-import {
-  AssessmentsPage,
-  FindingsPage,
-  ReportsPage,
-} from '../pages/SectionPlaceholderPages';
+import { FindingsPage, ReportsPage } from '../pages/SectionPlaceholderPages';
 import { SettingsPage } from '../pages/SettingsPage';
 import { AppThemeProvider, useAppTheme } from '../theme/ThemeProvider';
 import { tauriThemePersistenceAdapter } from '../theme/themePersistence';

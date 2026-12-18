@@ -218,3 +218,62 @@ export interface UpdateAuthorizationRequest {
   validUntil?: string | null;
   notes?: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// Assessments (Phase 3C.3)
+// ---------------------------------------------------------------------------
+
+export type AssessmentStatus =
+  | 'policy_verified'
+  | 'policy_denied'
+  | 'policy_indeterminate'
+  | 'cancelled';
+
+export type PolicyOutcome = 'allow' | 'deny' | 'indeterminate';
+
+export interface CreateAssessmentRequest {
+  engagementId: string;
+  targetId: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface ListAssessmentsRequest {
+  engagementId: string;
+  limit?: number;
+  offset?: number;
+  status?: AssessmentStatus | null;
+}
+
+export interface GetAssessmentRequest {
+  assessmentId: string;
+}
+
+export interface CancelAssessmentRequest {
+  assessmentId: string;
+  reason: string;
+}
+
+export interface AssessmentDto {
+  id: string;
+  engagementId: string;
+  targetId: string;
+  name: string;
+  description: string | null;
+  status: AssessmentStatus;
+  checkpointAOutcome: PolicyOutcome;
+  checkpointAReasonCodes: string[];
+  checkpointASnapshotId: string | null;
+  allowsExecution: false;
+  cancelledAt: string | null;
+  cancellationReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssessmentListResponse {
+  items: AssessmentDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}

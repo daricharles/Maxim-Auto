@@ -12,6 +12,11 @@
 //! - Enforces bounded connect/request timeouts and bounded streaming response sizes.
 //! - Returns sanitized, structured errors without leaking tokens or raw response bodies.
 
+use crate::backend::assessments::{
+    validate_assessment_list_payload, validate_assessment_payload, AssessmentsListQuery,
+    BackendAssessmentCancelPayload, BackendAssessmentCreatePayload, BackendAssessmentListPayload,
+    BackendAssessmentPayload,
+};
 use crate::backend::config::{ApiToken, LOOPBACK_HOST};
 use crate::backend::engagements::{
     validate_authorization_list_payload, validate_authorization_payload,
@@ -100,6 +105,15 @@ enum BackendEndpoint {
         engagement_id: ValidatedUuid,
         authorization_id: ValidatedUuid,
     },
+    EngagementAssessments {
+        engagement_id: ValidatedUuid,
+    },
+    AssessmentById {
+        assessment_id: ValidatedUuid,
+    },
+    AssessmentCancel {
+        assessment_id: ValidatedUuid,
+    },
 }
 
 impl BackendEndpoint {
@@ -132,6 +146,15 @@ impl BackendEndpoint {
             } => Cow::Owned(format!(
                 "/api/v1/engagements/{engagement_id}/authorizations/{authorization_id}"
             )),
+            Self::EngagementAssessments { engagement_id } => {
+                Cow::Owned(format!("/api/v1/engagements/{engagement_id}/assessments"))
+            }
+            Self::AssessmentById { assessment_id } => {
+                Cow::Owned(format!("/api/v1/assessments/{assessment_id}"))
+            }
+            Self::AssessmentCancel { assessment_id } => {
+                Cow::Owned(format!("/api/v1/assessments/{assessment_id}/cancel"))
+            }
         }
     }
 
@@ -155,6 +178,9 @@ impl BackendEndpoint {
             Self::EngagementAuthorizationById { .. } => {
                 "/api/v1/engagements/{engagement_id}/authorizations/{authorization_id}"
             }
+            Self::EngagementAssessments { .. } => "/api/v1/engagements/{engagement_id}/assessments",
+            Self::AssessmentById { .. } => "/api/v1/assessments/{assessment_id}",
+            Self::AssessmentCancel { .. } => "/api/v1/assessments/{assessment_id}/cancel",
         }
     }
 
@@ -169,7 +195,10 @@ impl BackendEndpoint {
             | Self::EngagementTargets { .. }
             | Self::EngagementTargetById { .. }
             | Self::EngagementAuthorizations { .. }
-            | Self::EngagementAuthorizationById { .. } => true,
+            | Self::EngagementAuthorizationById { .. }
+            | Self::EngagementAssessments { .. }
+            | Self::AssessmentById { .. }
+            | Self::AssessmentCancel { .. } => true,
         }
     }
 
@@ -181,8 +210,14 @@ impl BackendEndpoint {
             | Self::EngagementTargets { .. }
             | Self::EngagementTargetById { .. }
             | Self::EngagementAuthorizations { .. }
-            | Self::EngagementAuthorizationById { .. } => MAX_MUTATION_REQUEST_BYTES,
-            Self::Health | Self::Ready | Self::AuditEventsProbe | Self::AuditEvents => 0,
+            | Self::EngagementAuthorizationById { .. }
+            | Self::EngagementAssessments { .. }
+            | Self::AssessmentCancel { .. } => MAX_MUTATION_REQUEST_BYTES,
+            Self::Health
+            | Self::Ready
+            | Self::AuditEventsProbe
+            | Self::AuditEvents
+            | Self::AssessmentById { .. } => 0,
         }
     }
 
@@ -190,7 +225,8 @@ impl BackendEndpoint {
         match self {
             Self::Engagements
             | Self::EngagementTargets { .. }
-            | Self::EngagementAuthorizations { .. } => MAX_LIST_RESPONSE_BYTES,
+            | Self::EngagementAuthorizations { .. }
+            | Self::EngagementAssessments { .. } => MAX_LIST_RESPONSE_BYTES,
             _ => DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
@@ -734,6 +770,63 @@ impl BackendApiClient {
             .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
             .await?;
         validate_authorization_payload(resp, &expected_eng)
+    }
+
+    /// Create a policy-gated assessment via authenticated `POST /api/v1/engagements/{engagement_id}/assessments`.
+    pub async fn create_assessment(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendAssessmentCreatePayload,
+    ) -> Result<BackendAssessmentPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementAssessments { engagement_id };
+        let resp: BackendAssessmentPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await?;
+        validate_assessment_payload(resp, Some(&expected_eng))
+    }
+
+    /// List engagement-scoped assessments via authenticated `GET /api/v1/engagements/{engagement_id}/assessments`.
+    pub async fn list_assessments(
+        &self,
+        engagement_id: ValidatedUuid,
+        query: AssessmentsListQuery,
+    ) -> Result<BackendAssessmentListPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let mut query_pairs = vec![
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        if let Some(status) = query.status {
+            query_pairs.push(("status", status.as_query_value().to_string()));
+        }
+        let endpoint = BackendEndpoint::EngagementAssessments { engagement_id };
+        let resp: BackendAssessmentListPayload =
+            self.execute_get_with_query(&endpoint, &query_pairs).await?;
+        validate_assessment_list_payload(resp, &expected_eng)
+    }
+
+    /// Retrieve a single persisted assessment via authenticated `GET /api/v1/assessments/{assessment_id}`.
+    pub async fn get_assessment(
+        &self,
+        assessment_id: ValidatedUuid,
+    ) -> Result<BackendAssessmentPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentById { assessment_id };
+        let resp: BackendAssessmentPayload = self.execute_get(&endpoint, true).await?;
+        validate_assessment_payload(resp, None)
+    }
+
+    /// Cancel an eligible `POLICY_VERIFIED` assessment via authenticated `POST /api/v1/assessments/{assessment_id}/cancel`.
+    pub async fn cancel_assessment(
+        &self,
+        assessment_id: ValidatedUuid,
+        payload: &BackendAssessmentCancelPayload,
+    ) -> Result<BackendAssessmentPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentCancel { assessment_id };
+        let resp: BackendAssessmentPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 200)
+            .await?;
+        validate_assessment_payload(resp, None)
     }
 
     async fn execute_get_with_query<T: DeserializeOwned>(

@@ -5,10 +5,6 @@ import {
   Card,
   CardContent,
   CardHeader,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   Table,
   TableBody,
   TableCell,
@@ -17,8 +13,7 @@ import {
   TableRow,
   Typography,
 } from '@mui/material';
-import { useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { BackendHealthCard } from '../components/BackendHealthCard';
 import { IconAlertTriangle, IconBook, IconInfoCircle, IconPlus } from '../components/Icons';
 import { PageHeader } from '../components/PageHeader';
@@ -39,7 +34,7 @@ export interface OverviewPageProps {
 }
 
 export function OverviewPage({ auditClient = tauriAuditIpcClient }: OverviewPageProps) {
-  const [startDialogOpen, setStartDialogOpen] = useState(false);
+  const navigate = useNavigate();
   const {
     items: recentEvents,
     isInitialLoading,
@@ -58,9 +53,9 @@ export function OverviewPage({ auditClient = tauriAuditIpcClient }: OverviewPage
           <Button
             color="primary"
             startIcon={<IconPlus />}
-            onClick={() => setStartDialogOpen(true)}
+            onClick={() => navigate('/assessments?create=1')}
           >
-            Start Assessment
+            Create Assessment
           </Button>
         }
       />
@@ -263,30 +258,6 @@ export function OverviewPage({ auditClient = tauriAuditIpcClient }: OverviewPage
           )}
         </CardContent>
       </Card>
-
-      <Dialog
-        open={startDialogOpen}
-        onClose={() => setStartDialogOpen(false)}
-        maxWidth="sm"
-        fullWidth
-      >
-        <DialogTitle>Assessment Execution Not Enabled Yet</DialogTitle>
-        <DialogContent>
-          <Typography variant="body1" sx={{ mb: '12px' }}>
-            Launching an assessment requires an authorized engagement, deterministic scope policy
-            validation, and an isolated execution adapter.
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Real scanning, target discovery, Docker execution, and LLM calls remain disabled until
-            engagement scope policy and tool adapters are implemented in later phases.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button variant="contained" onClick={() => setStartDialogOpen(false)}>
-            Close
-          </Button>
-        </DialogActions>
-      </Dialog>
     </Box>
   );
 }
