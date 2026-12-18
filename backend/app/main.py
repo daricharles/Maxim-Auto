@@ -22,6 +22,7 @@ from app.services.docker_runtime import DockerCliRuntime
 from app.services.engagement_policy.dns_resolver import DnspythonResolver, DNSResolverConfig
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_worker import LocalExecutionWorker
+from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.tool_library_service import ToolImportCoordinator
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,8 @@ def create_app(
         if enable_execution_worker is not None
         else (resolved_settings.env != "testing")
     )
+
+    tool_llm_broker = ToolLLMBroker()
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -78,6 +81,8 @@ def create_app(
                 dns_client=DnspythonResolver(
                     config=DNSResolverConfig.from_settings(resolved_settings)
                 ),
+                broker=tool_llm_broker,
+                work_dir=resolved_settings.work_dir,
             )
             try:
                 reconciled = await worker.reconcile_interrupted_on_startup()
@@ -124,6 +129,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.db_manager = resolved_db_manager
     app.state.tool_import_coordinator = ToolImportCoordinator()
+    app.state.tool_llm_broker = tool_llm_broker
 
     app.add_middleware(
         CORSMiddleware,

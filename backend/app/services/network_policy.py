@@ -2,17 +2,19 @@
 
 Security invariants:
 - `NONE` preserves the existing `--network=none` baseline for the mock scanner.
-- `RESTRICTED_EGRESS` creates a dedicated, per-execution Docker bridge network
-  (`cs-net-<execution_id>`) with inter-container communication (ICC) disabled so
-  sibling tool containers can never communicate with one another.
+- `RESTRICTED_EGRESS` creates a dedicated, per-execution Docker **`--internal`** network
+  (`cs-internal-<execution_id>`) with ZERO default gateway, ZERO direct NAT egress, and
+  inter-container communication (ICC) disabled so tool containers CANNOT bypass egress
+  controls via direct TCP, UDP, raw sockets, alternate DNS resolvers, or external LLM calls.
+- All permitted HTTP/HTTPS target traffic is routed exclusively through the per-execution
+  backend-owned `ExecutionEgressProxy` over an execution-scoped Unix domain socket, which
+  enforces pinned target IPs, scope boundaries, private-target opt-in, and redirect checks.
 - Every destination IP is revalidated immediately before network setup against
   `classify_ip_address()`:
   - Tier 1 (loopback, link-local, cloud metadata `169.254.169.254`, `fd00:ec2::254`,
     unspecified, multicast, reserved) is unconditionally denied.
   - Tier 2 (private RFC1918 / ULA) is denied unless `allow_private_targets=True`
     is explicitly authorized by the engagement policy.
-- Unrestricted Internet access, host networking (`--network=host`), and arbitrary
-  caller-supplied Docker network flags are strictly prohibited.
 """
 
 from __future__ import annotations
@@ -111,8 +113,9 @@ class ExecutionNetworkPolicy:
     def docker_network_name(self) -> str | None:
         if self.mode is ExecutionNetworkMode.NONE:
             return None
-        prefix = "cs-internal" if self.mode is ExecutionNetworkMode.INTERNAL_ONLY else "cs-net"
-        name = f"{prefix}-{self.execution_id}"
+        # Both INTERNAL_ONLY and RESTRICTED_EGRESS use `--internal` networks so
+        # tool containers never receive direct NAT/Internet routing.
+        name = f"cs-internal-{self.execution_id}"
         if not _SAFE_NETWORK_NAME_RE.match(name):
             raise ValidationAppError("Constructed Docker network name is invalid.")
         return name
@@ -265,7 +268,9 @@ class DockerNetworkPolicyManager:
         network_name = policy.docker_network_name
         if network_name is None:
             raise ValidationAppError("Network name required for non-NONE execution network mode.")
-        internal_only = policy.mode is ExecutionNetworkMode.INTERNAL_ONLY
+        # Enforce `--internal` unconditionally for all non-NONE execution networks
+        # so direct outbound TCP/UDP/ICMP/DNS bypass is impossible at the network layer.
+        internal_only = True
         network_id = await self._runtime.create_network(
             name=network_name,
             internal=internal_only,
@@ -273,6 +278,7 @@ class DockerNetworkPolicyManager:
             labels={
                 "cybersentinel.execution_id": policy.execution_id,
                 "cybersentinel.network_mode": policy.mode.value,
+                "cybersentinel.managed": "true",
             },
         )
         return ProvisionedExecutionNetwork(

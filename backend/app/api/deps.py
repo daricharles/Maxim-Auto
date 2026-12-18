@@ -42,6 +42,7 @@ from app.services.environment_manager.service import EnvironmentPreparationServi
 from app.services.execution_service import ExecutionService
 from app.services.llm_manager.provider_service import LLMProviderService
 from app.services.llm_manager.secret_store import OSKeyringSecretStore, SecretStore
+from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.preferences_service import PreferencesService
 from app.services.repository_analyzer.git_cloner import GitCloner
 from app.services.repository_analyzer.url_validator import RepositoryUrlValidator
@@ -310,17 +311,25 @@ def get_run_repository(
     return SQLAlchemyAssessmentRunRepository(session)
 
 
+def get_tool_llm_broker(request: Request) -> ToolLLMBroker:
+    """Return the shared backend-owned ToolLLMBroker singleton."""
+    broker: ToolLLMBroker = request.app.state.tool_llm_broker
+    return broker
+
+
 def get_run_service(
     session: AsyncSession = Depends(get_db_session),
     execution_service: ExecutionService = Depends(get_execution_service),
+    broker: ToolLLMBroker = Depends(get_tool_llm_broker),
 ) -> AssessmentRunService:
-    """Provide the multi-tool AssessmentRun orchestration service."""
+    """Provide the multi-tool AssessmentRun orchestration service with live broker wiring."""
     return AssessmentRunService(
         run_repository=SQLAlchemyAssessmentRunRepository(session),
         assessment_repository=SQLAlchemyAssessmentRepository(session),
         execution_repository=SQLAlchemyExecutionRepository(session),
         execution_service=execution_service,
         audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+        broker=broker,
     )
 
 

@@ -83,6 +83,27 @@ class ToolLLMBroker:
         )
         return lease
 
+    def verify_lease(
+        self,
+        *,
+        token_id: str,
+        token_secret: str,
+        expected_execution_id: str | None = None,
+    ) -> BrokerTokenLease:
+        """Validate token, execution binding, revocation, and expiry without consuming budget."""
+        state = self._leases.get(token_id)
+        if state is None or not hmac.compare_digest(state.lease.token_secret, token_secret):
+            raise UnauthorizedError("Invalid or unknown Tool LLM Broker credential.")
+        if expected_execution_id is not None and state.lease.execution_id != expected_execution_id:
+            raise UnauthorizedError(
+                "Tool LLM Broker credential is not authorized for this execution."
+            )
+        if state.revoked:
+            raise UnauthorizedError("Tool LLM Broker credential has been revoked.")
+        if state.lease.is_expired(self._now_fn()):
+            raise UnauthorizedError("Tool LLM Broker credential has expired.")
+        return state.lease
+
     def authorize_and_consume(
         self,
         *,
@@ -91,15 +112,15 @@ class ToolLLMBroker:
         prompt_text: str,
         estimated_tokens: int = 512,
         extra_secrets: tuple[str, ...] = (),
+        expected_execution_id: str | None = None,
     ) -> tuple[BrokerTokenLease, str]:
         """Validate token, expiry, revocation, and budget; return redacted prompt text."""
-        state = self._leases.get(token_id)
-        if state is None or not hmac.compare_digest(state.lease.token_secret, token_secret):
-            raise UnauthorizedError("Invalid or unknown Tool LLM Broker credential.")
-        if state.revoked:
-            raise UnauthorizedError("Tool LLM Broker credential has been revoked.")
-        if state.lease.is_expired(self._now_fn()):
-            raise UnauthorizedError("Tool LLM Broker credential has expired.")
+        self.verify_lease(
+            token_id=token_id,
+            token_secret=token_secret,
+            expected_execution_id=expected_execution_id,
+        )
+        state = self._leases[token_id]
         if state.requests_used + 1 > state.lease.max_requests:
             raise ConflictError("Tool LLM Broker request budget exceeded.")
         if state.tokens_used + estimated_tokens > state.lease.max_tokens:

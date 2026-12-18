@@ -104,7 +104,8 @@ class AssessmentRunService:
                 f"'{existing_active_run.status.value}'."
             )
 
-        # Validate every requested tool slot through the closed adapter registry.
+        # Validate every requested tool slot through the closed adapter registry
+        # and enforce adapter readiness before accepting the run.
         validated_slots: list[ToolSlotPlan] = []
         seen_indices: set[int] = set()
         for slot in tool_slots:
@@ -114,6 +115,16 @@ class AssessmentRunService:
             adapter = self._adapter_registry.resolve(
                 tool_id=slot.tool_id, tool_version=slot.tool_version
             )
+            if not adapter.capabilities.is_simulated:
+                readiness = adapter.verify_readiness(
+                    image_present=False,
+                    rootless_available=False,
+                )
+                if not readiness.ready:
+                    raise ConflictError(
+                        f"Tool '{adapter.capabilities.tool_id}' is not ready for execution "
+                        f"({readiness.reason_code}): {readiness.detail}"
+                    )
             validated_cfg = adapter.validate_config(slot.tool_config)
             bounded_timeout = min(
                 slot.timeout_seconds,

@@ -843,7 +843,7 @@ async def test_broker_runtime_http_security_budgets_redaction_and_cross_exec_iso
             )
             assert proxy_hdr.status_code == 403
 
-            # Unauthorized model rejected (consumes 1 request and records audit denial)
+            # Unauthorized model rejected WITHOUT consuming request budget
             bad_model = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {token_a}"},
@@ -854,7 +854,7 @@ async def test_broker_runtime_http_security_budgets_redaction_and_cross_exec_iso
             )
             assert bad_model.status_code == 403
 
-            # Valid Anthropic-dialect call with secret redaction
+            # 1st valid Anthropic-dialect call with secret redaction
             ok_resp = await client.post(
                 "/v1/messages",
                 headers={"x-api-key": token_a},
@@ -869,7 +869,15 @@ async def test_broker_runtime_http_security_budgets_redaction_and_cross_exec_iso
             assert "SUPER_SECRET_COOKIE_999" not in dispatcher.requests[-1].messages[0]["content"]
             assert "[REDACTED]" in dispatcher.requests[-1].messages[0]["content"]
 
-            # Budget exceeded on 3rd request (max_requests=2)
+            # 2nd valid call succeeds because the denied model did NOT consume budget
+            ok_resp_2 = await client.post(
+                "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {token_a}"},
+                json={"model": "gpt-5", "messages": [{"role": "user", "content": "second"}]},
+            )
+            assert ok_resp_2.status_code == 200
+
+            # Budget exceeded on 3rd valid request (max_requests=2)
             over_budget = await client.post(
                 "/v1/chat/completions",
                 headers={"Authorization": f"Bearer {token_a}"},
@@ -936,7 +944,9 @@ async def test_network_policy_denies_metadata_private_without_opt_in_and_icc() -
     net_rt = _FakeNetworkRuntime()
     mgr = DockerNetworkPolicyManager(net_rt)
     prov = await mgr.provision(policy)
-    assert prov.network_name == f"cs-net-{exec_id}"
+    assert prov.network_name == f"cs-internal-{exec_id}"
+    assert prov.internal_only is True
+    assert net_rt.networks[prov.network_name]["internal"] is True
     assert net_rt.networks[prov.network_name]["enable_icc"] is False
     assert await mgr.teardown(prov) is True
 

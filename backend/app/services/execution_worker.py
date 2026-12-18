@@ -20,6 +20,7 @@ import logging
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -29,6 +30,7 @@ from app.core.exceptions import ValidationAppError
 from app.db.models.execution import AssessmentExecutionModel
 from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
+from app.domain.execution_adapters import ExecutionAdapterRegistry, MockExecutionAdapter
 from app.domain.executions import AssessmentExecutionRecord, CleanupStatus, ExecutionStatus
 from app.domain.scanners import ClosedScannerRegistry, ParsedScannerOutput, ScannerAdapter
 from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
@@ -53,8 +55,13 @@ from app.services.docker_runtime import (
 )
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
 from app.services.engagement_policy.dns_resolver import AsyncDNSClient
+from app.services.evidence_normalizer import (
+    EvidenceIngestionResult,
+    EvidenceNormalizationPipeline,
+)
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
+from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
 from app.services.run_service import AssessmentRunService
 
@@ -72,6 +79,9 @@ class LocalExecutionWorker:
         evidence_store: LocalEvidenceStore,
         dns_client: AsyncDNSClient,
         registry: ClosedScannerRegistry | None = None,
+        adapter_registry: ExecutionAdapterRegistry | None = None,
+        broker: ToolLLMBroker | None = None,
+        work_dir: Path | None = None,
         worker_id: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
         monotonic_fn: Callable[[], float] | None = None,
@@ -79,13 +89,67 @@ class LocalExecutionWorker:
         self._db_manager = db_manager
         self._runtime = runtime
         self._evidence_store = evidence_store
+        self._evidence_pipeline = EvidenceNormalizationPipeline(evidence_store)
         self._dns_client = dns_client
-        self._registry = registry or ClosedScannerRegistry()
+        self._registry = registry
+        self._adapter_registry = adapter_registry or ExecutionAdapterRegistry()
+        self._broker = broker
+        self._work_dir = work_dir
         self._worker_id = worker_id or f"local-worker-{uuid4().hex[:8]}"
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
         self._monotonic_fn = monotonic_fn or time.monotonic
-        self._cleanup_verifier = DockerCleanupVerifier(runtime, now_fn=self._now_fn)
+        self._cleanup_verifier = DockerCleanupVerifier(
+            runtime,
+            broker=self._broker,
+            work_dir=self._work_dir,
+            now_fn=self._now_fn,
+        )
         self._stop_event = asyncio.Event()
+
+    def _resolve_scanner_adapter(self, *, tool_id: str, tool_version: str) -> ScannerAdapter:
+        """Resolve an approved adapter through `ExecutionAdapterRegistry` (closed, no plugins)."""
+        if self._registry is not None:
+            return self._registry.resolve(tool_id=tool_id, tool_version=tool_version)
+        exec_adapter = self._adapter_registry.resolve(tool_id=tool_id, tool_version=tool_version)
+        if isinstance(exec_adapter, MockExecutionAdapter):
+            return exec_adapter.inner_scanner
+        readiness = exec_adapter.verify_readiness(image_present=False, rootless_available=False)
+        raise ValidationAppError(
+            f"Adapter '{tool_id}' is not ready for runtime execution ({readiness.reason_code}): "
+            f"{readiness.detail}"
+        )
+
+    def ingest_normalized_output(
+        self,
+        *,
+        execution: AssessmentExecutionRecord,
+        target_value: str,
+        raw_bytes: bytes,
+        output_format: str = "json",
+        is_simulated: bool = False,
+    ) -> EvidenceIngestionResult:
+        """Persist raw bytes verbatim and normalize SARIF 2.1.0 or JSON via the common pipeline."""
+        if output_format == "sarif":
+            return self._evidence_pipeline.ingest_sarif(
+                execution_id=execution.id,
+                run_id=execution.run_id,
+                tool_id=execution.tool_id,
+                tool_version=execution.tool_version,
+                tool_commit_sha=execution.tool_commit_sha,
+                target_value=target_value,
+                raw_bytes=raw_bytes,
+                is_simulated=is_simulated,
+            )
+        return self._evidence_pipeline.ingest_json_findings(
+            execution_id=execution.id,
+            run_id=execution.run_id,
+            tool_id=execution.tool_id,
+            tool_version=execution.tool_version,
+            tool_commit_sha=execution.tool_commit_sha,
+            target_value=target_value,
+            raw_bytes=raw_bytes,
+            is_simulated=is_simulated,
+        )
 
     @property
     def worker_id(self) -> str:
@@ -253,7 +317,7 @@ class LocalExecutionWorker:
                 raise ValidationAppError(f"Execution '{execution_id}' not found.")
 
         try:
-            adapter: ScannerAdapter = self._registry.resolve(
+            adapter: ScannerAdapter = self._resolve_scanner_adapter(
                 tool_id=execution.tool_id,
                 tool_version=execution.tool_version,
             )

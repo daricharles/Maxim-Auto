@@ -22,10 +22,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Protocol
+from uuid import UUID
 
 from app.core.exceptions import ConflictError, UnauthorizedError, ValidationAppError
 from app.domain.llm import BrokerTokenLease
@@ -192,6 +196,7 @@ class BrokerRuntimeService:
         path: str,
         headers: dict[str, str],
         raw_body: bytes,
+        bound_execution_id: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """Process one broker HTTP request; returns `(http_status, json_body)`."""
         # 1. Strict method & endpoint allowlist (no open proxy, no arbitrary forwarding)
@@ -257,32 +262,35 @@ class BrokerRuntimeService:
             }
         bounded_max_tokens = min(raw_max_tokens, 4096)
 
-        # 4. Authorize lease, expiry, revocation, budget, and redact outbound prompt
-        joined_prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+        # 4. Verify lease identity, execution binding, expiry, revocation, AND model allowlist
+        #    BEFORE deducting request/token budgets so denied models never consume budget.
         try:
-            lease, _ = self._broker.authorize_and_consume(
+            verified_lease = self._broker.verify_lease(
                 token_id=token_id,
                 token_secret=token_secret,
-                prompt_text=joined_prompt,
-                estimated_tokens=estimated_tokens,
+                expected_execution_id=bound_execution_id,
             )
         except UnauthorizedError as exc:
             return 401, {"error": "unauthorized", "detail": str(exc)}
-        except ConflictError as exc:
-            return 429, {"error": "budget_or_policy_exceeded", "detail": str(exc)}
 
-        # 5. Enforce explicit model authorization (strip optional `<provider>:` prefix like Shannon)
         normalized_req_model = (
             requested_model.split(":", 1)[1] if ":" in requested_model else requested_model
         )
-        normalized_lease_model = lease.model.split(":", 1)[1] if ":" in lease.model else lease.model
-        if requested_model != lease.model and normalized_req_model != normalized_lease_model:
+        normalized_lease_model = (
+            verified_lease.model.split(":", 1)[1]
+            if ":" in verified_lease.model
+            else verified_lease.model
+        )
+        if (
+            requested_model != verified_lease.model
+            and normalized_req_model != normalized_lease_model
+        ):
             await self._record_audit(
                 BrokerAuditRecord(
                     timestamp=self._now_fn().astimezone(UTC),
-                    execution_id=lease.execution_id,
-                    tool_id=lease.tool_id,
-                    provider_id=lease.provider_id,
+                    execution_id=verified_lease.execution_id,
+                    tool_id=verified_lease.tool_id,
+                    provider_id=verified_lease.provider_id,
                     model=requested_model,
                     dialect=dialect,
                     outcome="denied_model_mismatch",
@@ -297,6 +305,21 @@ class BrokerRuntimeService:
                     f"Requested model '{requested_model}' is not authorized for this execution."
                 ),
             }
+
+        # 5. Consume request and token budget only after model authorization passes
+        joined_prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
+        try:
+            lease, _ = self._broker.authorize_and_consume(
+                token_id=token_id,
+                token_secret=token_secret,
+                prompt_text=joined_prompt,
+                estimated_tokens=estimated_tokens,
+                expected_execution_id=bound_execution_id,
+            )
+        except UnauthorizedError as exc:
+            return 401, {"error": "unauthorized", "detail": str(exc)}
+        except ConflictError as exc:
+            return 429, {"error": "budget_or_policy_exceeded", "detail": str(exc)}
 
         # 6. Redact every message individually before forwarding to upstream provider
         extra_secrets = (
@@ -535,3 +558,121 @@ class BrokerHttpServer:
         ).encode("ascii")
         writer.write(head + payload)
         await writer.drain()
+
+
+class ExecutionBrokerUdsServer:
+    """Per-execution Unix-domain-socket HTTP server for isolated container-to-broker transport.
+
+    Security properties:
+    - Zero host TCP listener and zero LAN exposure.
+    - Socket lives strictly at `<socket_dir>/<execution_id>/broker.sock` (`0660`), mounted
+      only into that single execution's container (works inside `--internal` containers
+      without `--network=host` or Docker socket).
+    - Every HTTP request is bound to `execution_id`, rejecting credentials minted for any
+      other execution even if leaked.
+    """
+
+    def __init__(
+        self,
+        *,
+        service: BrokerRuntimeService,
+        execution_id: str,
+        socket_dir: Path,
+    ) -> None:
+        try:
+            parsed = UUID(execution_id)
+        except ValueError as exc:
+            raise ValidationAppError("Broker UDS execution_id must be canonical UUID.") from exc
+        if str(parsed) != execution_id:
+            raise ValidationAppError("Broker UDS execution_id must be lowercase UUID.")
+        self._service = service
+        self._execution_id = execution_id
+        candidate = socket_dir.resolve() / execution_id / "broker.sock"
+        if len(str(candidate).encode("utf-8")) > 96:
+            runtime_root = Path(tempfile.gettempdir()) / f"cs-{os.getuid()}" / "bk"
+            runtime_root.mkdir(parents=True, exist_ok=True)
+            os.chmod(runtime_root, 0o700)
+            candidate = runtime_root / execution_id[:16] / "b.sock"
+        self._socket_path = candidate
+        self._server: asyncio.Server | None = None
+
+    @property
+    def socket_path(self) -> Path:
+        return self._socket_path
+
+    async def start(self) -> Path:
+        self._socket_path.parent.mkdir(parents=True, exist_ok=True)
+        if self._socket_path.exists():
+            self._socket_path.unlink()
+        self._server = await asyncio.start_unix_server(
+            self._handle_client,
+            path=str(self._socket_path),
+        )
+        os.chmod(self._socket_path, 0o660)
+        return self._socket_path
+
+    async def stop(self) -> None:
+        self._service.revoke_execution(self._execution_id)
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        if self._socket_path.exists():
+            self._socket_path.unlink(missing_ok=True)
+        parent = self._socket_path.parent
+        if parent.exists() and not any(parent.iterdir()):
+            parent.rmdir()
+
+    async def _handle_client(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        try:
+            req_line_b = await asyncio.wait_for(reader.readline(), timeout=10.0)
+            if not req_line_b:
+                return
+            req_line = req_line_b.decode("latin-1").strip()
+            parts = req_line.split(" ", 2)
+            if len(parts) != 3:
+                await BrokerHttpServer._write_json(writer, 400, {"error": "bad_request"})
+                return
+            method, path, _ = parts
+
+            headers: dict[str, str] = {}
+            for _ in range(64):
+                line_b = await asyncio.wait_for(reader.readline(), timeout=10.0)
+                if not line_b or line_b in (b"\r\n", b"\n"):
+                    break
+                line = line_b.decode("latin-1").strip()
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip()] = v.strip()
+
+            content_length = int(headers.get("Content-Length", headers.get("content-length", "0")))
+            if content_length < 0 or content_length > MAX_BROKER_REQUEST_BYTES + 1024:
+                await BrokerHttpServer._write_json(
+                    writer,
+                    413,
+                    {"error": "payload_too_large", "detail": "Request exceeds broker size limit."},
+                )
+                return
+            raw_body = (
+                await asyncio.wait_for(reader.readexactly(content_length), timeout=10.0)
+                if content_length > 0
+                else b""
+            )
+
+            status_code, resp_body = await self._service.handle_request(
+                method=method,
+                path=path,
+                headers=headers,
+                raw_body=raw_body,
+                bound_execution_id=self._execution_id,
+            )
+            await BrokerHttpServer._write_json(writer, status_code, resp_body)
+        except Exception:
+            logger.debug("Broker UDS client connection closed or errored", exc_info=True)
+        finally:
+            writer.close()
+            await writer.wait_closed()

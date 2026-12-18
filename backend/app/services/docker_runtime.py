@@ -18,10 +18,12 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol
 
 from app.core.exceptions import ValidationAppError
 from app.domain.executions import (
@@ -30,6 +32,9 @@ from app.domain.executions import (
     CleanupVerificationReceipt,
 )
 from app.domain.scanners import ScannerNetworkPolicy, ScannerProfile
+
+if TYPE_CHECKING:
+    from app.services.llm_manager.tool_broker import ToolLLMBroker
 
 _CONTAINER_NAME_RE = re.compile(r"^cs-exec-[0-9a-f\-]{36}$")
 _SAFE_ENV_KEY_RE = re.compile(r"^CS_[A-Z0-9_]{1,64}$")
@@ -307,9 +312,89 @@ class DockerCliRuntime:
             status=str(state.get("Status", "")),
         )
 
+    async def inspect_container_labels(self, container_id: str) -> dict[str, str] | None:
+        """Return Docker labels for `container_id`, or `None` if container does not exist."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self._docker_binary,
+                "inspect",
+                "--format",
+                "{{json .Config.Labels}}",
+                container_id,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        except (FileNotFoundError, OSError, TimeoutError):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            labels = json.loads(stdout.decode("utf-8"))
+        except Exception:
+            return None
+        return labels if isinstance(labels, dict) else {}
+
+    async def remove_network_if_labeled(self, network_name: str, execution_id: str) -> bool:
+        """Remove a Docker network ONLY if its `cybersentinel.execution_id` label matches.
+
+        Returns True if the network does not exist or was verified removed.
+        Returns False if the network exists with matching label and could not be removed.
+        """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self._docker_binary,
+                "network",
+                "inspect",
+                "--format",
+                "{{json .Labels}}",
+                network_name,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        except (FileNotFoundError, OSError, TimeoutError):
+            return True
+        if proc.returncode != 0:
+            return True
+        try:
+            labels = json.loads(stdout.decode("utf-8"))
+        except Exception:
+            return True
+        if not isinstance(labels, dict) or labels.get("cybersentinel.execution_id") != execution_id:
+            # Never remove a network whose ownership label does not match this execution.
+            return True
+
+        rm_proc = await asyncio.create_subprocess_exec(
+            self._docker_binary,
+            "network",
+            "rm",
+            network_name,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(rm_proc.communicate(), timeout=10.0)
+        check_proc = await asyncio.create_subprocess_exec(
+            self._docker_binary,
+            "network",
+            "inspect",
+            network_name,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(check_proc.communicate(), timeout=5.0)
+        return check_proc.returncode != 0
+
 
 class DockerCleanupVerifier:
-    """Authoritative `CleanupVerifier` inspecting real runtime state before issuing VERIFIED."""
+    """Authoritative `CleanupVerifier` inspecting real runtime state before issuing VERIFIED.
+
+    Verifies cleanup across:
+    - Tool container (`execution.container_id` + deterministic `cs-exec-<id>` if label matches)
+    - Temporal sidecar (`cs-temporal-<id>` if `cybersentinel.execution_id` label matches)
+    - Execution isolated network (`execution.network_id` / `cs-internal-<id>` if label matches)
+    - Broker token revocation and per-execution UDS / temp output directories under `work_dir`
+    """
 
     VERIFIER_ID = "docker-runtime-cleanup-verifier"
 
@@ -317,35 +402,112 @@ class DockerCleanupVerifier:
         self,
         runtime: ContainerRuntime,
         *,
+        broker: ToolLLMBroker | None = None,
+        work_dir: Path | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._runtime = runtime
+        self._broker = broker
+        self._work_dir = work_dir.resolve() if work_dir is not None else None
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
+
+    async def _remove_labeled_container_if_owned(
+        self,
+        container_name: str,
+        execution_id: str,
+    ) -> tuple[bool, str | None]:
+        """Remove `container_name` ONLY if its `cybersentinel.execution_id` label matches."""
+        inspect_labels = getattr(self._runtime, "inspect_container_labels", None)
+        if inspect_labels is None:
+            return True, None
+        labels = await inspect_labels(container_name)
+        if labels is None:
+            return True, None
+        if labels.get("cybersentinel.execution_id") != execution_id:
+            # Foreign or unlabeled container: never touch it.
+            return True, None
+        await self._runtime.stop_and_remove_container(container_name)
+        state = await self._runtime.inspect_container(container_name)
+        if state.error is None and not state.exists:
+            return True, None
+        return (
+            False,
+            f"Owned container '{container_name}' still present (exists={state.exists}, "
+            f"error={state.error})",
+        )
+
+    def _cleanup_execution_fs_dirs(self, execution_id: str) -> list[str]:
+        """Remove execution-scoped broker/egress UDS dirs and temp output dirs under `work_dir`."""
+        if self._work_dir is None:
+            return []
+        errors: list[str] = []
+        for subdir in ("broker_sockets", "egress_sockets", "exec_outputs"):
+            target = (self._work_dir / subdir / execution_id).resolve()
+            try:
+                target.relative_to(self._work_dir)
+            except ValueError:
+                errors.append(f"Refused unsafe cleanup path outside work_dir: {subdir}")
+                continue
+            if target.exists():
+                try:
+                    shutil.rmtree(target)
+                except OSError as exc:
+                    errors.append(f"Failed removing {subdir}/{execution_id}: {exc}")
+        return errors
 
     async def verify_cleanup(
         self,
         execution: AssessmentExecutionRecord,
     ) -> CleanupVerificationReceipt:
         now = self._now_fn().astimezone(UTC)
-        if execution.container_id is None:
+        failures: list[str] = []
+
+        # 1. Always revoke any live Tool LLM Broker leases for this execution.
+        if self._broker is not None:
+            self._broker.revoke_execution_tokens(execution.id)
+
+        # 2. Clean persisted tool container if recorded.
+        if execution.container_id is not None:
+            await self._runtime.stop_and_remove_container(execution.container_id)
+            state = await self._runtime.inspect_container(execution.container_id)
+            if state.error is not None or state.exists:
+                failures.append(
+                    f"container '{execution.container_id}' (exists={state.exists}, "
+                    f"running={state.running}, error={state.error})"
+                )
+
+        # 3. Crash-window orphan recovery: check deterministic tool container & Temporal sidecar
+        #    ONLY when Docker label `cybersentinel.execution_id == execution.id` matches.
+        for det_name in (f"cs-exec-{execution.id}", f"cs-temporal-{execution.id}"):
+            if det_name == execution.container_id:
+                continue
+            ok, err = await self._remove_labeled_container_if_owned(det_name, execution.id)
+            if not ok and err:
+                failures.append(err)
+
+        # 4. Label-verified execution network cleanup.
+        remove_net = getattr(self._runtime, "remove_network_if_labeled", None)
+        if remove_net is not None:
+            net_candidates = {f"cs-internal-{execution.id}"}
+            if execution.network_id:
+                net_candidates.add(execution.network_id)
+            for net_name in sorted(net_candidates):
+                if not await remove_net(net_name, execution.id):
+                    failures.append(f"network '{net_name}' still present")
+
+        # 5. Remove execution-scoped UDS sockets & temp output directories.
+        failures.extend(self._cleanup_execution_fs_dirs(execution.id))
+
+        if not failures:
             return CleanupVerificationReceipt(
                 execution_id=execution.id,
                 cleanup_status=CleanupStatus.VERIFIED,
                 verified_at=now,
                 verifier_id=self.VERIFIER_ID,
-                summary="No container was launched for this execution.",
-            )
-
-        await self._runtime.stop_and_remove_container(execution.container_id)
-        state = await self._runtime.inspect_container(execution.container_id)
-
-        if state.error is None and not state.exists:
-            return CleanupVerificationReceipt(
-                execution_id=execution.id,
-                cleanup_status=CleanupStatus.VERIFIED,
-                verified_at=now,
-                verifier_id=self.VERIFIER_ID,
-                summary=f"Confirmed container '{execution.container_id}' removed.",
+                summary=(
+                    f"Verified cleanup of container, sidecar, network, broker tokens, and "
+                    f"temp paths for execution '{execution.id}'."
+                ),
             )
 
         return CleanupVerificationReceipt(
@@ -353,8 +515,5 @@ class DockerCleanupVerifier:
             cleanup_status=CleanupStatus.FAILED,
             verified_at=now,
             verifier_id=self.VERIFIER_ID,
-            summary=(
-                f"Cleanup verification failed for container '{execution.container_id}': "
-                f"exists={state.exists}, running={state.running}, error={state.error}"
-            ),
+            summary="Cleanup verification failed: " + "; ".join(failures),
         )
