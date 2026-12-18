@@ -7,6 +7,7 @@ provides safe summaries for logging/diagnostics.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -64,6 +65,13 @@ class Settings(BaseSettings):
     # Resource & privacy defaults (ADR-001, ADR-005)
     max_concurrent_assessments: int = Field(default=1, ge=1, le=4)
     external_llm_consent_default: bool = False
+
+    # Bounded DNS resolver configuration (Phase 3B.3 Stage 3)
+    dns_nameservers: Annotated[list[str] | None, NoDecode] = None
+    dns_query_timeout_seconds: float = Field(default=2.0, gt=0.0, le=2.0)
+    dns_total_lifetime_seconds: float = Field(default=5.0, gt=0.0, le=5.0)
+    dns_max_retries: int = Field(default=1, ge=0, le=1)
+    dns_edns_payload_bytes: int = Field(default=1232, ge=512, le=1232)
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -138,6 +146,52 @@ class Settings(BaseSettings):
                 raise ValueError("Wildcard '*' CORS origin is prohibited; specify explicit origins")
         return origins
 
+    @field_validator("dns_nameservers", mode="before")
+    @classmethod
+    def _parse_dns_nameservers(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            if stripped.startswith("["):
+                parsed = json.loads(stripped)
+                if not isinstance(parsed, list):
+                    raise ValueError("dns_nameservers JSON value must be a list")
+                if not parsed:
+                    raise ValueError("dns_nameservers override must not be an empty list")
+                return [str(item) for item in parsed]
+            return stripped.split(",")
+        if isinstance(value, (list, tuple)):
+            if not value:
+                raise ValueError("dns_nameservers override must not be empty")
+            return list(value)
+        raise ValueError("dns_nameservers must be a list or comma-separated string of IP addresses")
+
+    @field_validator("dns_nameservers")
+    @classmethod
+    def _validate_dns_nameservers(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        validated: list[str] = []
+        for raw_ns in value:
+            if not isinstance(raw_ns, str):
+                raise ValueError("Each DNS nameserver must be a string IP address")
+            cleaned = raw_ns.strip()
+            if not cleaned or "%" in cleaned or "/" in cleaned:
+                raise ValueError("DNS nameserver entries must not be blank or contain zone/prefix")
+            try:
+                addr = ipaddress.ip_address(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    "Each DNS nameserver override must be a valid IPv4 or IPv6 address"
+                ) from exc
+            validated.append(addr.compressed)
+        if not validated:
+            raise ValueError("dns_nameservers override must contain at least one valid IP")
+        return validated
+
     @property
     def is_sqlite(self) -> bool:
         """Return True if the configured database URL targets SQLite."""
@@ -162,6 +216,9 @@ class Settings(BaseSettings):
             "max_concurrent_assessments": self.max_concurrent_assessments,
             "external_llm_consent_default": self.external_llm_consent_default,
             "cors_origins_count": len(self.cors_origins),
+            "dns_nameservers_override_configured": self.dns_nameservers is not None,
+            "dns_query_timeout_seconds": self.dns_query_timeout_seconds,
+            "dns_total_lifetime_seconds": self.dns_total_lifetime_seconds,
         }
 
 
