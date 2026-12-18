@@ -17,6 +17,7 @@ from app.db.models import (  # noqa: F401 — ensure model metadata loads
     AuditEventModel,
     AuthorizationRecordModel,
     EngagementModel,
+    PolicySnapshotModel,
     ScopeExclusionModel,
     TargetModel,
 )

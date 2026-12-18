@@ -66,3 +66,60 @@ class ScopeExclusionModel(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
+class PolicySnapshotModel(Base):
+    """Append-only, immutable policy snapshot bound to an engagement and target (Phase 3B.4)."""
+
+    __tablename__ = "policy_snapshots"
+    __table_args__ = (
+        CheckConstraint(
+            "length(sha256_digest) = 64",
+            name="valid_sha256_digest_length",
+        ),
+        CheckConstraint(
+            "decision_outcome IN ('allow', 'deny', 'indeterminate')",
+            name="valid_decision_outcome",
+        ),
+        CheckConstraint(
+            "checkpoint IN ('assessment_create', 'pre_execution', 'redirect_hop')",
+            name="valid_checkpoint",
+        ),
+        Index("ix_policy_snapshots_engagement_captured", "engagement_id", "captured_at"),
+        Index("ix_policy_snapshots_target_captured", "target_id", "captured_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid4()),
+    )
+    engagement_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("engagements.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    target_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("targets.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    checkpoint: Mapped[str] = mapped_column(String(32), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    policy_engine_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    scope_matcher_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    address_classifier_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    dns_policy_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    resolver_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    decision_outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    allows_execution: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=text("0"),
+    )
+    canonical_json: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    captured_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
