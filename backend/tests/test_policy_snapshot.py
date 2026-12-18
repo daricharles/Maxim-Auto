@@ -16,6 +16,7 @@ from app.domain.dns_policy import (
     DNSRecordType,
     DNSValidationStatus,
     RawAddressAnswer,
+    RawCNAMEHop,
     evaluate_dns_resolution,
 )
 from app.domain.engagements import (
@@ -603,3 +604,171 @@ def test_l2_timestamp_timezone_and_dns_context_schema_validation() -> None:
         },
     }
     assert _verify_mutated(fc_dns) is SnapshotVerificationStatus.VALID
+
+
+def test_3b51_cross_section_dns_versions_nested_collections_and_expiry_arithmetic() -> None:
+    """Phase 3B.5.1 (A, B, C): cross-section DNS versions, nested entries, expiry arithmetic."""
+    eng, t1, auths, targets, excls, decision = _sample_fixtures()
+    dns_valid = evaluate_dns_resolution(
+        engagement_id=ENG_ID,
+        target_id=TGT_ID,
+        authorized_hostname="app.example.com",
+        cname_hops=[RawCNAMEHop(alias="app.example.com", target="edge.example.net", ttl=45)],
+        a_status=DNSFamilyQueryStatus.OK,
+        aaaa_status=DNSFamilyQueryStatus.NO_ANSWER,
+        answers=[RawAddressAnswer(DNSRecordType.A, "93.184.216.34", 45, "edge.example.net")],
+        resolved_at=NOW,
+        monotonic_resolved_at=MONO,
+        resolver_version="dnspython-1.0.0",
+    )
+    p_dns = build_snapshot_payload(
+        snapshot_id=SNAP_ID,
+        engagement=eng,
+        target=t1,
+        authorizations=auths,
+        inclusion_targets=targets,
+        exclusions=excls,
+        decision=decision,
+        dns_validation=dns_valid,
+        captured_at=NOW,
+    )
+    p_nodns = build_snapshot_payload(
+        snapshot_id=SNAP_ID,
+        engagement=eng,
+        target=t1,
+        authorizations=auths,
+        inclusion_targets=targets,
+        exclusions=excls,
+        decision=decision,
+        dns_validation=None,
+        captured_at=NOW,
+    )
+
+    def _verify_mutated(mutated: dict[str, Any]) -> SnapshotVerificationStatus:
+        b = canonicalize_snapshot_payload(mutated)
+        return verify_policy_snapshot(b, compute_snapshot_sha256(b)).status
+
+    # Baseline valid snapshots pass (with CNAME chain + pins + resolved addresses)
+    assert _verify_mutated(p_dns) is SnapshotVerificationStatus.VALID
+    assert _verify_mutated(p_nodns) is SnapshotVerificationStatus.VALID
+
+    # A1. DNS policy-version mismatch between dns_context and policy_decision -> INVALID_CONTENT
+    pol_ver_mismatch = {
+        **p_dns,
+        "policy_decision": {**p_dns["policy_decision"], "dns_policy_version": "0.9.0"},
+    }
+    assert _verify_mutated(pol_ver_mismatch) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # A2. Resolver-version mismatch between dns_context and policy_decision -> INVALID_CONTENT
+    res_ver_mismatch = {
+        **p_dns,
+        "policy_decision": {**p_dns["policy_decision"], "resolver_version": "other-resolver"},
+    }
+    assert _verify_mutated(res_ver_mismatch) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # A3. Non-applicable dns_context with non-null decision DNS versions -> INVALID_CONTENT
+    nodns_with_pol_ver = {
+        **p_nodns,
+        "policy_decision": {**p_nodns["policy_decision"], "dns_policy_version": "1.0.0"},
+    }
+    assert _verify_mutated(nodns_with_pol_ver) is SnapshotVerificationStatus.INVALID_CONTENT
+    nodns_with_res_ver = {
+        **p_nodns,
+        "policy_decision": {**p_nodns["policy_decision"], "resolver_version": "dnspython-1.0.0"},
+    }
+    assert _verify_mutated(nodns_with_res_ver) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # B1. Malformed pinned_destinations (bad IP, wrong family, wrong host, duplicate pin)
+    pin0 = p_dns["dns_context"]["pinned_destinations"][0]
+    for bad_pin in (
+        {**pin0, "pinned_ip": "not-an-ip"},
+        {**pin0, "address_family": "ipv6"},  # family disagrees with IPv4
+        {**pin0, "hostname": "other.example.com"},
+        {**pin0, "hostname": "APP.EXAMPLE.COM"},  # non-canonical
+    ):
+        mut = {**p_dns, "dns_context": {**p_dns["dns_context"], "pinned_destinations": [bad_pin]}}
+        assert _verify_mutated(mut) is SnapshotVerificationStatus.INVALID_CONTENT
+    dup_pins = {
+        **p_dns,
+        "dns_context": {**p_dns["dns_context"], "pinned_destinations": [pin0, pin0]},
+    }
+    assert _verify_mutated(dup_pins) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # B2. Invalid resolved_addresses (bad IP, A/IPv6 family mismatch, zero TTL, mapped A)
+    addr0 = p_dns["dns_context"]["resolved_addresses"][0]
+    for bad_addr in (
+        {**addr0, "ip": "999.999.999.999"},
+        {**addr0, "address_family": "ipv6"},
+        {**addr0, "record_type": "AAAA", "was_ipv4_mapped": False},
+        {**addr0, "was_ipv4_mapped": True},  # A record cannot be ipv4-mapped
+        {**addr0, "raw_ttl": 0},
+    ):
+        mut = {**p_dns, "dns_context": {**p_dns["dns_context"], "resolved_addresses": [bad_addr]}}
+        assert _verify_mutated(mut) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # B3. Malformed cname_chain (non-canonical, self-reference, zero TTL, missing key)
+    hop0 = p_dns["dns_context"]["cname_chain"][0]
+    for bad_hop in (
+        {**hop0, "alias": "APP.EXAMPLE.COM"},
+        {**hop0, "target": hop0["alias"]},
+        {**hop0, "ttl": 0},
+        {"alias": hop0["alias"], "target": hop0["target"]},
+    ):
+        mut = {**p_dns, "dns_context": {**p_dns["dns_context"], "cname_chain": [bad_hop]}}
+        assert _verify_mutated(mut) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # B4. Invalid inclusion_targets (non-canonical value, invalid type, bad UUID)
+    inc0 = p_nodns["scope_context"]["inclusion_targets"][0]
+    for bad_inc in (
+        {**inc0, "canonical_value": "APP.EXAMPLE.COM"},
+        {**inc0, "target_type": "unknown"},
+        {**inc0, "id": "not-a-uuid"},
+    ):
+        mut = {
+            **p_nodns,
+            "scope_context": {**p_nodns["scope_context"], "inclusion_targets": [bad_inc]},
+        }
+        assert _verify_mutated(mut) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # B5. Invalid exclusions (include_subdomains=True on IP, non-canonical, int bool)
+    exc0 = p_nodns["scope_context"]["exclusions"][0]
+    for bad_exc in (
+        {
+            **exc0,
+            "exclusion_type": "ip",
+            "canonical_value": "93.184.216.34",
+            "include_subdomains": True,
+        },
+        {**exc0, "canonical_value": "ADMIN.EXAMPLE.COM"},
+        {**exc0, "include_subdomains": 1},
+    ):
+        mut = {
+            **p_nodns,
+            "scope_context": {**p_nodns["scope_context"], "exclusions": [bad_exc]},
+        }
+        assert _verify_mutated(mut) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # C1. Invalid DNS expiry arithmetic (expires_at != resolved_at + effective_ttl_seconds)
+    wrong_expiry = (NOW + timedelta(seconds=99)).isoformat()
+    bad_exp_ctx = {
+        **p_dns,
+        "dns_context": {
+            **p_dns["dns_context"],
+            "expires_at": wrong_expiry,
+            "pinned_destinations": [{**pin0, "expires_at": wrong_expiry}],
+        },
+    }
+    assert _verify_mutated(bad_exp_ctx) is SnapshotVerificationStatus.INVALID_CONTENT
+
+    # C2. Monotonic diagnostic value is strictly diagnostic, never an operational deadline:
+    # verify_policy_snapshot returns allows_execution=False regardless of monotonic_expires_at.
+    huge_mono = {
+        **p_dns,
+        "dns_context": {**p_dns["dns_context"], "monotonic_expires_at_diagnostic": 1e12},
+    }
+    res_mono = verify_policy_snapshot(
+        canonicalize_snapshot_payload(huge_mono),
+        compute_snapshot_sha256(canonicalize_snapshot_payload(huge_mono)),
+    )
+    assert res_mono.status is SnapshotVerificationStatus.VALID
+    assert res_mono.allows_execution is False

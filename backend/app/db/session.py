@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import Settings
+from app.core.exceptions import ValidationAppError
 
 logger = logging.getLogger(__name__)
 
@@ -149,3 +150,44 @@ class DatabaseManager:
         """Close pooled database connections cleanly on shutdown."""
         logger.info("Disposing database engine")
         await self._engine.dispose()
+
+
+def _extract_sqlalchemy_session(component: Any) -> AsyncSession | None:
+    """Return the underlying SQLAlchemy `AsyncSession` if `component` wraps one."""
+    if component is None:
+        return None
+    if isinstance(component, AsyncSession):
+        return component
+    direct_session = getattr(component, "_session", None)
+    if isinstance(direct_session, AsyncSession):
+        return direct_session
+    repo = getattr(component, "_repository", None)
+    if repo is not None:
+        repo_session = getattr(repo, "_session", None)
+        if isinstance(repo_session, AsyncSession):
+            return repo_session
+    return None
+
+
+def assert_shared_sqlalchemy_session(
+    *repositories_and_services: Any,
+    owner: str = "Service",
+) -> None:
+    """Verify all supplied SQLAlchemy-backed repositories/services share one `AsyncSession`.
+
+    Non-SQLAlchemy test doubles (components without an `AsyncSession`) are skipped so unit
+    testability is preserved. Any two SQLAlchemy-backed components bound to distinct
+    `AsyncSession` instances fail closed immediately during service construction.
+    """
+    seen_session: AsyncSession | None = None
+    for component in repositories_and_services:
+        session = _extract_sqlalchemy_session(component)
+        if session is None:
+            continue
+        if seen_session is None:
+            seen_session = session
+        elif session is not seen_session:
+            raise ValidationAppError(
+                f"{owner} requires all SQLAlchemy-backed repositories and services "
+                "to share the same AsyncSession."
+            )

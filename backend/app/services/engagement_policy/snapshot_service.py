@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from app.core.exceptions import NotFoundError, ValidationAppError
+from app.db.session import assert_shared_sqlalchemy_session
 from app.domain.address_policy import ADDRESS_CLASSIFIER_VERSION
 from app.domain.audit import AuditOutcome
 from app.domain.dns_policy import (
@@ -72,23 +73,20 @@ class PolicySnapshotService:
     ) -> None:
         """Initialize `PolicySnapshotService`.
 
-        Shared-session invariant: when `audit_service` is supplied alongside SQLAlchemy
-        repositories, `snapshot_repository` and `audit_service`'s underlying repository
-        MUST share the same `AsyncSession` for atomic commit/rollback.
+        Shared-session invariant: all SQLAlchemy-backed repositories (`snapshot_repository`,
+        `engagement_repository`, `target_repository`, `authorization_repository`,
+        `exclusion_repository`) and `audit_service` MUST share the same `AsyncSession`
+        for consistent reads and atomic commit/rollback.
         """
-        if audit_service is not None:
-            snap_session = getattr(snapshot_repository, "_session", None)
-            audit_repo = getattr(audit_service, "_repository", None)
-            audit_session = getattr(audit_repo, "_session", None)
-            if (
-                snap_session is not None
-                and audit_session is not None
-                and snap_session is not audit_session
-            ):
-                raise ValidationAppError(
-                    "PolicySnapshotService requires snapshot_repository and audit_service "
-                    "to share the same AsyncSession."
-                )
+        assert_shared_sqlalchemy_session(
+            snapshot_repository,
+            engagement_repository,
+            target_repository,
+            authorization_repository,
+            exclusion_repository,
+            audit_service,
+            owner="PolicySnapshotService",
+        )
 
         self._snapshot_repository = snapshot_repository
         self._engagement_repository = engagement_repository
@@ -107,12 +105,22 @@ class PolicySnapshotService:
         target_id: str,
         decision: PolicyDecision | None = None,
         dns_validation: DNSValidationResult | None = None,
+        expected_resolver_version: str | None = None,
         checkpoint: PolicyCheckpoint | None = None,
         snapshot_id: str | None = None,
         actor: str = "local_user",
         source: str = "policy_service",
+        commit: bool = True,
     ) -> StoredPolicySnapshot:
-        """Authoritatively evaluate policy and persist an immutable snapshot atomically."""
+        """Authoritatively evaluate policy and persist an immutable snapshot.
+
+        Transaction ownership:
+        - `commit=True` (default): `PolicySnapshotService` owns the transaction; it commits
+          snapshot + audit event atomically and rolls back on any error.
+        - `commit=False`: the caller (e.g., an enclosing checkpoint orchestrator) owns the
+          shared `AsyncSession` transaction; this method flushes snapshot and audit rows
+          without committing implicitly and propagates exceptions to the caller for rollback.
+        """
         engagement = await self._engagement_repository.get_by_id(engagement_id)
         if engagement is None:
             raise NotFoundError("Engagement not found.")
@@ -183,6 +191,7 @@ class PolicySnapshotService:
                 monotonic_now=self._monotonic_fn(),
                 expected_dns_policy_version=DNS_POLICY_VERSION,
                 expected_classifier_version=ADDRESS_CLASSIFIER_VERSION,
+                expected_resolver_version=expected_resolver_version,
             )
             if PolicyReasonCode.DNS_CONTEXT_MISMATCH in verified_dns.reason_codes:
                 raise ValidationAppError(
@@ -259,9 +268,11 @@ class PolicySnapshotService:
                     commit=False,
                 )
 
-            await self._snapshot_repository.commit()
+            if commit:
+                await self._snapshot_repository.commit()
         except Exception:
-            await self._snapshot_repository.rollback()
+            if commit:
+                await self._snapshot_repository.rollback()
             raise
 
         logger.info(

@@ -24,6 +24,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.core.exceptions import NotFoundError, ValidationAppError
+from app.db.session import assert_shared_sqlalchemy_session
 from app.domain.address_policy import ADDRESS_CLASSIFIER_VERSION
 from app.domain.audit import AuditOutcome
 from app.domain.dns_policy import (
@@ -84,24 +85,17 @@ class DNSValidator:
     ) -> None:
         """Initialize `DNSValidator`.
 
-        Shared-session invariant: when `audit_service` is supplied alongside SQLAlchemy
-        repositories, `engagement_repository` and `audit_service`'s underlying repository
-        MUST share the same `AsyncSession` so audit persistence commits and rolls back
-        atomically on one transaction.
+        Shared-session invariant: all SQLAlchemy-backed repositories (`engagement_repository`,
+        `target_repository`, `exclusion_repository`) and `audit_service` MUST share the same
+        `AsyncSession` so reads and audit persistence operate on one consistent transaction.
         """
-        if audit_service is not None:
-            eng_session = getattr(engagement_repository, "_session", None)
-            audit_repo = getattr(audit_service, "_repository", None)
-            audit_session = getattr(audit_repo, "_session", None)
-            if (
-                eng_session is not None
-                and audit_session is not None
-                and eng_session is not audit_session
-            ):
-                raise ValidationAppError(
-                    "DNSValidator requires engagement_repository and audit_service to share "
-                    "the same AsyncSession."
-                )
+        assert_shared_sqlalchemy_session(
+            engagement_repository,
+            target_repository,
+            exclusion_repository,
+            audit_service,
+            owner="DNSValidator",
+        )
 
         self._engagement_repository = engagement_repository
         self._target_repository = target_repository

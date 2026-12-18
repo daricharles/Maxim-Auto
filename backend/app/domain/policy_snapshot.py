@@ -14,20 +14,29 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
 from app.core.exceptions import ValidationAppError
-from app.domain.address_policy import ADDRESS_CLASSIFIER_VERSION
+from app.domain.address_policy import (
+    ADDRESS_CLASSIFIER_VERSION,
+    AddressCategory,
+    AddressFamily,
+    AddressPolicyTier,
+    normalize_ip_address,
+)
 from app.domain.dns_policy import (
     DNS_POLICY_VERSION,
+    MAX_PIN_TTL_SECONDS,
+    DNSRecordType,
     DNSValidationResult,
     DNSValidationStatus,
 )
@@ -48,6 +57,7 @@ from app.domain.policy import (
     ScopeExclusionRecord,
 )
 from app.domain.scope_matcher import SCOPE_MATCHER_VERSION
+from app.domain.target_canonicalizer import canonicalize_hostname, canonicalize_target_value
 
 SNAPSHOT_SCHEMA_VERSION_CURRENT = "1.0"
 SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS: frozenset[str] = frozenset({SNAPSHOT_SCHEMA_VERSION_CURRENT})
@@ -497,6 +507,14 @@ def _validate_v1_0_schema(payload: dict[str, Any]) -> tuple[bool, str]:
         ):
             return False, "scope_context must contain lists."
 
+        incl_ok, incl_msg = _validate_v1_0_inclusion_targets(scope_ctx["inclusion_targets"])
+        if not incl_ok:
+            return False, incl_msg
+
+        excl_ok, excl_msg = _validate_v1_0_exclusions(scope_ctx["exclusions"])
+        if not excl_ok:
+            return False, excl_msg
+
         dns_ok, dns_msg = _validate_v1_0_dns_context(dns_ctx)
         if not dns_ok:
             return False, dns_msg
@@ -512,9 +530,268 @@ def _validate_v1_0_schema(payload: dict[str, Any]) -> tuple[bool, str]:
             decision.get("evaluated_at"),
             field_name="policy_decision.evaluated_at",
         )
+
+        # Cross-section DNS version consistency (Phase 3B.5.1)
+        if dns_ctx["applicable"]:
+            if decision.get("dns_policy_version") != dns_ctx["dns_policy_version"]:
+                return (
+                    False,
+                    "policy_decision.dns_policy_version must match dns_context.dns_policy_version.",
+                )
+            if decision.get("resolver_version") != dns_ctx["resolver_version"]:
+                return (
+                    False,
+                    "policy_decision.resolver_version must match dns_context.resolver_version.",
+                )
+        else:
+            if decision.get("dns_policy_version") is not None:
+                return (
+                    False,
+                    "policy_decision.dns_policy_version must be null when DNS is not applicable.",
+                )
+            if decision.get("resolver_version") is not None:
+                return (
+                    False,
+                    "policy_decision.resolver_version must be null when DNS is not applicable.",
+                )
     except (ValueError, TypeError, ValidationAppError):
         return False, "Snapshot content failed domain invariant validation."
 
+    return True, "ok"
+
+
+def _validate_v1_0_inclusion_targets(items: list[Any]) -> tuple[bool, str]:
+    """Validate each persisted entry in `scope_context.inclusion_targets`."""
+    required_keys = {"id", "target_type", "canonical_value"}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return False, f"scope_context.inclusion_targets[{idx}] must be a JSON object."
+        if set(item.keys()) != required_keys:
+            return (
+                False,
+                f"scope_context.inclusion_targets[{idx}] has invalid keys.",
+            )
+        try:
+            _validate_uuid_str(item["id"], field_name=f"inclusion_targets[{idx}].id")
+            tt = TargetType(item["target_type"])
+            val = item["canonical_value"]
+            if not isinstance(val, str) or not val.strip():
+                return False, f"inclusion_targets[{idx}].canonical_value must be non-empty."
+            if canonicalize_target_value(tt, val) != val:
+                return False, f"inclusion_targets[{idx}].canonical_value is not canonical."
+        except (ValueError, TypeError, ValidationAppError):
+            return False, f"scope_context.inclusion_targets[{idx}] failed validation."
+    return True, "ok"
+
+
+def _validate_v1_0_exclusions(items: list[Any]) -> tuple[bool, str]:
+    """Validate each persisted entry in `scope_context.exclusions`."""
+    required_keys = {"id", "exclusion_type", "canonical_value", "include_subdomains"}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return False, f"scope_context.exclusions[{idx}] must be a JSON object."
+        if set(item.keys()) != required_keys:
+            return False, f"scope_context.exclusions[{idx}] has invalid keys."
+        if type(item["include_subdomains"]) is not bool:
+            return False, f"scope_context.exclusions[{idx}].include_subdomains must be boolean."
+        try:
+            _validate_uuid_str(item["id"], field_name=f"exclusions[{idx}].id")
+            et = TargetType(item["exclusion_type"])
+            if et is not TargetType.HOSTNAME and item["include_subdomains"]:
+                return (
+                    False,
+                    f"scope_context.exclusions[{idx}].include_subdomains requires hostname type.",
+                )
+            val = item["canonical_value"]
+            if not isinstance(val, str) or not val.strip():
+                return False, f"exclusions[{idx}].canonical_value must be non-empty."
+            if canonicalize_target_value(et, val) != val:
+                return False, f"exclusions[{idx}].canonical_value is not canonical."
+        except (ValueError, TypeError, ValidationAppError):
+            return False, f"scope_context.exclusions[{idx}] failed validation."
+    return True, "ok"
+
+
+def _validate_v1_0_cname_chain(items: list[Any]) -> tuple[bool, str]:
+    """Validate each persisted entry in `dns_context.cname_chain`."""
+    required_keys = {"alias", "target", "ttl"}
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return False, f"dns_context.cname_chain[{idx}] must be a JSON object."
+        if set(item.keys()) != required_keys:
+            return False, f"dns_context.cname_chain[{idx}] has invalid keys."
+        alias = item["alias"]
+        target = item["target"]
+        ttl = item["ttl"]
+        if type(ttl) is not int or ttl <= 0:
+            return False, f"dns_context.cname_chain[{idx}].ttl must be a positive integer."
+        if not isinstance(alias, str) or not isinstance(target, str):
+            return False, f"dns_context.cname_chain[{idx}] hostnames must be strings."
+        try:
+            if canonicalize_hostname(alias) != alias or canonicalize_hostname(target) != target:
+                return False, f"dns_context.cname_chain[{idx}] hostnames must be canonical."
+        except ValidationAppError:
+            return False, f"dns_context.cname_chain[{idx}] contains invalid hostname."
+        if alias == target:
+            return False, f"dns_context.cname_chain[{idx}] must not self-reference."
+    return True, "ok"
+
+
+def _validate_v1_0_resolved_addresses(items: list[Any]) -> tuple[bool, str]:
+    """Validate each persisted entry in `dns_context.resolved_addresses`."""
+    required_keys = {
+        "ip",
+        "record_type",
+        "raw_ttl",
+        "address_family",
+        "tier",
+        "category",
+        "was_ipv4_mapped",
+    }
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return False, f"dns_context.resolved_addresses[{idx}] must be a JSON object."
+        if set(item.keys()) != required_keys:
+            return False, f"dns_context.resolved_addresses[{idx}] has invalid keys."
+        raw_ttl = item["raw_ttl"]
+        if type(raw_ttl) is not int or raw_ttl <= 0:
+            return (
+                False,
+                f"dns_context.resolved_addresses[{idx}].raw_ttl must be a positive integer.",
+            )
+        was_mapped = item["was_ipv4_mapped"]
+        if type(was_mapped) is not bool:
+            return (
+                False,
+                f"dns_context.resolved_addresses[{idx}].was_ipv4_mapped must be boolean.",
+            )
+        ip_val = item["ip"]
+        if not isinstance(ip_val, str) or not ip_val.strip():
+            return False, f"dns_context.resolved_addresses[{idx}].ip must be a non-empty string."
+        try:
+            rec_type = DNSRecordType(item["record_type"])
+            if rec_type not in (DNSRecordType.A, DNSRecordType.AAAA):
+                return (
+                    False,
+                    f"dns_context.resolved_addresses[{idx}].record_type must be A or AAAA.",
+                )
+            family = AddressFamily(item["address_family"])
+            AddressPolicyTier(item["tier"])
+            AddressCategory(item["category"])
+            norm_ip, _ = normalize_ip_address(ip_val)
+        except (ValueError, TypeError, ValidationAppError):
+            return False, f"dns_context.resolved_addresses[{idx}] failed validation."
+        if ip_val != norm_ip.compressed:
+            return False, f"dns_context.resolved_addresses[{idx}].ip is not canonical."
+        actual_family = (
+            AddressFamily.IPV4 if isinstance(norm_ip, ipaddress.IPv4Address) else AddressFamily.IPV6
+        )
+        if family is not actual_family:
+            return (
+                False,
+                f"dns_context.resolved_addresses[{idx}].address_family disagrees with ip.",
+            )
+        if rec_type is DNSRecordType.A and (family is not AddressFamily.IPV4 or was_mapped):
+            return (
+                False,
+                f"dns_context.resolved_addresses[{idx}] A record must be non-mapped IPv4.",
+            )
+        if rec_type is DNSRecordType.AAAA:
+            if was_mapped and family is not AddressFamily.IPV4:
+                return (
+                    False,
+                    f"dns_context.resolved_addresses[{idx}] mapped AAAA must normalize to IPv4.",
+                )
+            if not was_mapped and family is not AddressFamily.IPV6:
+                return (
+                    False,
+                    f"dns_context.resolved_addresses[{idx}] non-mapped AAAA must be IPv6.",
+                )
+    return True, "ok"
+
+
+def _validate_v1_0_pinned_destinations(
+    items: list[Any],
+    *,
+    authorized_hostname: str,
+    expected_ttl: int,
+    expected_resolved_at: datetime,
+    expected_expires_at: datetime,
+) -> tuple[bool, str]:
+    """Validate each persisted entry in `dns_context.pinned_destinations`."""
+    required_keys = {
+        "hostname",
+        "pinned_ip",
+        "address_family",
+        "effective_ttl_seconds",
+        "resolved_at",
+        "expires_at",
+    }
+    seen_pins: set[tuple[str, str, str]] = set()
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return False, f"dns_context.pinned_destinations[{idx}] must be a JSON object."
+        if set(item.keys()) != required_keys:
+            return False, f"dns_context.pinned_destinations[{idx}] has invalid keys."
+        host = item["hostname"]
+        ip_val = item["pinned_ip"]
+        ttl = item["effective_ttl_seconds"]
+        if not isinstance(host, str) or not isinstance(ip_val, str):
+            return False, f"dns_context.pinned_destinations[{idx}] host/ip must be strings."
+        if type(ttl) is not int or ttl < 1 or ttl > MAX_PIN_TTL_SECONDS:
+            return (
+                False,
+                f"dns_context.pinned_destinations[{idx}].effective_ttl_seconds is invalid.",
+            )
+        try:
+            if canonicalize_hostname(host) != host or host != authorized_hostname:
+                return (
+                    False,
+                    f"dns_context.pinned_destinations[{idx}].hostname mismatches authorized host.",
+                )
+            norm_ip, _ = normalize_ip_address(ip_val)
+            if ip_val != norm_ip.compressed:
+                return False, f"dns_context.pinned_destinations[{idx}].pinned_ip is not canonical."
+            family = AddressFamily(item["address_family"])
+            actual_family = (
+                AddressFamily.IPV4
+                if isinstance(norm_ip, ipaddress.IPv4Address)
+                else AddressFamily.IPV6
+            )
+            if family is not actual_family:
+                return (
+                    False,
+                    f"dns_context.pinned_destinations[{idx}].address_family mismatches pinned_ip.",
+                )
+            pin_resolved = _parse_tz_aware_iso(
+                item["resolved_at"],
+                field_name=f"pinned_destinations[{idx}].resolved_at",
+            )
+            pin_expires = _parse_tz_aware_iso(
+                item["expires_at"],
+                field_name=f"pinned_destinations[{idx}].expires_at",
+            )
+        except (ValueError, TypeError, ValidationAppError):
+            return False, f"dns_context.pinned_destinations[{idx}] failed validation."
+
+        if pin_expires.astimezone(UTC) != pin_resolved.astimezone(UTC) + timedelta(seconds=ttl):
+            return (
+                False,
+                f"dns_context.pinned_destinations[{idx}] expires_at mismatches resolved_at + ttl.",
+            )
+        if (
+            ttl != expected_ttl
+            or pin_resolved.astimezone(UTC) != expected_resolved_at.astimezone(UTC)
+            or pin_expires.astimezone(UTC) != expected_expires_at.astimezone(UTC)
+        ):
+            return (
+                False,
+                f"dns_context.pinned_destinations[{idx}] timestamps/TTL disagree with dns_context.",
+            )
+        pin_key = (host, ip_val, family.value)
+        if pin_key in seen_pins:
+            return False, f"dns_context.pinned_destinations[{idx}] is a duplicate pin."
+        seen_pins.add(pin_key)
     return True, "ok"
 
 
@@ -606,8 +883,28 @@ def _validate_v1_0_dns_context(dns_ctx: dict[str, Any]) -> tuple[bool, str]:
             return False, "Applicable dns_context.reason_codes contains an invalid reason code."
 
     try:
-        _parse_tz_aware_iso(dns_ctx.get("resolved_at"), field_name="dns_context.resolved_at")
-        _parse_optional_tz_aware_iso(dns_ctx.get("expires_at"), field_name="dns_context.expires_at")
+        if canonicalize_hostname(dns_ctx["authorized_hostname"]) != dns_ctx["authorized_hostname"]:
+            return False, "Applicable dns_context.authorized_hostname must be canonical."
+    except ValidationAppError:
+        return False, "Applicable dns_context.authorized_hostname is invalid."
+
+    cname_ok, cname_msg = _validate_v1_0_cname_chain(dns_ctx["cname_chain"])
+    if not cname_ok:
+        return False, cname_msg
+
+    addr_ok, addr_msg = _validate_v1_0_resolved_addresses(dns_ctx["resolved_addresses"])
+    if not addr_ok:
+        return False, addr_msg
+
+    try:
+        resolved_dt = _parse_tz_aware_iso(
+            dns_ctx.get("resolved_at"),
+            field_name="dns_context.resolved_at",
+        )
+        expires_dt = _parse_optional_tz_aware_iso(
+            dns_ctx.get("expires_at"),
+            field_name="dns_context.expires_at",
+        )
     except ValidationAppError:
         return False, "Applicable dns_context timestamps must be timezone-aware ISO-8601."
 
@@ -625,14 +922,28 @@ def _validate_v1_0_dns_context(dns_ctx: dict[str, Any]) -> tuple[bool, str]:
     if dns_status is DNSValidationStatus.VALID:
         if len(pins) < 1:
             return False, "Valid dns_context must include at least one pinned destination."
-        if type(ttl) is not int or ttl < 1 or ttl > 60:
+        if type(ttl) is not int or ttl < 1 or ttl > MAX_PIN_TTL_SECONDS:
             return False, "Valid dns_context.effective_ttl_seconds must be an int in 1..60."
-        if dns_ctx.get("expires_at") is None:
+        if expires_dt is None:
             return False, "Valid dns_context must include a timezone-aware expires_at."
+        if expires_dt.astimezone(UTC) != resolved_dt.astimezone(UTC) + timedelta(seconds=ttl):
+            return (
+                False,
+                "Valid dns_context.expires_at must equal resolved_at + effective_ttl_seconds.",
+            )
+        pins_ok, pins_msg = _validate_v1_0_pinned_destinations(
+            pins,
+            authorized_hostname=dns_ctx["authorized_hostname"],
+            expected_ttl=ttl,
+            expected_resolved_at=resolved_dt,
+            expected_expires_at=expires_dt,
+        )
+        if not pins_ok:
+            return False, pins_msg
     else:
         if pins != []:
             return False, "Non-valid dns_context must not include pinned destinations."
-        if ttl is not None and (type(ttl) is not int or ttl < 1 or ttl > 60):
+        if ttl is not None and (type(ttl) is not int or ttl < 1 or ttl > MAX_PIN_TTL_SECONDS):
             return False, "dns_context.effective_ttl_seconds must be null or an int in 1..60."
 
     return True, "ok"

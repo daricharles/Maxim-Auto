@@ -138,7 +138,8 @@ class SQLAlchemyPolicySnapshotRepository:
             else:
                 await self._session.flush()
         except IntegrityError as exc:
-            await self._session.rollback()
+            if commit:
+                await self._session.rollback()
             raise ConflictError(
                 "Policy snapshot with this ID already exists or violates referential integrity."
             ) from exc

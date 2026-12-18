@@ -31,6 +31,7 @@ from app.repositories.target_repository import SQLAlchemyTargetRepository
 from app.services.audit_service import AuditService
 from app.services.authorization_service import AuthorizationService
 from app.services.engagement_policy.dns_resolver import DnspythonResolver
+from app.services.engagement_policy.dns_validator import DNSValidator
 from app.services.engagement_policy.evaluator import EngagementPolicyEvaluator
 from app.services.engagement_policy.snapshot_service import PolicySnapshotService
 from app.services.engagement_service import EngagementService
@@ -516,3 +517,315 @@ async def test_l1_sqlite_trigger_rejects_cross_engagement_snapshot_target_insert
                 },
             )
             await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_3b51_shared_session_enforcement_for_snapshot_service_and_dns_validator(
+    migrated_db_manager: DatabaseManager,
+) -> None:
+    """Phase 3B.5.1 (D): Every SQLAlchemy dependency must share the same AsyncSession."""
+    async with migrated_db_manager.session() as s1, migrated_db_manager.session() as s2:
+        # 1. All dependencies on s1 -> construction succeeds
+        PolicySnapshotService(
+            SQLAlchemyPolicySnapshotRepository(s1),
+            SQLAlchemyEngagementRepository(s1),
+            SQLAlchemyTargetRepository(s1),
+            SQLAlchemyAuthorizationRepository(s1),
+            SQLAlchemyScopeExclusionRepository(s1),
+            audit_service=AuditService(SQLAlchemyAuditRepository(s1)),
+        )
+        DNSValidator(
+            SQLAlchemyEngagementRepository(s1),
+            SQLAlchemyTargetRepository(s1),
+            SQLAlchemyScopeExclusionRepository(s1),
+            dns_client=DnspythonResolver(),
+            audit_service=AuditService(SQLAlchemyAuditRepository(s1)),
+        )
+
+        # 2. Mismatched session on ANY of PolicySnapshotService's 6 dependencies fails closed
+        for mismatch_idx in range(6):
+            sessions = [s1] * 6
+            sessions[mismatch_idx] = s2
+            with pytest.raises(ValidationAppError, match="share the same AsyncSession"):
+                PolicySnapshotService(
+                    SQLAlchemyPolicySnapshotRepository(sessions[0]),
+                    SQLAlchemyEngagementRepository(sessions[1]),
+                    SQLAlchemyTargetRepository(sessions[2]),
+                    SQLAlchemyAuthorizationRepository(sessions[3]),
+                    SQLAlchemyScopeExclusionRepository(sessions[4]),
+                    audit_service=AuditService(SQLAlchemyAuditRepository(sessions[5])),
+                )
+
+        # 3. Mismatched session on ANY of DNSValidator's 4 dependencies fails closed
+        for mismatch_idx in range(4):
+            sessions = [s1] * 4
+            sessions[mismatch_idx] = s2
+            with pytest.raises(ValidationAppError, match="share the same AsyncSession"):
+                DNSValidator(
+                    SQLAlchemyEngagementRepository(sessions[0]),
+                    SQLAlchemyTargetRepository(sessions[1]),
+                    SQLAlchemyScopeExclusionRepository(sessions[2]),
+                    dns_client=DnspythonResolver(),
+                    audit_service=AuditService(SQLAlchemyAuditRepository(sessions[3])),
+                )
+
+
+@pytest.mark.asyncio
+async def test_3b51_resolver_version_binding_and_enclosing_transaction_rollback(
+    migrated_db_manager: DatabaseManager,
+) -> None:
+    """Phase 3B.5.1 (E, F): expected_resolver_version binding and commit=False rollback."""
+    mono_now = 15_000.0
+    async with migrated_db_manager.session() as seed_session:
+        eng_repo = SQLAlchemyEngagementRepository(seed_session)
+        tgt_repo = SQLAlchemyTargetRepository(seed_session)
+        auth_repo = SQLAlchemyAuthorizationRepository(seed_session)
+        audit = AuditService(SQLAlchemyAuditRepository(seed_session))
+
+        eng = await EngagementService(eng_repo, audit_service=audit).create_engagement(
+            name="3B51 Eng", status=EngagementStatus.ACTIVE
+        )
+        tgt = await TargetService(tgt_repo, eng_repo, audit_service=audit).create_target(
+            engagement_id=eng.id,
+            name="App Host",
+            target_type=TargetType.HOSTNAME,
+            value="app.example.com",
+        )
+        await AuthorizationService(auth_repo, eng_repo, audit_service=audit).create_authorization(
+            engagement_id=eng.id,
+            authorization_reference="SOW-3B51-001",
+            authorized_by="CISO",
+            valid_from=NOW - timedelta(hours=1),
+            valid_until=NOW + timedelta(hours=4),
+        )
+
+    dns_res = evaluate_dns_resolution(
+        engagement_id=eng.id,
+        target_id=tgt.id,
+        authorized_hostname="app.example.com",
+        a_status=DNSFamilyQueryStatus.OK,
+        aaaa_status=DNSFamilyQueryStatus.NO_ANSWER,
+        answers=[RawAddressAnswer(DNSRecordType.A, "93.184.216.34", 45, "app.example.com")],
+        resolved_at=NOW,
+        monotonic_resolved_at=mono_now,
+        resolver_version="dnspython-2.9.2",
+    )
+
+    # E1. Mismatched expected_resolver_version fails closed without persisting
+    async with migrated_db_manager.session() as session:
+        svc = PolicySnapshotService(
+            SQLAlchemyPolicySnapshotRepository(session),
+            SQLAlchemyEngagementRepository(session),
+            SQLAlchemyTargetRepository(session),
+            SQLAlchemyAuthorizationRepository(session),
+            SQLAlchemyScopeExclusionRepository(session),
+            audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+            now_fn=lambda: NOW,
+            monotonic_fn=lambda: mono_now,
+        )
+        with pytest.raises(ValidationAppError, match="binding"):
+            await svc.create_snapshot(
+                engagement_id=eng.id,
+                target_id=tgt.id,
+                dns_validation=dns_res,
+                expected_resolver_version="dnspython-other",
+            )
+
+        # E2. Matching expected_resolver_version succeeds and records exact resolver_version
+        stored = await svc.create_snapshot(
+            engagement_id=eng.id,
+            target_id=tgt.id,
+            dns_validation=dns_res,
+            expected_resolver_version="dnspython-2.9.2",
+        )
+        assert stored.resolver_version == "dnspython-2.9.2"
+        assert stored.allows_execution is False
+
+    # F. commit=False never commits implicitly; enclosing transaction rollback reverts both
+    #    snapshot and policy.snapshot_created audit event
+    rolled_back_snap_id = str(uuid4())
+    async with migrated_db_manager.session() as tx_session:
+        svc_tx = PolicySnapshotService(
+            SQLAlchemyPolicySnapshotRepository(tx_session),
+            SQLAlchemyEngagementRepository(tx_session),
+            SQLAlchemyTargetRepository(tx_session),
+            SQLAlchemyAuthorizationRepository(tx_session),
+            SQLAlchemyScopeExclusionRepository(tx_session),
+            audit_service=AuditService(SQLAlchemyAuditRepository(tx_session)),
+            now_fn=lambda: NOW,
+            monotonic_fn=lambda: mono_now,
+        )
+        await svc_tx.create_snapshot(
+            engagement_id=eng.id,
+            target_id=tgt.id,
+            dns_validation=dns_res,
+            expected_resolver_version="dnspython-2.9.2",
+            snapshot_id=rolled_back_snap_id,
+            commit=False,
+        )
+        # Simulate enclosing orchestrator failure before commit
+        await tx_session.rollback()
+
+    async with migrated_db_manager.session() as check_session:
+        snap_repo_check = SQLAlchemyPolicySnapshotRepository(check_session)
+        audit_check = AuditService(SQLAlchemyAuditRepository(check_session))
+        assert await snap_repo_check.get_by_id_for_engagement(eng.id, rolled_back_snap_id) is None
+        events, total = await audit_check.list_events(event_type="policy.snapshot_created")
+        assert total == 1  # Only E2's committed snapshot audit exists, never the rolled-back one
+        assert all(ev.resource_id != rolled_back_snap_id for ev in events)
+
+
+@pytest.mark.asyncio
+async def test_3b51_l1_repository_commit_false_preserves_enclosing_transaction_ownership(
+    migrated_db_manager: DatabaseManager,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Phase 3B.5.1 L-1: commit=False never rolls back enclosing transaction on IntegrityError."""
+    async with migrated_db_manager.session() as seed_session:
+        eng_repo = SQLAlchemyEngagementRepository(seed_session)
+        tgt_repo = SQLAlchemyTargetRepository(seed_session)
+        auth_repo = SQLAlchemyAuthorizationRepository(seed_session)
+        audit = AuditService(SQLAlchemyAuditRepository(seed_session))
+
+        eng = await EngagementService(eng_repo, audit_service=audit).create_engagement(
+            name="L1 Tx Eng", status=EngagementStatus.ACTIVE
+        )
+        tgt = await TargetService(tgt_repo, eng_repo, audit_service=audit).create_target(
+            engagement_id=eng.id,
+            name="L1 Target",
+            target_type=TargetType.IP,
+            value="93.184.216.34",
+        )
+        await AuthorizationService(auth_repo, eng_repo, audit_service=audit).create_authorization(
+            engagement_id=eng.id,
+            authorization_reference="SOW-L1-001",
+            authorized_by="CISO",
+            valid_from=NOW - timedelta(hours=1),
+            valid_until=NOW + timedelta(hours=4),
+        )
+
+    existing_id = str(uuid4())
+    # 1. commit=True: creates snapshot, and duplicate ID rolls back + raises ConflictError
+    async with migrated_db_manager.session() as standalone_session:
+        svc_standalone = PolicySnapshotService(
+            SQLAlchemyPolicySnapshotRepository(standalone_session),
+            SQLAlchemyEngagementRepository(standalone_session),
+            SQLAlchemyTargetRepository(standalone_session),
+            SQLAlchemyAuthorizationRepository(standalone_session),
+            SQLAlchemyScopeExclusionRepository(standalone_session),
+            audit_service=AuditService(SQLAlchemyAuditRepository(standalone_session)),
+            now_fn=lambda: NOW,
+        )
+        first = await svc_standalone.create_snapshot(
+            engagement_id=eng.id,
+            target_id=tgt.id,
+            snapshot_id=existing_id,
+            commit=True,
+        )
+        assert first.id == existing_id
+        assert first.allows_execution is False
+
+        with pytest.raises(ConflictError):
+            await svc_standalone.create_snapshot(
+                engagement_id=eng.id,
+                target_id=tgt.id,
+                snapshot_id=existing_id,
+                commit=True,
+            )
+
+    # 2. commit=False + IntegrityError does NOT call session.rollback() inside repository;
+    #    enclosing SAVEPOINT recovers cleanly while preserving outer transaction work.
+    outer_snap_id = str(uuid4())
+    async with migrated_db_manager.session() as tx_session:
+        rollback_calls = 0
+        orig_rollback = tx_session.rollback
+
+        async def _counted_rollback() -> None:
+            nonlocal rollback_calls
+            rollback_calls += 1
+            await orig_rollback()
+
+        monkeypatch.setattr(tx_session, "rollback", _counted_rollback)
+
+        svc_tx = PolicySnapshotService(
+            SQLAlchemyPolicySnapshotRepository(tx_session),
+            SQLAlchemyEngagementRepository(tx_session),
+            SQLAlchemyTargetRepository(tx_session),
+            SQLAlchemyAuthorizationRepository(tx_session),
+            SQLAlchemyScopeExclusionRepository(tx_session),
+            audit_service=AuditService(SQLAlchemyAuditRepository(tx_session)),
+            now_fn=lambda: NOW,
+        )
+
+        # Write a valid snapshot in the outer transaction (commit=False -> not committed yet)
+        await svc_tx.create_snapshot(
+            engagement_id=eng.id,
+            target_id=tgt.id,
+            snapshot_id=outer_snap_id,
+            commit=False,
+        )
+
+        # Not visible to an independent session before caller commits
+        async with migrated_db_manager.session() as observer_session:
+            obs_repo = SQLAlchemyPolicySnapshotRepository(observer_session)
+            assert await obs_repo.get_by_id_for_engagement(eng.id, outer_snap_id) is None
+
+        # Attempt duplicate snapshot ID inside a SAVEPOINT: raises ConflictError without
+        # invoking session.rollback() on the outer transaction.
+        with pytest.raises(ConflictError):
+            async with tx_session.begin_nested():
+                await svc_tx.create_snapshot(
+                    engagement_id=eng.id,
+                    target_id=tgt.id,
+                    snapshot_id=existing_id,
+                    commit=False,
+                )
+        assert rollback_calls == 0
+
+        # Enclosing caller commits outer transaction -> outer_snap_id + its audit persist
+        await tx_session.commit()
+
+    async with migrated_db_manager.session() as verify_session:
+        verify_repo = SQLAlchemyPolicySnapshotRepository(verify_session)
+        verify_audit = AuditService(SQLAlchemyAuditRepository(verify_session))
+        persisted = await verify_repo.get_by_id_for_engagement(eng.id, outer_snap_id)
+        assert persisted is not None
+        assert persisted.allows_execution is False
+        events, total = await verify_audit.list_events(event_type="policy.snapshot_created")
+        assert total == 2
+        assert {ev.resource_id for ev in events} == {existing_id, outer_snap_id}
+
+    # 3. commit=False + IntegrityError without savepoint -> caller explicitly rolls back
+    aborted_snap_id = str(uuid4())
+    async with migrated_db_manager.session() as abort_session:
+        svc_abort = PolicySnapshotService(
+            SQLAlchemyPolicySnapshotRepository(abort_session),
+            SQLAlchemyEngagementRepository(abort_session),
+            SQLAlchemyTargetRepository(abort_session),
+            SQLAlchemyAuthorizationRepository(abort_session),
+            SQLAlchemyScopeExclusionRepository(abort_session),
+            audit_service=AuditService(SQLAlchemyAuditRepository(abort_session)),
+            now_fn=lambda: NOW,
+        )
+        await svc_abort.create_snapshot(
+            engagement_id=eng.id,
+            target_id=tgt.id,
+            snapshot_id=aborted_snap_id,
+            commit=False,
+        )
+        with pytest.raises(ConflictError):
+            await svc_abort.create_snapshot(
+                engagement_id=eng.id,
+                target_id=tgt.id,
+                snapshot_id=existing_id,
+                commit=False,
+            )
+        await abort_session.rollback()
+
+    async with migrated_db_manager.session() as final_session:
+        final_repo = SQLAlchemyPolicySnapshotRepository(final_session)
+        final_audit = AuditService(SQLAlchemyAuditRepository(final_session))
+        assert await final_repo.get_by_id_for_engagement(eng.id, aborted_snap_id) is None
+        events, total = await final_audit.list_events(event_type="policy.snapshot_created")
+        assert total == 2
+        assert all(ev.resource_id != aborted_snap_id for ev in events)
