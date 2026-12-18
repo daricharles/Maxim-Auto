@@ -277,3 +277,121 @@ export interface AssessmentListResponse {
   limit: number;
   offset: number;
 }
+
+
+// ---------------------------------------------------------------------------
+// Execution, Findings & Evidence IPC Contracts (MVP Phase 3D)
+// ---------------------------------------------------------------------------
+
+export type ExecutionStatus =
+  | 'policy_blocked'
+  | 'queued'
+  | 'preparing'
+  | 'running'
+  | 'cancelling'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+
+export type CleanupStatus = 'not_started' | 'pending' | 'verified' | 'failed';
+
+export type FindingSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
+
+export interface PrepareExecutionRequest {
+  assessmentId: string;
+  toolId: string;
+  toolVersion: string;
+  toolConfig?: Record<string, unknown>;
+  timeoutSeconds?: number;
+}
+
+export interface ExecutionDto {
+  id: string;
+  assessmentId: string;
+  engagementId: string;
+  targetId: string;
+  attemptNumber: number;
+  checkpointASnapshotId: string;
+  checkpointBSnapshotId: string;
+  checkpointBOutcome: PolicyOutcome;
+  checkpointBReasonCodes: string[];
+  allowsExecution: boolean;
+  toolId: string;
+  toolVersion: string;
+  toolImageDigest: string | null;
+  toolConfig: Record<string, unknown>;
+  status: ExecutionStatus;
+  workerId: string | null;
+  containerId: string | null;
+  exitCode: number | null;
+  cleanupStatus: CleanupStatus;
+  timeoutSeconds: number;
+  cancellationRequestedAt: string | null;
+  cancellationReason: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PrepareExecutionResponse {
+  checkpointOutcome: PolicyOutcome;
+  checkpointSnapshotId: string | null;
+  reasonCodes: string[];
+  explanation: string;
+  queuedForFutureWorker: boolean;
+  allowsRuntimeLaunch: boolean;
+  execution: ExecutionDto | null;
+}
+
+export interface FindingDto {
+  id: string;
+  stableKey: string;
+  executionId: string;
+  assessmentId: string;
+  engagementId: string;
+  targetId: string;
+  scannerId: string;
+  scannerVersion: string;
+  title: string;
+  description: string;
+  severity: FindingSeverity;
+  affectedAsset: string;
+  isSimulated: boolean;
+  evidenceId: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface FindingListResponse {
+  items: FindingDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface EvidenceDto {
+  id: string;
+  executionId: string;
+  assessmentId: string;
+  engagementId: string;
+  artifactKind: string;
+  contentType: string;
+  sizeBytes: number;
+  hashAlgorithm: string;
+  sha256Digest: string;
+  createdAt: string;
+}
+
+export interface EvidenceListResponse {
+  items: EvidenceDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CancelExecutionRequest {
+  executionId: string;
+  reason?: string;
+}

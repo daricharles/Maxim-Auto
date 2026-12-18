@@ -8,14 +8,19 @@ from app.db.models.engagement import (
     EngagementModel,
     TargetModel,
 )
+from app.db.models.execution import AssessmentExecutionModel
+from app.db.models.finding import ExecutionEvidenceModel, ExecutionFindingModel
 from app.db.models.policy import PolicySnapshotModel, ScopeExclusionModel
 
 __all__ = [
     "AppPreferencesModel",
+    "AssessmentExecutionModel",
     "AssessmentModel",
     "AuditEventModel",
     "AuthorizationRecordModel",
     "EngagementModel",
+    "ExecutionEvidenceModel",
+    "ExecutionFindingModel",
     "PolicySnapshotModel",
     "ScopeExclusionModel",
     "TargetModel",

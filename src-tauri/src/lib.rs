@@ -120,6 +120,11 @@ pub fn run() {
             ipc::assessments::list_assessments,
             ipc::assessments::get_assessment,
             ipc::assessments::cancel_assessment,
+            ipc::executions::prepare_execution,
+            ipc::executions::get_execution,
+            ipc::executions::list_execution_findings,
+            ipc::executions::list_execution_evidence,
+            ipc::executions::cancel_execution,
         ])
         .build(tauri::generate_context!())
         .expect("error while building CyberSentinelAI desktop application");

@@ -359,6 +359,7 @@ class PolicyCheckpointService:
         snapshot_id: str | None = None,
         actor: str = "local_user",
         source: str = "policy_checkpoint_service",
+        on_before_commit: Callable[[PolicyCheckpointResult], Awaitable[None]] | None = None,
     ) -> PolicyCheckpointResult:
         """Execute Checkpoint B (`PRE_EXECUTION`): Verify A -> Fresh Read/DNS -> Atomic Save."""
         # B1: Load & verify Checkpoint A snapshot provenance
@@ -507,7 +508,7 @@ class PolicyCheckpointService:
             resolver_failed=resolver_failed,
             actor=actor,
             source=source,
-            on_before_commit=None,
+            on_before_commit=on_before_commit,
         )
 
     async def _record_checkpoint_b_provenance_denial(

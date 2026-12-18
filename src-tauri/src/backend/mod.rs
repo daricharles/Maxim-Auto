@@ -13,6 +13,7 @@ pub mod assessments;
 pub mod client;
 pub mod config;
 pub mod engagements;
+pub mod executions;
 pub mod health;
 pub mod manager;
 pub mod process;

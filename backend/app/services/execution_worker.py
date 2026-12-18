@@ -1,0 +1,778 @@
+"""Single-concurrency local asynchronous Execution Worker (Gates B, C, D).
+
+Responsibilities:
+- Claims durable `QUEUED` executions atomically (`BEGIN IMMEDIATE` + conditional
+  `QUEUED -> PREPARING`) so concurrent workers cannot execute the same record.
+- Resolves approved scanners exclusively through `ClosedScannerRegistry`.
+- Enforces `PrelaunchAuthorizationGate.verify_before_launch()` immediately before
+  any container launch; never trusts cached Checkpoint A/B results.
+- Releases all SQLite write transactions before invoking `ContainerRuntime`.
+- Enforces bounded output parsing, atomic hashed evidence persistence, structured
+  finding persistence, and authoritative `DockerCleanupVerifier` verification before
+  recording `COMPLETED` (or `CANCELLED` on cancellation).
+- Never retries failed executions automatically.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.exceptions import ValidationAppError
+from app.db.models.execution import AssessmentExecutionModel
+from app.db.session import DatabaseManager
+from app.domain.audit import AuditOutcome
+from app.domain.executions import AssessmentExecutionRecord, CleanupStatus, ExecutionStatus
+from app.domain.scanners import ClosedScannerRegistry, ParsedScannerOutput, ScannerAdapter
+from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
+from app.repositories.audit_repository import SQLAlchemyAuditRepository
+from app.repositories.authorization_repository import SQLAlchemyAuthorizationRepository
+from app.repositories.engagement_repository import SQLAlchemyEngagementRepository
+from app.repositories.execution_repository import SQLAlchemyExecutionRepository
+from app.repositories.finding_repository import (
+    SQLAlchemyEvidenceRepository,
+    SQLAlchemyFindingRepository,
+)
+from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
+from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
+from app.repositories.target_repository import SQLAlchemyTargetRepository
+from app.services.audit_service import AuditService
+from app.services.docker_runtime import (
+    ContainerExecutionRequest,
+    ContainerRuntime,
+    DockerCleanupVerifier,
+    RuntimeUnavailableError,
+)
+from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
+from app.services.engagement_policy.dns_resolver import AsyncDNSClient
+from app.services.evidence_store import LocalEvidenceStore
+from app.services.execution_service import ExecutionService
+from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
+
+logger = logging.getLogger(__name__)
+
+
+class LocalExecutionWorker:
+    """Single-concurrency local worker executing queued assessments in isolated containers."""
+
+    def __init__(
+        self,
+        *,
+        db_manager: DatabaseManager,
+        runtime: ContainerRuntime,
+        evidence_store: LocalEvidenceStore,
+        dns_client: AsyncDNSClient,
+        registry: ClosedScannerRegistry | None = None,
+        worker_id: str | None = None,
+        now_fn: Callable[[], datetime] | None = None,
+        monotonic_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self._db_manager = db_manager
+        self._runtime = runtime
+        self._evidence_store = evidence_store
+        self._dns_client = dns_client
+        self._registry = registry or ClosedScannerRegistry()
+        self._worker_id = worker_id or f"local-worker-{uuid4().hex[:8]}"
+        self._now_fn = now_fn or (lambda: datetime.now(UTC))
+        self._monotonic_fn = monotonic_fn or time.monotonic
+        self._cleanup_verifier = DockerCleanupVerifier(runtime, now_fn=self._now_fn)
+        self._stop_event = asyncio.Event()
+
+    @property
+    def worker_id(self) -> str:
+        return self._worker_id
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    async def reconcile_interrupted_on_startup(self) -> int:
+        """Safely reconcile active executions left interrupted by a prior process restart.
+
+        - `QUEUED` executions are preserved untouched so the worker loop can claim them.
+        - `PREPARING` / `RUNNING` executions are never retried or marked `COMPLETED`:
+          their container (if any) is verified/stopped and they transition to `FAILED`.
+        - `CANCELLING` executions are finalized via `complete_cancellation()` using the
+          authoritative `DockerCleanupVerifier`.
+        """
+        reconciled_count = 0
+        async with self._db_manager.session_factory() as session:
+            active = await SQLAlchemyExecutionRepository(session).list_active(limit=100)
+
+        for rec in active:
+            if rec.status is ExecutionStatus.QUEUED:
+                continue
+            if rec.status is ExecutionStatus.CANCELLING:
+                await self._finalize_if_cancelling_or_fetch(rec.id)
+                reconciled_count += 1
+            elif rec.status in (ExecutionStatus.PREPARING, ExecutionStatus.RUNNING):
+                cleanup_receipt = await self._cleanup_verifier.verify_cleanup(rec)
+                await self._fail_execution(
+                    execution_id=rec.id,
+                    expected_status=rec.status,
+                    reason="Execution interrupted by backend restart; automatic retry disabled.",
+                    cleanup_status=cleanup_receipt.cleanup_status,
+                    event_type="execution.failed",
+                )
+                reconciled_count += 1
+        return reconciled_count
+
+    async def run_forever(self, *, poll_interval_seconds: float = 0.5) -> None:
+        """Poll and process queued executions one at a time until `stop()` is called."""
+        while not self._stop_event.is_set():
+            try:
+                processed = await self.process_one()
+            except Exception:
+                logger.exception("Unhandled error in LocalExecutionWorker loop")
+                processed = None
+            if processed is None:
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=poll_interval_seconds)
+                except TimeoutError:
+                    continue
+
+    async def claim_next_queued(self) -> AssessmentExecutionRecord | None:
+        """Atomically claim the oldest QUEUED execution (`QUEUED -> PREPARING`)."""
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                stmt = (
+                    select(AssessmentExecutionModel.id)
+                    .where(AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value)
+                    .order_by(
+                        AssessmentExecutionModel.created_at.asc(),
+                        AssessmentExecutionModel.id.asc(),
+                    )
+                    .limit(1)
+                )
+                row_id = (await session.execute(stmt)).scalar_one_or_none()
+                if row_id is None:
+                    await session.rollback()
+                    return None
+
+                exec_repo = SQLAlchemyExecutionRepository(session)
+                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+                now = self._now_fn().astimezone(UTC)
+                claimed = await exec_repo.transition_status(
+                    str(row_id),
+                    expected_status=ExecutionStatus.QUEUED,
+                    target_status=ExecutionStatus.PREPARING,
+                    updated_at=now,
+                    worker_id=self._worker_id,
+                    commit=False,
+                )
+                if claimed is None:
+                    await session.rollback()
+                    return None
+
+                await audit_svc.record_event(
+                    event_type="execution.claimed",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment_execution",
+                    resource_id=claimed.id,
+                    metadata={
+                        "assessment_id": claimed.assessment_id,
+                        "engagement_id": claimed.engagement_id,
+                        "worker_id": self._worker_id,
+                        "previous_status": ExecutionStatus.QUEUED.value,
+                        "new_status": claimed.status.value,
+                        "allows_execution": False,
+                    },
+                    commit=False,
+                )
+                await session.commit()
+                return claimed
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def process_one(
+        self,
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AssessmentExecutionRecord | None:
+        """Claim and execute at most one queued execution end-to-end."""
+        claimed = await self.claim_next_queued()
+        if claimed is None:
+            return None
+        return await self.execute_claimed(claimed.id, cancel_event=cancel_event)
+
+    async def execute_claimed(
+        self,
+        execution_id: str,
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AssessmentExecutionRecord:
+        """Run prelaunch gate, isolated Docker scanner, cleanup, and evidence persistence."""
+        # Step 1: Load execution & validate against closed scanner registry
+        async with self._db_manager.session_factory() as session:
+            exec_repo = SQLAlchemyExecutionRepository(session)
+            execution = await exec_repo.get_by_id(execution_id)
+            if execution is None:
+                raise ValidationAppError(f"Execution '{execution_id}' not found.")
+
+        try:
+            adapter: ScannerAdapter = self._registry.resolve(
+                tool_id=execution.tool_id,
+                tool_version=execution.tool_version,
+            )
+            validated_config = adapter.validate_config(execution.tool_config)
+        except Exception as exc:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason=f"Scanner registry/config validation failed: {exc}",
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.failed",
+            )
+
+        # Step 2: Mandatory fresh prelaunch authorization gate (never trusts cached checkpoints)
+        async with self._db_manager.session_factory() as session:
+            cp_svc = self._build_checkpoint_service(session)
+            gate = PrelaunchAuthorizationGate(
+                execution_repository=SQLAlchemyExecutionRepository(session),
+                assessment_repository=SQLAlchemyAssessmentRepository(session),
+                target_repository=SQLAlchemyTargetRepository(session),
+                checkpoint_service=cp_svc,
+                now_fn=self._now_fn,
+            )
+            prelaunch = await gate.verify_before_launch(
+                execution_id,
+                actor=self._worker_id,
+                source="execution_worker",
+            )
+
+        if not prelaunch.authorized or prelaunch.target_value is None:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason=prelaunch.explanation,
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.prelaunch_denied",
+                reason_codes=[c.value for c in prelaunch.reason_codes],
+            )
+
+        # Step 3: Transition PREPARING -> RUNNING (or complete cancellation if cancelled mid-prep)
+        container_name = f"cs-exec-{execution.id}"
+        running_exec = await self._transition_preparing_to_running(
+            execution_id=execution.id,
+            container_name=container_name,
+        )
+        if running_exec is None:
+            return await self._finalize_if_cancelling_or_fetch(execution.id)
+
+        # Step 4: Execute inside isolated Docker container (NO open SQLite transaction!)
+        effective_timeout = min(
+            execution.timeout_seconds,
+            adapter.profile.resource_limits.max_timeout_seconds,
+        )
+        env_vars = adapter.build_container_env(
+            validated_config=validated_config,
+            target_value=prelaunch.target_value,
+            execution_id=execution.id,
+        )
+        request = ContainerExecutionRequest(
+            execution_id=execution.id,
+            container_name=container_name,
+            profile=adapter.profile,
+            env_vars=env_vars,
+            timeout_seconds=effective_timeout,
+        )
+
+        effective_cancel_event = cancel_event or asyncio.Event()
+        watcher_stop = asyncio.Event()
+        watcher_task = asyncio.create_task(
+            self._watch_cancellation(execution.id, effective_cancel_event, watcher_stop)
+        )
+        try:
+            run_result = await self._runtime.run_scanner(
+                request,
+                cancel_event=effective_cancel_event,
+            )
+        except RuntimeUnavailableError as exc:
+            watcher_stop.set()
+            await watcher_task
+            cleanup_receipt = await self._cleanup_verifier.verify_cleanup(running_exec)
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Container runtime unavailable: {exc}",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                event_type="execution.failed",
+            )
+        except Exception as exc:
+            watcher_stop.set()
+            await watcher_task
+            cleanup_receipt = await self._cleanup_verifier.verify_cleanup(running_exec)
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Unexpected runtime error: {exc}",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                event_type="execution.failed",
+            )
+        finally:
+            watcher_stop.set()
+            if not watcher_task.done():
+                await watcher_task
+
+        # Step 5: Handle cancellation, timeout, runtime failure, or output parsing
+        if run_result.cancelled or effective_cancel_event.is_set():
+            return await self._handle_runtime_cancellation(execution.id)
+
+        cleanup_receipt = await self._cleanup_verifier.verify_cleanup(running_exec)
+
+        if run_result.timed_out:
+            return await self._timeout_execution(
+                execution_id=execution.id,
+                cleanup_status=cleanup_receipt.cleanup_status,
+            )
+
+        if run_result.output_limit_exceeded:
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason="Scanner output exceeded maximum permitted size limit.",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                exit_code=run_result.exit_code,
+                event_type="execution.failed",
+            )
+
+        if run_result.exit_code != 0:
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Scanner exited with non-zero exit code {run_result.exit_code}.",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                exit_code=run_result.exit_code,
+                event_type="execution.failed",
+            )
+
+        if cleanup_receipt.cleanup_status is not CleanupStatus.VERIFIED:
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Container cleanup verification failed: {cleanup_receipt.summary}",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                exit_code=run_result.exit_code,
+                event_type="execution.failed",
+            )
+
+        try:
+            parsed: ParsedScannerOutput = adapter.parse_output(
+                stdout=run_result.stdout,
+                stderr=run_result.stderr,
+                target_value=prelaunch.target_value,
+            )
+        except Exception as exc:
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Scanner output validation failed: {exc}",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                exit_code=run_result.exit_code,
+                event_type="execution.failed",
+            )
+
+        # Step 6: Persist hashed evidence + structured findings + COMPLETED atomically
+        return await self._persist_results_and_complete(
+            execution=running_exec,
+            parsed=parsed,
+            stdout=run_result.stdout,
+            stderr=run_result.stderr,
+        )
+
+    def _build_checkpoint_service(self, session: AsyncSession) -> PolicyCheckpointService:
+        audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+        return PolicyCheckpointService(
+            engagement_repository=SQLAlchemyEngagementRepository(session),
+            target_repository=SQLAlchemyTargetRepository(session),
+            authorization_repository=SQLAlchemyAuthorizationRepository(session),
+            exclusion_repository=SQLAlchemyScopeExclusionRepository(session),
+            snapshot_repository=SQLAlchemyPolicySnapshotRepository(session),
+            dns_client=self._dns_client,
+            audit_service=audit_svc,
+            now_fn=self._now_fn,
+            monotonic_fn=self._monotonic_fn,
+        )
+
+    async def _watch_cancellation(
+        self,
+        execution_id: str,
+        cancel_event: asyncio.Event,
+        stop_event: asyncio.Event,
+    ) -> None:
+        while not stop_event.is_set() and not cancel_event.is_set():
+            try:
+                async with self._db_manager.session_factory() as session:
+                    rec = await SQLAlchemyExecutionRepository(session).get_by_id(execution_id)
+                    if rec is not None and rec.status is ExecutionStatus.CANCELLING:
+                        cancel_event.set()
+                        return
+            except Exception:
+                logger.debug(
+                    "Cancellation watcher poll error for execution %s",
+                    execution_id,
+                    exc_info=True,
+                )
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.05)
+            except TimeoutError:
+                continue
+
+    async def _transition_preparing_to_running(
+        self,
+        *,
+        execution_id: str,
+        container_name: str,
+    ) -> AssessmentExecutionRecord | None:
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                exec_repo = SQLAlchemyExecutionRepository(session)
+                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+                now = self._now_fn().astimezone(UTC)
+                updated = await exec_repo.transition_status(
+                    execution_id,
+                    expected_status=ExecutionStatus.PREPARING,
+                    target_status=ExecutionStatus.RUNNING,
+                    updated_at=now,
+                    started_at=now,
+                    container_id=container_name,
+                    cleanup_status=CleanupStatus.PENDING,
+                    commit=False,
+                )
+                if updated is None:
+                    await session.rollback()
+                    return None
+                await audit_svc.record_event(
+                    event_type="execution.started",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment_execution",
+                    resource_id=updated.id,
+                    metadata={
+                        "assessment_id": updated.assessment_id,
+                        "engagement_id": updated.engagement_id,
+                        "container_id": container_name,
+                        "worker_id": self._worker_id,
+                        "allows_execution": False,
+                    },
+                    commit=False,
+                )
+                await session.commit()
+                return updated
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def _handle_runtime_cancellation(self, execution_id: str) -> AssessmentExecutionRecord:
+        async with self._db_manager.session_factory() as session:
+            exec_svc = ExecutionService(
+                assessment_repository=SQLAlchemyAssessmentRepository(session),
+                execution_repository=SQLAlchemyExecutionRepository(session),
+                checkpoint_service=self._build_checkpoint_service(session),
+                audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+                cleanup_verifier=self._cleanup_verifier,
+                now_fn=self._now_fn,
+            )
+            cur = await SQLAlchemyExecutionRepository(session).get_by_id(execution_id)
+            if cur is None:
+                raise ValidationAppError(f"Execution '{execution_id}' not found.")
+            if cur.status in (ExecutionStatus.PREPARING, ExecutionStatus.RUNNING):
+                await exec_svc.request_cancellation(
+                    execution_id=execution_id,
+                    reason="Runtime cancellation signal received",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                )
+            return await exec_svc.complete_cancellation(
+                execution_id=execution_id,
+                actor=self._worker_id,
+                source="execution_worker",
+            )
+
+    async def _finalize_if_cancelling_or_fetch(
+        self, execution_id: str
+    ) -> AssessmentExecutionRecord:
+        async with self._db_manager.session_factory() as session:
+            rec = await SQLAlchemyExecutionRepository(session).get_by_id(execution_id)
+            if rec is None:
+                raise ValidationAppError(f"Execution '{execution_id}' not found.")
+            if rec.status is ExecutionStatus.CANCELLING:
+                exec_svc = ExecutionService(
+                    assessment_repository=SQLAlchemyAssessmentRepository(session),
+                    execution_repository=SQLAlchemyExecutionRepository(session),
+                    checkpoint_service=self._build_checkpoint_service(session),
+                    audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+                    cleanup_verifier=self._cleanup_verifier,
+                    now_fn=self._now_fn,
+                )
+                return await exec_svc.complete_cancellation(
+                    execution_id=execution_id,
+                    actor=self._worker_id,
+                    source="execution_worker",
+                )
+            return rec
+
+    async def _persist_results_and_complete(
+        self,
+        *,
+        execution: AssessmentExecutionRecord,
+        parsed: ParsedScannerOutput,
+        stdout: bytes,
+        stderr: bytes,
+    ) -> AssessmentExecutionRecord:
+        stdout_evidence_id = str(uuid4())
+        stderr_evidence_id = str(uuid4()) if stderr else None
+        try:
+            stored_stdout = self._evidence_store.write_bytes(
+                execution_id=execution.id,
+                evidence_id=stdout_evidence_id,
+                extension="json",
+                data=stdout,
+            )
+            stored_stderr = (
+                self._evidence_store.write_bytes(
+                    execution_id=execution.id,
+                    evidence_id=stderr_evidence_id,
+                    extension="log",
+                    data=stderr,
+                )
+                if stderr_evidence_id is not None
+                else None
+            )
+        except Exception as exc:
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Evidence file persistence failed: {exc}",
+                cleanup_status=CleanupStatus.VERIFIED,
+                exit_code=0,
+                event_type="execution.failed",
+            )
+
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                now = self._now_fn().astimezone(UTC)
+                ev_repo = SQLAlchemyEvidenceRepository(session)
+                finding_repo = SQLAlchemyFindingRepository(session)
+                exec_repo = SQLAlchemyExecutionRepository(session)
+                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+
+                await ev_repo.create(
+                    evidence_id=stdout_evidence_id,
+                    execution_id=execution.id,
+                    assessment_id=execution.assessment_id,
+                    engagement_id=execution.engagement_id,
+                    artifact_kind="structured_output",
+                    content_type="application/json",
+                    size_bytes=stored_stdout.size_bytes,
+                    sha256_digest=stored_stdout.sha256_digest,
+                    storage_relpath=stored_stdout.storage_relpath,
+                    created_at=now,
+                    commit=False,
+                )
+                if stored_stderr is not None and stderr_evidence_id is not None:
+                    await ev_repo.create(
+                        evidence_id=stderr_evidence_id,
+                        execution_id=execution.id,
+                        assessment_id=execution.assessment_id,
+                        engagement_id=execution.engagement_id,
+                        artifact_kind="stderr_raw",
+                        content_type="text/plain",
+                        size_bytes=stored_stderr.size_bytes,
+                        sha256_digest=stored_stderr.sha256_digest,
+                        storage_relpath=stored_stderr.storage_relpath,
+                        created_at=now,
+                        commit=False,
+                    )
+
+                for f in parsed.findings:
+                    await finding_repo.create(
+                        finding_id=str(uuid4()),
+                        stable_key=f.stable_key,
+                        execution_id=execution.id,
+                        assessment_id=execution.assessment_id,
+                        engagement_id=execution.engagement_id,
+                        target_id=execution.target_id,
+                        scanner_id=parsed.scanner_id,
+                        scanner_version=parsed.scanner_version,
+                        title=f.title,
+                        description=f.description,
+                        severity=f.severity,
+                        affected_asset=f.affected_asset,
+                        is_simulated=f.is_simulated,
+                        evidence_id=stdout_evidence_id,
+                        metadata=f.metadata,
+                        created_at=now,
+                        commit=False,
+                    )
+
+                completed = await exec_repo.transition_status(
+                    execution.id,
+                    expected_status=ExecutionStatus.RUNNING,
+                    target_status=ExecutionStatus.COMPLETED,
+                    updated_at=now,
+                    finished_at=now,
+                    exit_code=0,
+                    cleanup_status=CleanupStatus.VERIFIED,
+                    commit=False,
+                )
+                if completed is None:
+                    # Concurrent cancellation raced with completion -> roll back completion
+                    await session.rollback()
+                    return await self._finalize_if_cancelling_or_fetch(execution.id)
+
+                await audit_svc.record_event(
+                    event_type="execution.completed",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment_execution",
+                    resource_id=completed.id,
+                    metadata={
+                        "assessment_id": completed.assessment_id,
+                        "engagement_id": completed.engagement_id,
+                        "scanner_id": parsed.scanner_id,
+                        "scanner_version": parsed.scanner_version,
+                        "findings_count": len(parsed.findings),
+                        "is_simulated": parsed.is_simulated,
+                        "evidence_id": stdout_evidence_id,
+                        "evidence_sha256": stored_stdout.sha256_digest,
+                        "cleanup_status": CleanupStatus.VERIFIED.value,
+                        "allows_execution": False,
+                    },
+                    commit=False,
+                )
+                await session.commit()
+                return completed
+            except Exception as exc:
+                await session.rollback()
+                return await self._fail_execution(
+                    execution_id=execution.id,
+                    expected_status=ExecutionStatus.RUNNING,
+                    reason=f"Failed to persist execution evidence/findings: {exc}",
+                    cleanup_status=CleanupStatus.VERIFIED,
+                    exit_code=0,
+                    event_type="execution.failed",
+                )
+
+    async def _timeout_execution(
+        self,
+        *,
+        execution_id: str,
+        cleanup_status: CleanupStatus,
+    ) -> AssessmentExecutionRecord:
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                exec_repo = SQLAlchemyExecutionRepository(session)
+                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+                now = self._now_fn().astimezone(UTC)
+                updated = await exec_repo.transition_status(
+                    execution_id,
+                    expected_status=ExecutionStatus.RUNNING,
+                    target_status=ExecutionStatus.TIMED_OUT,
+                    updated_at=now,
+                    finished_at=now,
+                    cleanup_status=cleanup_status,
+                    commit=False,
+                )
+                if updated is None:
+                    await session.rollback()
+                    return await self._finalize_if_cancelling_or_fetch(execution_id)
+
+                await audit_svc.record_event(
+                    event_type="execution.timed_out",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.FAILURE,
+                    resource_type="assessment_execution",
+                    resource_id=updated.id,
+                    metadata={
+                        "assessment_id": updated.assessment_id,
+                        "engagement_id": updated.engagement_id,
+                        "cleanup_status": cleanup_status.value,
+                        "allows_execution": False,
+                    },
+                    commit=False,
+                )
+                await session.commit()
+                return updated
+            except Exception:
+                await session.rollback()
+                raise
+
+    async def _fail_execution(
+        self,
+        *,
+        execution_id: str,
+        expected_status: ExecutionStatus,
+        reason: str,
+        cleanup_status: CleanupStatus,
+        event_type: str,
+        exit_code: int | None = None,
+        reason_codes: list[str] | None = None,
+    ) -> AssessmentExecutionRecord:
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                exec_repo = SQLAlchemyExecutionRepository(session)
+                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+                now = self._now_fn().astimezone(UTC)
+                updated = await exec_repo.transition_status(
+                    execution_id,
+                    expected_status=expected_status,
+                    target_status=ExecutionStatus.FAILED,
+                    updated_at=now,
+                    finished_at=now,
+                    exit_code=exit_code,
+                    cleanup_status=cleanup_status,
+                    commit=False,
+                )
+                if updated is None:
+                    await session.rollback()
+                    return await self._finalize_if_cancelling_or_fetch(execution_id)
+
+                await audit_svc.record_event(
+                    event_type=event_type,
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.DENIED
+                    if event_type == "execution.prelaunch_denied"
+                    else AuditOutcome.FAILURE,
+                    resource_type="assessment_execution",
+                    resource_id=updated.id,
+                    metadata={
+                        "assessment_id": updated.assessment_id,
+                        "engagement_id": updated.engagement_id,
+                        "previous_status": expected_status.value,
+                        "new_status": updated.status.value,
+                        "cleanup_status": cleanup_status.value,
+                        "reason": reason,
+                        "reason_codes": reason_codes or [],
+                        "allows_execution": False,
+                    },
+                    commit=False,
+                )
+                await session.commit()
+                return updated
+            except Exception:
+                await session.rollback()
+                raise

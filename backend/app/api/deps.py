@@ -11,10 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
 from app.db.session import DatabaseManager
+from app.domain.scanners import ClosedScannerRegistry
 from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.repositories.authorization_repository import SQLAlchemyAuthorizationRepository
 from app.repositories.engagement_repository import SQLAlchemyEngagementRepository
+from app.repositories.execution_repository import SQLAlchemyExecutionRepository
+from app.repositories.finding_repository import (
+    SQLAlchemyEvidenceRepository,
+    SQLAlchemyFindingRepository,
+)
 from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
 from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
@@ -30,6 +36,7 @@ from app.services.engagement_policy.dns_resolver import (
 )
 from app.services.engagement_policy.service import EngagementPolicyService
 from app.services.engagement_service import EngagementService
+from app.services.execution_service import ExecutionService
 from app.services.preferences_service import PreferencesService
 from app.services.scope_exclusion_service import ScopeExclusionService
 from app.services.target_service import TargetService
@@ -163,6 +170,59 @@ def get_assessment_service(
         assessment_repository=assessment_repo,
         engagement_repository=engagement_repo,
         target_repository=target_repo,
+        checkpoint_service=checkpoint_service,
+        audit_service=audit_service,
+    )
+
+
+def get_scanner_registry() -> ClosedScannerRegistry:
+    """Provide the closed, server-controlled scanner registry."""
+    return ClosedScannerRegistry()
+
+
+def get_execution_repository(
+    session: AsyncSession = Depends(get_db_session),
+) -> SQLAlchemyExecutionRepository:
+    return SQLAlchemyExecutionRepository(session)
+
+
+def get_finding_repository(
+    session: AsyncSession = Depends(get_db_session),
+) -> SQLAlchemyFindingRepository:
+    return SQLAlchemyFindingRepository(session)
+
+
+def get_evidence_repository(
+    session: AsyncSession = Depends(get_db_session),
+) -> SQLAlchemyEvidenceRepository:
+    return SQLAlchemyEvidenceRepository(session)
+
+
+def get_execution_service(
+    session: AsyncSession = Depends(get_db_session),
+    dns_client: AsyncDNSClient = Depends(get_dns_client),
+) -> ExecutionService:
+    """Provide an ExecutionService sharing one AsyncSession with Checkpoint B and Audit."""
+    assessment_repo = SQLAlchemyAssessmentRepository(session)
+    execution_repo = SQLAlchemyExecutionRepository(session)
+    engagement_repo = SQLAlchemyEngagementRepository(session)
+    target_repo = SQLAlchemyTargetRepository(session)
+    auth_repo = SQLAlchemyAuthorizationRepository(session)
+    exclusion_repo = SQLAlchemyScopeExclusionRepository(session)
+    snapshot_repo = SQLAlchemyPolicySnapshotRepository(session)
+    audit_service = AuditService(SQLAlchemyAuditRepository(session))
+    checkpoint_service = PolicyCheckpointService(
+        engagement_repository=engagement_repo,
+        target_repository=target_repo,
+        authorization_repository=auth_repo,
+        exclusion_repository=exclusion_repo,
+        snapshot_repository=snapshot_repo,
+        dns_client=dns_client,
+        audit_service=audit_service,
+    )
+    return ExecutionService(
+        assessment_repository=assessment_repo,
+        execution_repository=execution_repo,
         checkpoint_service=checkpoint_service,
         audit_service=audit_service,
     )

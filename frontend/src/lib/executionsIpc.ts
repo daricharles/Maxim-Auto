@@ -1,0 +1,134 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  CancelExecutionRequest,
+  EvidenceListResponse,
+  ExecutionDto,
+  FindingListResponse,
+  IpcErrorCode,
+  PrepareExecutionRequest,
+  PrepareExecutionResponse,
+} from '../types/ipc';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class ExecutionIpcError extends Error {
+  readonly code: IpcErrorCode;
+
+  constructor(code: IpcErrorCode, message: string) {
+    super(message);
+    this.name = 'ExecutionIpcError';
+    this.code = code;
+  }
+}
+
+function assertValidUuid(value: string, fieldName: string): string {
+  const trimmed = value.trim();
+  if (!UUID_PATTERN.test(trimmed)) {
+    throw new ExecutionIpcError('invalid_request', `Invalid ${fieldName} UUID.`);
+  }
+  return trimmed.toLowerCase();
+}
+
+function normalizeError(err: unknown): ExecutionIpcError {
+  if (err instanceof ExecutionIpcError) {
+    return err;
+  }
+  if (typeof err === 'object' && err !== null) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.code === 'string' && typeof rec.message === 'string') {
+      return new ExecutionIpcError(rec.code as IpcErrorCode, rec.message);
+    }
+  }
+  return new ExecutionIpcError(
+    'backend_unavailable',
+    'Unable to communicate with the local desktop backend.',
+  );
+}
+
+export async function prepareExecution(
+  request: PrepareExecutionRequest,
+): Promise<PrepareExecutionResponse> {
+  const assessmentId = assertValidUuid(request.assessmentId, 'assessmentId');
+  try {
+    const resp = await invoke<PrepareExecutionResponse>('prepare_execution', {
+      request: {
+        assessmentId,
+        toolId: request.toolId.trim(),
+        toolVersion: request.toolVersion.trim(),
+        toolConfig: request.toolConfig ?? {},
+        ...(request.timeoutSeconds !== undefined ? { timeoutSeconds: request.timeoutSeconds } : {}),
+      },
+    });
+    if (resp.allowsRuntimeLaunch !== false) {
+      throw new ExecutionIpcError(
+        'invalid_backend_response',
+        'Backend response violated allowsRuntimeLaunch=false invariant.',
+      );
+    }
+    return resp;
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function getExecution(executionId: string): Promise<ExecutionDto> {
+  const validId = assertValidUuid(executionId, 'executionId');
+  try {
+    const dto = await invoke<ExecutionDto>('get_execution', {
+      request: { executionId: validId },
+    });
+    if (dto.allowsExecution !== false) {
+      throw new ExecutionIpcError(
+        'invalid_backend_response',
+        'Backend response violated allowsExecution=false invariant.',
+      );
+    }
+    return dto;
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function listExecutionFindings(
+  executionId: string,
+  limit = 100,
+  offset = 0,
+): Promise<FindingListResponse> {
+  const validId = assertValidUuid(executionId, 'executionId');
+  try {
+    return await invoke<FindingListResponse>('list_execution_findings', {
+      request: { executionId: validId, limit, offset },
+    });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function listExecutionEvidence(
+  executionId: string,
+  limit = 50,
+  offset = 0,
+): Promise<EvidenceListResponse> {
+  const validId = assertValidUuid(executionId, 'executionId');
+  try {
+    return await invoke<EvidenceListResponse>('list_execution_evidence', {
+      request: { executionId: validId, limit, offset },
+    });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function cancelExecution(request: CancelExecutionRequest): Promise<ExecutionDto> {
+  const executionId = assertValidUuid(request.executionId, 'executionId');
+  try {
+    return await invoke<ExecutionDto>('cancel_execution', {
+      request: {
+        executionId,
+        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+      },
+    });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
@@ -17,6 +18,10 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import DatabaseManager
+from app.services.docker_runtime import DockerCliRuntime
+from app.services.engagement_policy.dns_resolver import DnspythonResolver, DNSResolverConfig
+from app.services.evidence_store import LocalEvidenceStore
+from app.services.execution_worker import LocalExecutionWorker
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +32,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     db_manager: DatabaseManager | None = None,
+    enable_execution_worker: bool | None = None,
 ) -> FastAPI:
     """Create and configure a CyberSentinelAI FastAPI application instance."""
     resolved_settings = settings if settings is not None else get_settings()
@@ -36,6 +42,11 @@ def create_app(
     resolved_db_manager = (
         db_manager if db_manager is not None else DatabaseManager.from_settings(resolved_settings)
     )
+    should_run_worker = (
+        enable_execution_worker
+        if enable_execution_worker is not None
+        else (resolved_settings.env != "testing")
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -43,8 +54,10 @@ def create_app(
             "Starting CyberSentinelAI backend",
             extra={"config": resolved_settings.safe_summary()},
         )
+        db_ok = False
         try:
             await resolved_db_manager.check_connection()
+            db_ok = True
             logger.info("Database connection verified on startup")
         except Exception:
             # Do not destroy/recreate DB or crash startup if migrations have not
@@ -54,7 +67,44 @@ def create_app(
                 exc_info=True,
             )
 
+        worker: LocalExecutionWorker | None = None
+        worker_task: asyncio.Task[None] | None = None
+        if should_run_worker and db_ok:
+            worker = LocalExecutionWorker(
+                db_manager=resolved_db_manager,
+                runtime=DockerCliRuntime(),
+                evidence_store=LocalEvidenceStore(resolved_settings.work_dir / "evidence"),
+                dns_client=DnspythonResolver(
+                    config=DNSResolverConfig.from_settings(resolved_settings)
+                ),
+            )
+            try:
+                reconciled = await worker.reconcile_interrupted_on_startup()
+                if reconciled:
+                    logger.info("Reconciled %d interrupted execution(s) on startup", reconciled)
+            except Exception:
+                logger.warning(
+                    "Startup execution reconciliation skipped (migrations may be pending)",
+                    exc_info=True,
+                )
+            worker_task = asyncio.create_task(
+                worker.run_forever(),
+                name="cybersentinel-execution-worker",
+            )
+            application.state.execution_worker = worker
+            logger.info("Local execution worker started (concurrency=1)")
+
         yield
+
+        if worker is not None and worker_task is not None:
+            worker.stop()
+            try:
+                await asyncio.wait_for(worker_task, timeout=5.0)
+            except TimeoutError:
+                worker_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker_task
+            logger.info("Local execution worker stopped")
 
         if owns_db_manager:
             await resolved_db_manager.dispose()
