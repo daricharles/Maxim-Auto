@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Response, status
 from app import __version__
 from app.api.deps import get_app_settings, get_db_manager
 from app.core.config import Settings
+from app.core.transport import API_CONTRACT
 from app.db.session import DatabaseManager
 from app.schemas.common import HealthResponse, ReadinessResponse
 
@@ -32,6 +33,8 @@ async def get_health(
         service=settings.app_name,
         version=__version__,
         environment=settings.env,
+        transport=settings.transport.value,
+        api_contract=API_CONTRACT,
         timestamp=datetime.now(UTC),
     )
 

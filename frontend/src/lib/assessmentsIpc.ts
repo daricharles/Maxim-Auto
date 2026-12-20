@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { IPC_ERROR_CODES } from './ipcErrorCodes';
 import type {
   AssessmentDto,
   AssessmentListResponse,
@@ -34,21 +35,7 @@ const VALID_POLICY_OUTCOMES: ReadonlySet<string> = new Set<PolicyOutcome>([
   'indeterminate',
 ]);
 
-const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
-  'backend_unavailable',
-  'backend_starting',
-  'backend_shutting_down',
-  'backend_exited_unexpectedly',
-  'backend_not_ready',
-  'request_timeout',
-  'invalid_request',
-  'not_found',
-  'conflict',
-  'invalid_backend_response',
-  'response_too_large',
-  'unauthorized',
-  'unexpected_status',
-]);
+const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>(IPC_ERROR_CODES);
 
 const ASSESSMENT_KEYS = new Set([
   'id',

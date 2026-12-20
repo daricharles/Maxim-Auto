@@ -19,6 +19,7 @@ from app.domain.executions import (
 )
 from app.domain.findings import EvidenceArtifactRecord, FindingRecord
 from app.domain.policy import PolicyOutcome
+from app.domain.runtime import RuntimeKind
 from app.domain.scanners import FindingSeverity
 
 
@@ -78,6 +79,8 @@ class ExecutionRead(BaseModel):
     updated_at: datetime
     run_id: str | None = None
     tool_slot_index: int | None = None
+    runtime_kind: RuntimeKind | None = None
+    daemon_id: str | None = None
 
     @classmethod
     def from_domain(cls, record: AssessmentExecutionRecord) -> ExecutionRead:
@@ -110,6 +113,8 @@ class ExecutionRead(BaseModel):
             updated_at=record.updated_at,
             run_id=record.run_id,
             tool_slot_index=record.tool_slot_index,
+            runtime_kind=None if record.runtime_kind is None else RuntimeKind(record.runtime_kind),
+            daemon_id=record.daemon_id,
         )
 
 

@@ -35,6 +35,7 @@ from app.core.exceptions import ConflictError, UnauthorizedError, ValidationAppE
 from app.domain.llm import BrokerTokenLease
 from app.services.llm_manager.secret_store import redact_secrets
 from app.services.llm_manager.tool_broker import ToolLLMBroker
+from app.services.uds_common import ConnectionTracker, ensure_private_dir
 
 logger = logging.getLogger(__name__)
 
@@ -590,18 +591,19 @@ class ExecutionBrokerUdsServer:
         candidate = socket_dir.resolve() / execution_id / "broker.sock"
         if len(str(candidate).encode("utf-8")) > 96:
             runtime_root = Path(tempfile.gettempdir()) / f"cs-{os.getuid()}" / "bk"
-            runtime_root.mkdir(parents=True, exist_ok=True)
-            os.chmod(runtime_root, 0o700)
+            ensure_private_dir(runtime_root.parent)
+            ensure_private_dir(runtime_root)
             candidate = runtime_root / execution_id[:16] / "b.sock"
         self._socket_path = candidate
         self._server: asyncio.Server | None = None
+        self._connections = ConnectionTracker()
 
     @property
     def socket_path(self) -> Path:
         return self._socket_path
 
     async def start(self) -> Path:
-        self._socket_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self._socket_path.parent)
         if self._socket_path.exists():
             self._socket_path.unlink()
         self._server = await asyncio.start_unix_server(
@@ -611,8 +613,13 @@ class ExecutionBrokerUdsServer:
         os.chmod(self._socket_path, 0o660)
         return self._socket_path
 
-    async def stop(self) -> None:
+    def revoke(self) -> None:
+        """Revoke leases and abort in-flight requests (including upstream calls)."""
         self._service.revoke_execution(self._execution_id)
+        self._connections.abort_all()
+
+    async def stop(self) -> None:
+        self.revoke()
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -628,6 +635,7 @@ class ExecutionBrokerUdsServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        self._connections.register(writer)
         try:
             req_line_b = await asyncio.wait_for(reader.readline(), timeout=10.0)
             if not req_line_b:

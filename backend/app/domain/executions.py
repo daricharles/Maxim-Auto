@@ -240,6 +240,8 @@ class AssessmentExecutionRecord:
     tool_commit_sha: str | None = None
     llm_provider_id: str | None = None
     llm_model_id: str | None = None
+    runtime_kind: str | None = None
+    daemon_id: str | None = None
 
     def __post_init__(self) -> None:
         # 1. Canonical UUID provenance validation

@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { IPC_ERROR_CODES } from './ipcErrorCodes';
 import type { CrystallineTint } from '../theme/crystallineMuiTheme.js';
 import type {
   AuditEventDto,
@@ -16,21 +17,7 @@ const VALID_AUDIT_OUTCOMES: ReadonlySet<string> = new Set<AuditOutcome>([
   'info',
 ]);
 
-const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
-  'backend_unavailable',
-  'backend_starting',
-  'backend_shutting_down',
-  'backend_exited_unexpectedly',
-  'backend_not_ready',
-  'request_timeout',
-  'invalid_request',
-  'not_found',
-  'conflict',
-  'invalid_backend_response',
-  'response_too_large',
-  'unauthorized',
-  'unexpected_status',
-]);
+const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>(IPC_ERROR_CODES);
 
 export const DEFAULT_ACTIVITY_LOG_PAGE_SIZE = 25;
 export const MAX_ACTIVITY_LOG_PAGE_SIZE = 100;

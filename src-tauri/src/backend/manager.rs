@@ -7,8 +7,8 @@
 //! startup completes, while still protecting against hard Tauri crashes).
 
 use crate::backend::config::{
-    allocate_ephemeral_loopback_port, build_backend_launch_spec, build_migration_spec, ApiToken,
-    BackendError, BackendRuntimeConfig, LOOPBACK_HOST,
+    allocate_ephemeral_loopback_port, build_backend_launch_spec, ApiToken, BackendError,
+    BackendRuntimeConfig, LOOPBACK_HOST,
 };
 use crate::backend::health::{LoopbackReadinessProbe, ReadinessOutcome, ReadinessProbe};
 use crate::backend::log_lifecycle;
@@ -355,34 +355,9 @@ fn start_backend_on_thread(
     );
 
     config.ensure_data_directories()?;
-    let token = ApiToken::generate()?;
 
-    // Step 1: Run Alembic migrations before launching FastAPI.
-    let migration_spec = build_migration_spec(config)?;
-    log_lifecycle(
-        "INFO",
-        "backend_migration_started",
-        serde_json::json!({
-            "database_file": config.database_path().file_name().and_then(|n| n.to_str()).unwrap_or("cybersentinel.db"),
-        }),
-    );
-
-    if let Err(err) = launcher.run_migrations(&migration_spec, config.migration_timeout) {
-        log_lifecycle(
-            "ERROR",
-            "backend_migration_failed",
-            serde_json::json!({ "error": err.to_string() }),
-        );
-        return Err(err);
-    }
-
-    log_lifecycle(
-        "INFO",
-        "backend_migration_completed",
-        serde_json::json!({ "status": "ok" }),
-    );
-
-    // Step 2: Allocate loopback port & launch FastAPI with bounded retries.
+    // The backend takes the database lock, backs up and migrates before serving.
+    // Allocate a loopback port and launch the backend with bounded retries.
     let overall_deadline = Instant::now() + config.startup_timeout;
     let max_attempts = config.max_port_attempts.max(1);
     let mut last_error: Option<BackendError> = None;
@@ -419,6 +394,8 @@ fn start_backend_on_thread(
             }),
         );
 
+        // A token is never reused across spawn attempts.
+        let token = ApiToken::generate()?;
         let launch_spec = build_backend_launch_spec(config, port, &token)?;
         let secret_arc = Arc::new(token.expose_secret().to_string());
         let mut child = match launcher.spawn_backend(&launch_spec, Some(secret_arc)) {
@@ -431,7 +408,14 @@ fn start_backend_on_thread(
 
         let pid = child.pid();
 
-        match wait_until_ready(config, probe, child.as_mut(), port, overall_deadline, inner) {
+        match wait_until_ready(
+            config,
+            probe,
+            child.as_mut(),
+            (port, &token),
+            overall_deadline,
+            inner,
+        ) {
             Ok(()) => {
                 log_lifecycle(
                     "INFO",
@@ -473,7 +457,16 @@ fn start_backend_on_thread(
 
                 let _ = terminate_and_reap(child.as_mut(), config.graceful_shutdown_timeout);
 
+                // 75: database in use, 76: database unsafe or migration failed,
+                // 78: configuration. Trying again cannot help.
+                let permanent = matches!(
+                    err,
+                    BackendError::ProcessExitedEarly {
+                        exit_code: Some(75 | 76 | 78)
+                    }
+                );
                 let should_retry = matches!(err, BackendError::ProcessExitedEarly { .. })
+                    && !permanent
                     && attempt < max_attempts
                     && Instant::now() < overall_deadline
                     && !is_shutdown_requested(inner);
@@ -501,7 +494,7 @@ fn wait_until_ready(
     config: &BackendRuntimeConfig,
     probe: &dyn ReadinessProbe,
     child: &mut dyn ManagedProcess,
-    port: u16,
+    (port, token): (u16, &ApiToken),
     deadline: Instant,
     inner: &Arc<(Mutex<InnerState>, Condvar)>,
 ) -> Result<(), BackendError> {
@@ -527,7 +520,7 @@ fn wait_until_ready(
         }
 
         let per_probe_timeout = remaining.min(Duration::from_secs(2));
-        match probe.check_ready(port, per_probe_timeout) {
+        match probe.check_ready_with_token(port, token, per_probe_timeout) {
             ReadinessOutcome::Ready => return Ok(()),
             ReadinessOutcome::NotReady(reason) => {
                 last_reason = reason;

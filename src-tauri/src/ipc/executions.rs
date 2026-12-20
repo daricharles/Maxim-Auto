@@ -11,7 +11,7 @@ use crate::backend::engagements::ValidatedUuid;
 use crate::backend::executions::{
     BackendEvidencePayload, BackendExecutionCancelPayload, BackendExecutionCreatePayload,
     BackendExecutionPayload, BackendExecutionPreparePayload, BackendFindingPayload, CleanupStatus,
-    ExecutionStatus, FindingSeverity, DEFAULT_EXECUTION_EVIDENCE_LIMIT,
+    ExecutionStatus, FindingSeverity, RuntimeKind, DEFAULT_EXECUTION_EVIDENCE_LIMIT,
     DEFAULT_EXECUTION_FINDINGS_LIMIT, MAX_EXECUTION_EVIDENCE_LIMIT, MAX_EXECUTION_FINDINGS_LIMIT,
     MAX_EXECUTION_PAGE_OFFSET,
 };
@@ -93,6 +93,10 @@ pub struct ExecutionDto {
     pub finished_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub run_id: Option<String>,
+    pub tool_slot_index: Option<u32>,
+    pub runtime_kind: Option<RuntimeKind>,
+    pub daemon_id: Option<String>,
 }
 
 impl From<BackendExecutionPayload> for ExecutionDto {
@@ -124,6 +128,10 @@ impl From<BackendExecutionPayload> for ExecutionDto {
             finished_at: v.finished_at,
             created_at: v.created_at,
             updated_at: v.updated_at,
+            run_id: v.run_id,
+            tool_slot_index: v.tool_slot_index,
+            runtime_kind: v.runtime_kind,
+            daemon_id: v.daemon_id,
         }
     }
 }

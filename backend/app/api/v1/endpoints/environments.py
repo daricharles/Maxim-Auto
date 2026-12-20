@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, status
 
 from app.api.deps import (
     get_environment_preparation_service,
     get_llm_provider_service,
+    get_work_registry,
     require_api_token,
+    require_work_allowed,
 )
 from app.schemas.environments import (
     LLMHealthCheckRead,
@@ -26,6 +28,7 @@ from app.schemas.environments import (
 )
 from app.services.environment_manager.service import EnvironmentPreparationService
 from app.services.llm_manager.provider_service import LLMProviderService
+from app.services.work_guard import WorkRegistry
 
 router = APIRouter(
     tags=["environments-and-llm"],
@@ -69,17 +72,23 @@ async def list_llm_providers(
 @router.post(
     "/llm/providers/{provider_id}/test",
     response_model=LLMHealthCheckRead,
+    dependencies=[Depends(require_work_allowed)],
     summary="Test LLM provider connectivity, authentication, and model availability",
 )
 async def test_llm_provider(
     provider_id: UUID,
     payload: LLMProviderTestRequest,
     service: LLMProviderService = Depends(get_llm_provider_service),
+    registry: WorkRegistry = Depends(get_work_registry),
 ) -> LLMHealthCheckRead:
-    res = await service.test_connectivity(
-        str(provider_id),
-        allow_external_probe=payload.allow_external_probe,
-        source="desktop_api",
+    res = await registry.run_cancellable(
+        "llm_test",
+        str(uuid4()),
+        service.test_connectivity(
+            str(provider_id),
+            allow_external_probe=payload.allow_external_probe,
+            source="desktop_api",
+        ),
     )
     return LLMHealthCheckRead.from_domain(res)
 
@@ -147,19 +156,30 @@ async def save_tool_configuration(
 @router.post(
     "/tools/{tool_id}/prepare",
     response_model=ToolEnvironmentRead,
-    status_code=status.HTTP_201_CREATED,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_work_allowed)],
     summary="Approve and run isolated environment preparation and validation for a tool",
 )
 async def prepare_tool_environment(
     tool_id: UUID,
     payload: ToolEnvironmentPrepareRequest,
     service: EnvironmentPreparationService = Depends(get_environment_preparation_service),
+    registry: WorkRegistry = Depends(get_work_registry),
 ) -> ToolEnvironmentRead:
-    env = await service.prepare_environment(
+    env, build = await service.begin_preparation(
         str(tool_id),
         operator_approved=payload.operator_approved,
         source="desktop_api",
     )
+    cancel_event = registry.register("environment_build", env.id)
+
+    async def run_build() -> None:
+        try:
+            await build(cancel_event)
+        finally:
+            registry.done("environment_build", env.id)
+
+    registry.spawn(run_build(), name=f"environment-build-{env.id}")
     return ToolEnvironmentRead.from_domain(env)
 
 

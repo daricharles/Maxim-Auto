@@ -505,6 +505,27 @@ Do not approximate supplied designs or invent a competing visual language. Do no
 
 Every feature must be verified before it is considered complete.
 
+### Required test entry point
+
+`scripts/run_tests.sh` is the **required** entry point for running project tests. Run both the
+backend pytest suite and the Rust/Cargo tests through it, never directly (from the repository root):
+
+```bash
+scripts/run_tests.sh --chdir backend .venv/bin/python -m pytest
+scripts/run_tests.sh --chdir src-tauri cargo test
+```
+
+- Direct `pytest` is refused by the guard in `backend/tests/conftest.py`, but
+  `pytest --noconftest` bypasses it.
+- Direct `cargo test` bypasses the wrapper and nothing refuses it.
+- The wrapper protects only its listed data directories (`backend/data`, `data`, the desktop
+  application data directory and `/var/lib/cybersentinel`), and only those that exist when it
+  starts. It is not a general filesystem or network sandbox.
+- `CYBERSENTINEL_TEST_NO_DOCKER=1` hides the rootful (`/run/docker.sock`) and per-user rootless
+  Docker sockets behind `/dev/null`. The paths still exist, so a check for path existence alone
+  stays true; test for an actual Unix socket.
+
+
 Run the checks available in the repository, such as:
 
 - frontend lint;

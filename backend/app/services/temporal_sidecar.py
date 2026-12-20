@@ -26,6 +26,7 @@ from typing import Protocol
 from uuid import UUID
 
 from app.core.exceptions import ValidationAppError
+from app.services.docker_endpoint import DockerEndpoint, rootful_endpoint
 from app.services.network_policy import (
     DockerNetworkPolicyManager,
     ExecutionNetworkMode,
@@ -144,6 +145,7 @@ def build_temporal_sidecar_argv(
         "docker",
         "run",
         "-d",
+        "--pull=never",
         "--name",
         config.container_name,
         "--label",
@@ -183,12 +185,14 @@ def build_temporal_sidecar_argv(
 class DockerCliSidecarRuntime:
     """Real Docker CLI implementation of `SidecarDockerProtocol` (no shell)."""
 
-    def __init__(self, *, docker_binary: str = "docker") -> None:
-        self._docker = docker_binary
+    def __init__(self, *, endpoint: DockerEndpoint | None = None) -> None:
+        self._endpoint = endpoint or rootful_endpoint()
 
     async def _exec(self, args: Sequence[str], max_seconds: float) -> tuple[int, str, str]:
+        # `args` is Docker CLI arguments only; the endpoint supplies binary and daemon.
         proc = await asyncio.create_subprocess_exec(
-            *args,
+            *self._endpoint.command(*args),
+            env=self._endpoint.env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -200,7 +204,7 @@ class DockerCliSidecarRuntime:
         )
 
     async def run_detached(self, argv: Sequence[str], *, timeout_seconds: float) -> str:
-        cmd = [self._docker, *argv[1:]] if argv and argv[0] == "docker" else list(argv)
+        cmd = list(argv[1:]) if argv and argv[0] == "docker" else list(argv)
         rc, out, err = await self._exec(cmd, max_seconds=timeout_seconds)
         if rc != 0 or not out:
             raise RuntimeError(f"Failed to start Temporal sidecar: {err}")
@@ -211,7 +215,6 @@ class DockerCliSidecarRuntime:
     ) -> tuple[bool, str]:
         rc, out, err = await self._exec(
             [
-                self._docker,
                 "exec",
                 container_name,
                 "temporal",
@@ -227,12 +230,12 @@ class DockerCliSidecarRuntime:
 
     async def stop_and_remove(self, container_name: str, *, timeout_seconds: float) -> None:
         await self._exec(
-            [self._docker, "rm", "-f", container_name],
+            ["rm", "-f", container_name],
             max_seconds=timeout_seconds,
         )
 
     async def container_exists(self, container_name: str) -> bool:
-        rc, _, _ = await self._exec([self._docker, "inspect", container_name], max_seconds=5.0)
+        rc, _, _ = await self._exec(["inspect", container_name], max_seconds=5.0)
         return rc == 0
 
 
@@ -242,12 +245,12 @@ class TemporalSidecarManager:
     def __init__(
         self,
         *,
-        network_manager: DockerNetworkPolicyManager | None = None,
-        docker_runtime: SidecarDockerProtocol | None = None,
+        network_manager: DockerNetworkPolicyManager,
+        docker_runtime: SidecarDockerProtocol,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
-        self._network_manager = network_manager or DockerNetworkPolicyManager()
-        self._docker = docker_runtime or DockerCliSidecarRuntime()
+        self._network_manager = network_manager
+        self._docker = docker_runtime
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
 
     async def start_and_wait_healthy(

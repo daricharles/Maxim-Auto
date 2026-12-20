@@ -116,14 +116,6 @@ impl StubLauncher {
 }
 
 impl ProcessLauncher for StubLauncher {
-    fn run_migrations(
-        &self,
-        _spec: &ChildLaunchSpec,
-        _timeout: Duration,
-    ) -> Result<(), BackendError> {
-        Ok(())
-    }
-
     fn spawn_backend(
         &self,
         spec: &ChildLaunchSpec,

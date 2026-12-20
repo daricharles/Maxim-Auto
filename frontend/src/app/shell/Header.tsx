@@ -1,5 +1,7 @@
 import { Avatar, Box, IconButton, Tooltip, Typography } from '@mui/material';
 import { styled } from '@mui/material/styles';
+import { EmergencyStopButton } from '../../components/ExecutionControl';
+import type { ExecutionControl } from '../../hooks/useExecutionControl';
 import { BackendStatusIndicator } from '../../components/BackendStatusIndicator';
 import { IconMenu2, IconMoon, IconSun } from '../../components/Icons';
 import type { ThemeMode } from '../../theme/themePersistence';
@@ -65,9 +67,10 @@ export interface HeaderProps {
   mobileOpen: boolean;
   onMenuToggle: () => void;
   onThemeToggle: () => void;
+  control: ExecutionControl;
 }
 
-export function Header({ mode, mobileOpen, onMenuToggle, onThemeToggle }: HeaderProps) {
+export function Header({ mode, mobileOpen, onMenuToggle, onThemeToggle, control }: HeaderProps) {
   const nextThemeLabel = mode === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
 
   return (
@@ -86,6 +89,7 @@ export function Header({ mode, mobileOpen, onMenuToggle, onThemeToggle }: Header
 
       <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: '10px', sm: '16px' }, minWidth: 0 }}>
         <BackendStatusIndicator />
+        <EmergencyStopButton control={control} />
 
         <Tooltip title={nextThemeLabel}>
           <ThemeToggleButton

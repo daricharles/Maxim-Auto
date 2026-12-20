@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
+import signal
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -66,6 +68,12 @@ _HARDENED_GIT_CONFIG_FLAGS: tuple[str, ...] = (
     "-c",
     "credential.helper=",
 )
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    """Kill Git and every process it started (it leads its own process group)."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
 
 
 class RepositoryCloneError(RuntimeError):
@@ -224,6 +232,7 @@ class GitCloner:
                 env=_sanitized_git_env(proxy_url=proxy_url),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,  # so helpers like git-remote-https die with it
             )
         except (FileNotFoundError, OSError) as exc:
             raise RepositoryCloneError(
@@ -242,7 +251,7 @@ class GitCloner:
                 for p in pending:
                     p.cancel()
                 if cancel_task in done and not comm_task.done():
-                    proc.kill()
+                    _kill_group(proc)
                     comm_task.cancel()
                     with contextlib.suppress(BaseException):
                         await comm_task
@@ -252,7 +261,7 @@ class GitCloner:
                         f"{step_name} cancelled by operator.", cancelled=True
                     )
                 if not comm_task.done():
-                    proc.kill()
+                    _kill_group(proc)
                     comm_task.cancel()
                     with contextlib.suppress(BaseException):
                         await comm_task
@@ -268,7 +277,7 @@ class GitCloner:
                         comm_task, timeout=timeout_seconds
                     )
                 except TimeoutError as exc:
-                    proc.kill()
+                    _kill_group(proc)
                     with contextlib.suppress(Exception):
                         await comm_task
                     raise RepositoryCloneError(
@@ -276,6 +285,10 @@ class GitCloner:
                     ) from exc
         except ValidationAppError:
             raise
+        finally:
+            # Also reached when this task is cancelled, e.g. at shutdown.
+            if proc.returncode is None:
+                _kill_group(proc)
 
         if proc.returncode != 0:
             err_msg = stderr_bytes.decode("utf-8", errors="replace").strip()

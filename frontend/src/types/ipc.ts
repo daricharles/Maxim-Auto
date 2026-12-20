@@ -24,7 +24,18 @@ export type IpcErrorCode =
   | 'invalid_backend_response'
   | 'response_too_large'
   | 'unauthorized'
-  | 'unexpected_status';
+  | 'unexpected_status'
+  | 'service_not_installed'
+  | 'service_permission_denied'
+  | 'service_not_listening'
+  | 'service_socket_insecure'
+  | 'backend_incompatible'
+  | 'emergency_stop_active'
+  | 'stop_not_complete'
+  | 'session_held'
+  | 'session_not_held'
+  | 'request_expired'
+  | 'outcome_unknown';
 
 export interface IpcError {
   code: IpcErrorCode;
@@ -296,6 +307,8 @@ export type ExecutionStatus =
 
 export type CleanupStatus = 'not_started' | 'pending' | 'verified' | 'failed';
 
+export type RuntimeKind = 'rootful' | 'rootless';
+
 export type FindingSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
 
 export interface PrepareExecutionRequest {
@@ -333,6 +346,11 @@ export interface ExecutionDto {
   finishedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  runId: string | null;
+  toolSlotIndex: number | null;
+  /** Null only for executions recorded before runtime assignment existed. */
+  runtimeKind: RuntimeKind | null;
+  daemonId: string | null;
 }
 
 export interface PrepareExecutionResponse {
@@ -710,4 +728,30 @@ export interface ToolEnvironmentDto {
 
 export interface ToolEnvironmentListResponse {
   items: ToolEnvironmentDto[];
+}
+
+// --- Execution control (ADR-016) ---
+
+export interface StopItemDto {
+  kind: string;
+  item_id: string;
+  state: string;
+  detail: string;
+}
+
+export interface StopStatusDto {
+  state: 'idle' | 'stopped' | 'stopping' | 'stop_unconfirmed' | 'stop_failed';
+  latched: boolean;
+  items: StopItemDto[];
+  active_work: number;
+}
+
+export type SessionStateDto = 'not_required' | 'held' | 'held_elsewhere' | 'unavailable';
+
+export interface ControlStateDto {
+  session: SessionStateDto;
+  stopPending: boolean;
+  /** Null when the backend could not be asked. Never treat that as stopped. */
+  stop: StopStatusDto | null;
+  error: IpcError | null;
 }

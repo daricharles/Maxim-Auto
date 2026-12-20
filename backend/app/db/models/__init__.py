@@ -3,6 +3,13 @@
 from app.db.models.app_preferences import AppPreferencesModel
 from app.db.models.assessment import AssessmentModel
 from app.db.models.audit_event import AuditEventModel
+from app.db.models.cleanup import ExecutionCleanupTaskModel
+from app.db.models.control import (
+    ControlSessionModel,
+    ControlStateModel,
+    RequestLedgerModel,
+    UnverifiedWorkModel,
+)
 from app.db.models.engagement import (
     AuthorizationRecordModel,
     EngagementModel,
@@ -26,14 +33,19 @@ __all__ = [
     "AssessmentRunModel",
     "AuditEventModel",
     "AuthorizationRecordModel",
+    "ControlSessionModel",
+    "ControlStateModel",
     "EngagementModel",
+    "ExecutionCleanupTaskModel",
     "ExecutionEvidenceModel",
     "ExecutionFindingModel",
     "LLMProviderModel",
     "PolicySnapshotModel",
+    "RequestLedgerModel",
     "ScopeExclusionModel",
     "TargetModel",
     "ToolConfigurationModel",
     "ToolEnvironmentModel",
     "ToolProfileModel",
+    "UnverifiedWorkModel",
 ]

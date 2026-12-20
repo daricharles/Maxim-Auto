@@ -36,6 +36,8 @@ class HealthResponse(BaseModel):
     service: str
     version: str
     environment: str
+    transport: str
+    api_contract: int
     timestamp: datetime
 
 

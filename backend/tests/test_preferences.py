@@ -24,7 +24,7 @@ from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
 from app.services.audit_service import AuditService
 from app.services.preferences_service import PreferencesService
-from tests.conftest import run_alembic_downgrade, run_alembic_upgrade
+from tests.conftest import AUTH_HEADERS, TEST_API_TOKEN, run_alembic_downgrade, run_alembic_upgrade
 
 
 @pytest.mark.asyncio
@@ -153,12 +153,14 @@ async def test_preferences_persist_across_application_restarts(
         env="testing",
         database_url=temp_db_url,
         work_dir=tmp_path / "work",
-        api_token=None,
+        api_token=TEST_API_TOKEN,
     )
     app1 = create_app(settings=settings1)
     async with app1.router.lifespan_context(app1):
         transport1 = ASGITransport(app=app1)
-        async with AsyncClient(transport=transport1, base_url="http://127.0.0.1:8000") as client1:
+        async with AsyncClient(
+            transport=transport1, base_url="http://127.0.0.1:8000", headers=AUTH_HEADERS
+        ) as client1:
             put_resp = await client1.put(
                 "/api/v1/settings/preferences",
                 json={"theme": "dark"},
@@ -172,12 +174,14 @@ async def test_preferences_persist_across_application_restarts(
         env="testing",
         database_url=temp_db_url,
         work_dir=tmp_path / "work",
-        api_token=None,
+        api_token=TEST_API_TOKEN,
     )
     app2 = create_app(settings=settings2)
     async with app2.router.lifespan_context(app2):
         transport2 = ASGITransport(app=app2)
-        async with AsyncClient(transport=transport2, base_url="http://127.0.0.1:8000") as client2:
+        async with AsyncClient(
+            transport=transport2, base_url="http://127.0.0.1:8000", headers=AUTH_HEADERS
+        ) as client2:
             get_resp = await client2.get("/api/v1/settings/preferences")
             assert get_resp.status_code == 200
             assert get_resp.json() == {"theme": "dark", "updated_at": saved_timestamp}

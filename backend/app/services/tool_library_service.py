@@ -45,6 +45,7 @@ from app.services.repository_analyzer.url_validator import (
     validate_requested_ref,
 )
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
+from app.services.work_guard import assert_work_allowed
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_LIST_LIMIT = 100
@@ -57,9 +58,19 @@ class ToolImportCoordinator:
         self._semaphore = asyncio.Semaphore(1)
         self._cancel_events: dict[str, asyncio.Event] = {}
         self._tasks: dict[str, asyncio.Task[ToolProfileRecord]] = {}
+        self.blocked = False  # set while emergency stop is latched
+
+    def active(self) -> list[str]:
+        return sorted(self._cancel_events)
+
+    def cancel_all(self) -> None:
+        for event in self._cancel_events.values():
+            event.set()
 
     def register_cancel_event(self, tool_id: str) -> asyncio.Event:
         ev = asyncio.Event()
+        if self.blocked:
+            ev.set()
         self._cancel_events[tool_id] = ev
         return ev
 
@@ -177,6 +188,7 @@ class ToolLibraryService:
             },
             commit=False,
         )
+        await assert_work_allowed(self._session)
         await self._session.commit()
 
         if run_async:
@@ -476,6 +488,7 @@ class ToolLibraryService:
             metadata={"canonical_repo_url": record.canonical_repo_url},
             commit=False,
         )
+        await assert_work_allowed(self._session)
         await self._session.commit()
 
         if run_async:

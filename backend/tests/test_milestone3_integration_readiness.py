@@ -18,6 +18,8 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -36,6 +38,7 @@ from app.repositories.finding_repository import (
     SQLAlchemyEvidenceRepository,
     SQLAlchemyFindingRepository,
 )
+from app.services.docker_endpoint import rootful_endpoint
 from app.services.docker_runtime import DockerCleanupVerifier, DockerCliRuntime
 from app.services.egress_proxy import TargetEgressScope
 from app.services.evidence_normalizer import annotate_cross_tool_overlaps
@@ -86,19 +89,66 @@ def _docker_available() -> bool:
         return False
 
 
-async def _run_docker(*args: str, check: bool = False) -> int:
-    docker_bin = shutil.which("docker") or "/usr/bin/docker"
+async def _exec_docker(*args: str) -> tuple[int, str]:
+    """Run against the rootful daemon, the one `DockerCliRuntime()` cleans up."""
+    endpoint = rootful_endpoint()
     proc = await asyncio.create_subprocess_exec(
-        docker_bin,
-        *args,
+        *endpoint.command(*args),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=endpoint.env(),
     )
-    await asyncio.wait_for(proc.communicate(), timeout=15.0)
-    rc = proc.returncode or 0
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15.0)
+    except BaseException:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        raise
+    return proc.returncode or 0, stdout.decode()
+
+
+async def _run_docker(*args: str, check: bool = False) -> int:
+    rc, _ = await _exec_docker(*args)
     if check and rc != 0:
         raise RuntimeError(f"docker {' '.join(args)} exited with {rc}")
     return rc
+
+
+async def _owned_ids(kind: str, execution_id: str) -> list[str]:
+    """IDs of containers or networks carrying exactly this execution's ownership label."""
+    listing = ["ps", "-a"] if kind == "container" else ["network", "ls"]
+    label = f"label=cybersentinel.execution_id={execution_id}"
+    rc, out = await _exec_docker(*listing, "-q", "--no-trunc", "--filter", label)
+    if rc != 0:
+        raise RuntimeError(f"Cannot list test-owned {kind}s; cleanup is unverified.")
+    return out.split()
+
+
+@asynccontextmanager
+async def _removing_owned_resources(*execution_ids: str) -> AsyncIterator[None]:
+    """Remove whatever these freshly generated IDs labelled, however far setup got.
+
+    Selection is by label, never by name, so a resource that merely shares a name
+    survives. Containers go first because they hold the networks open.
+    """
+    try:
+        yield
+    finally:
+        for execution_id in execution_ids:
+            for container_id in await _owned_ids("container", execution_id):
+                # One hung removal must not skip the rest; the re-listing below reports it.
+                with suppress(TimeoutError):
+                    await _exec_docker("rm", "-f", container_id)
+        leftovers: list[str] = []
+        for execution_id in execution_ids:
+            for network_id in await _owned_ids("network", execution_id):
+                with suppress(TimeoutError):
+                    await _exec_docker("network", "rm", network_id)
+            leftovers += await _owned_ids("container", execution_id)
+            leftovers += await _owned_ids("network", execution_id)
+        if leftovers:
+            raise RuntimeError(f"Test-owned Docker resources remain: {leftovers}")
 
 
 class _StubBrokerDispatcher:
@@ -317,34 +367,57 @@ async def test_real_docker_crash_window_orphan_cleanup_and_label_protection(
     owned_net = f"cs-internal-{exec_id}"
     foreign_ctr = f"cs-exec-{foreign_id}"
 
-    # Create real Docker resources simulating a crash BEFORE container_id/network_id DB write
-    await _run_docker(
-        "network",
-        "create",
-        "--driver",
-        "bridge",
-        "--internal",
-        "--opt",
-        "com.docker.network.bridge.enable_icc=false",
-        "--label",
-        f"cybersentinel.execution_id={exec_id}",
-        owned_net,
-        check=True,
-    )
-    for cname in (owned_exec_ctr, owned_sidecar_ctr):
+    async with _removing_owned_resources(exec_id, foreign_id):
+        # Create real Docker resources simulating a crash BEFORE container_id/network_id DB write
+        await _run_docker(
+            "network",
+            "create",
+            "--driver",
+            "bridge",
+            "--internal",
+            "--opt",
+            "com.docker.network.bridge.enable_icc=false",
+            "--label",
+            f"cybersentinel.execution_id={exec_id}",
+            owned_net,
+            check=True,
+        )
+        for cname in (owned_exec_ctr, owned_sidecar_ctr):
+            await _run_docker(
+                "run",
+                "-d",
+                "--name",
+                cname,
+                "--network",
+                owned_net,
+                "--user",
+                "65532:65532",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--label",
+                f"cybersentinel.execution_id={exec_id}",
+                "--entrypoint",
+                "python3",
+                "cybersentinel/mock-scanner:1.0.0",
+                "-c",
+                "import time; time.sleep(60)",
+                check=True,
+            )
+
+        # Foreign lookalike container with different execution_id label MUST NOT be removed
         await _run_docker(
             "run",
             "-d",
             "--name",
-            cname,
+            foreign_ctr,
             "--network",
-            owned_net,
+            "none",
             "--user",
             "65532:65532",
             "--read-only",
             "--cap-drop=ALL",
             "--label",
-            f"cybersentinel.execution_id={exec_id}",
+            f"cybersentinel.execution_id={foreign_id}",
             "--entrypoint",
             "python3",
             "cybersentinel/mock-scanner:1.0.0",
@@ -353,29 +426,6 @@ async def test_real_docker_crash_window_orphan_cleanup_and_label_protection(
             check=True,
         )
 
-    # Foreign lookalike container with different execution_id label MUST NOT be removed
-    await _run_docker(
-        "run",
-        "-d",
-        "--name",
-        foreign_ctr,
-        "--network",
-        "none",
-        "--user",
-        "65532:65532",
-        "--read-only",
-        "--cap-drop=ALL",
-        "--label",
-        f"cybersentinel.execution_id={foreign_id}",
-        "--entrypoint",
-        "python3",
-        "cybersentinel/mock-scanner:1.0.0",
-        "-c",
-        "import time; time.sleep(60)",
-        check=True,
-    )
-
-    try:
         broker = ToolLLMBroker()
         prov = LLMProviderRecord(
             id=str(uuid4()),
@@ -416,6 +466,7 @@ async def test_real_docker_crash_window_orphan_cleanup_and_label_protection(
             updated_at=now,
             container_id=None,
             network_id=None,
+            daemon_id=await DockerCliRuntime().verify_daemon(),
         )
 
         verifier = DockerCleanupVerifier(DockerCliRuntime(), broker=broker, work_dir=tmp_path)
@@ -431,10 +482,69 @@ async def test_real_docker_crash_window_orphan_cleanup_and_label_protection(
         # Broker token revoked
         with pytest.raises(Exception, match="revoked"):
             broker.verify_lease(token_id=lease.token_id, token_secret=lease.token_secret)
-    finally:
-        for name in (owned_exec_ctr, owned_sidecar_ctr, foreign_ctr):
-            await _run_docker("rm", "-f", name)
-        await _run_docker("network", "rm", owned_net)
+
+
+class _FakeDocker:
+    """Label-aware stand-in for the Docker CLI. Fails at the Nth create, after creating."""
+
+    def __init__(self, fail_at: int) -> None:
+        self.fail_at = fail_at
+        self.creates = 0
+        # id -> (kind, ownership label). The bystander belongs to someone else.
+        self.resources = {
+            "bystander-ct": ("container", "cybersentinel.execution_id=someone-else"),
+            "bystander-net": ("network", "cybersentinel.execution_id=someone-else"),
+        }
+
+    async def __call__(self, *args: str) -> tuple[int, str]:
+        kind = "network" if args[0] == "network" else "container"
+        if args[0] == "run" or args[:2] == ("network", "create"):
+            self.creates += 1
+            label = args[args.index("--label") + 1]
+            self.resources[f"new-{self.creates}"] = (kind, label)
+            if self.creates == self.fail_at:
+                raise TimeoutError("simulated setup failure")
+            return 0, ""
+        if args[0] == "ps" or args[:2] == ("network", "ls"):
+            wanted = args[-1].removeprefix("label=")
+            return 0, "\n".join(k for k, v in self.resources.items() if v == (kind, wanted))
+        if args[0] == "rm" or args[:2] == ("network", "rm"):
+            del self.resources[args[-1]]
+            return 0, ""
+        raise AssertionError(f"unexpected docker call: {args}")
+
+
+@pytest.mark.asyncio
+async def test_hung_removal_does_not_skip_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _FakeDocker(fail_at=0)
+    owner = "cybersentinel.execution_id=mine"
+    fake.resources |= {"stuck": ("container", owner), "next": ("container", owner)}
+
+    async def _stuck(*args: str) -> tuple[int, str]:
+        if args[-1] == "stuck":
+            raise TimeoutError
+        return await fake(*args)
+
+    monkeypatch.setitem(globals(), "_exec_docker", _stuck)
+    with pytest.raises(RuntimeError, match="remain: \\['stuck'\\]"):
+        async with _removing_owned_resources("mine"):
+            pass
+    assert sorted(fake.resources) == ["bystander-ct", "bystander-net", "stuck"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4])
+async def test_crash_window_partial_setup_leaves_only_foreign_resources(
+    fail_at: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _FakeDocker(fail_at)
+    monkeypatch.setitem(globals(), "_exec_docker", fake)
+
+    with pytest.raises(TimeoutError, match="simulated setup failure"):
+        await test_real_docker_crash_window_orphan_cleanup_and_label_protection(tmp_path)
+
+    assert fake.creates == fail_at
+    assert sorted(fake.resources) == ["bystander-ct", "bystander-net"]
 
 
 # ---------------------------------------------------------------------------

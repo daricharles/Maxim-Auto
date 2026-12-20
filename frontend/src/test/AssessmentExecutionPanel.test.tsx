@@ -45,6 +45,10 @@ function makeExecution(status: string) {
     finishedAt: status === 'completed' ? '2026-12-18T12:00:03+00:00' : null,
     createdAt: '2026-12-18T12:00:00+00:00',
     updatedAt: '2026-12-18T12:00:03+00:00',
+    runId: null,
+    toolSlotIndex: null,
+    runtimeKind: 'rootful',
+    daemonId: 'test-daemon-id',
   };
 }
 

@@ -18,12 +18,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ValidationAppError
@@ -32,6 +32,7 @@ from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
 from app.domain.execution_adapters import ExecutionAdapterRegistry, MockExecutionAdapter
 from app.domain.executions import AssessmentExecutionRecord, CleanupStatus, ExecutionStatus
+from app.domain.runtime import CleanupOutcome, RuntimeKind
 from app.domain.scanners import ClosedScannerRegistry, ParsedScannerOutput, ScannerAdapter
 from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
@@ -46,11 +47,17 @@ from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshot
 from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
 from app.repositories.scope_exclusion_repository import SQLAlchemyScopeExclusionRepository
 from app.repositories.target_repository import SQLAlchemyTargetRepository
+from app.services import authority as authority_reasons
 from app.services.audit_service import AuditService
+from app.services.authority import AuthorityClock
+from app.services.cleanup_ledger import (
+    RoutedCleanupVerifier,
+    outstanding_cleanup_ids,
+    record_cleanup_state,
+)
 from app.services.docker_runtime import (
     ContainerExecutionRequest,
     ContainerRuntime,
-    DockerCleanupVerifier,
     RuntimeUnavailableError,
 )
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
@@ -85,6 +92,13 @@ class LocalExecutionWorker:
         worker_id: str | None = None,
         now_fn: Callable[[], datetime] | None = None,
         monotonic_fn: Callable[[], float] | None = None,
+        runtime_kind: RuntimeKind = RuntimeKind.ROOTFUL,
+        recovery_runtime_for: Callable[[RuntimeKind], ContainerRuntime | None] | None = None,
+        cleanup_retry_interval_seconds: float = 30.0,
+        claim_gate: Callable[[AsyncSession], Awaitable[bool]] | None = None,
+        authority: AuthorityClock | None = None,
+        authority_check_interval_seconds: float = 1.0,
+        authority_failure_limit_seconds: float = 5.0,
     ) -> None:
         self._db_manager = db_manager
         self._runtime = runtime
@@ -98,13 +112,25 @@ class LocalExecutionWorker:
         self._worker_id = worker_id or f"local-worker-{uuid4().hex[:8]}"
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
         self._monotonic_fn = monotonic_fn or time.monotonic
-        self._cleanup_verifier = DockerCleanupVerifier(
-            runtime,
+        # New work runs on `runtime_kind`; recovery asks whichever daemon owns the record.
+        # Without a resolver, the other kind is unreachable and its cleanup stays pending.
+        self._runtime_kind = runtime_kind
+        self._cleanup_retry_interval = cleanup_retry_interval_seconds
+        self._cleanup_verifier = RoutedCleanupVerifier(
+            runtime_for=recovery_runtime_for
+            or (lambda kind: runtime if kind is runtime_kind else None),
+            db_manager=db_manager,
             broker=self._broker,
             work_dir=self._work_dir,
             now_fn=self._now_fn,
         )
         self._stop_event = asyncio.Event()
+        self._daemon_down = False
+        # Emergency stop and the session lease; None allows claiming (tests).
+        self._claim_gate = claim_gate
+        self._authority = authority or AuthorityClock()
+        self._authority_check_interval = authority_check_interval_seconds
+        self._authority_failure_limit = authority_failure_limit_seconds
 
     def _resolve_scanner_adapter(self, *, tool_id: str, tool_version: str) -> ScannerAdapter:
         """Resolve an approved adapter through `ExecutionAdapterRegistry` (closed, no plugins)."""
@@ -113,7 +139,11 @@ class LocalExecutionWorker:
         exec_adapter = self._adapter_registry.resolve(tool_id=tool_id, tool_version=tool_version)
         if isinstance(exec_adapter, MockExecutionAdapter):
             return exec_adapter.inner_scanner
-        readiness = exec_adapter.verify_readiness(image_present=False, rootless_available=False)
+        # `claim_next_queued` verified the selected daemon, so its kind answers this.
+        readiness = exec_adapter.verify_readiness(
+            image_present=False,
+            rootless_available=self._runtime_kind is RuntimeKind.ROOTLESS,
+        )
         raise ValidationAppError(
             f"Adapter '{tool_id}' is not ready for runtime execution ({readiness.reason_code}): "
             f"{readiness.detail}"
@@ -168,32 +198,88 @@ class LocalExecutionWorker:
           authoritative `DockerCleanupVerifier`.
         """
         reconciled_count = 0
-        async with self._db_manager.session_factory() as session:
-            active = await SQLAlchemyExecutionRepository(session).list_active(limit=100)
-
-        for rec in active:
-            if rec.status is ExecutionStatus.QUEUED:
-                continue
-            if rec.status is ExecutionStatus.CANCELLING:
-                await self._finalize_if_cancelling_or_fetch(rec.id)
-                await self._reconcile_parent_run(rec.run_id)
-                reconciled_count += 1
-            elif rec.status in (ExecutionStatus.PREPARING, ExecutionStatus.RUNNING):
-                cleanup_receipt = await self._cleanup_verifier.verify_cleanup(rec)
-                await self._fail_execution(
-                    execution_id=rec.id,
-                    expected_status=rec.status,
-                    reason="Execution interrupted by backend restart; automatic retry disabled.",
-                    cleanup_status=cleanup_receipt.cleanup_status,
-                    event_type="execution.failed",
-                )
-                await self._reconcile_parent_run(rec.run_id)
-                reconciled_count += 1
+        seen: set[str] = set()
+        while batch := await self._interrupted_batch(seen):
+            for rec in batch:
+                seen.add(rec.id)
+                reconciled_count += await self._reconcile_interrupted(rec)
         return reconciled_count
+
+    async def _interrupted_batch(self, seen: set[str]) -> list[AssessmentExecutionRecord]:
+        async with self._db_manager.session_factory() as session:
+            stmt = select(AssessmentExecutionModel.id).where(
+                AssessmentExecutionModel.status.in_(
+                    (
+                        ExecutionStatus.PREPARING.value,
+                        ExecutionStatus.RUNNING.value,
+                        ExecutionStatus.CANCELLING.value,
+                    )
+                ),
+                AssessmentExecutionModel.id.not_in(seen),
+            )
+            ids = (await session.execute(stmt.limit(100))).scalars().all()
+            repository = SQLAlchemyExecutionRepository(session)
+            records = [await repository.get_by_id(str(item)) for item in ids]
+        return [record for record in records if record is not None]
+
+    async def _reconcile_interrupted(self, rec: AssessmentExecutionRecord) -> int:
+        if rec.status is ExecutionStatus.CANCELLING:
+            await self._finalize_if_cancelling_or_fetch(rec.id)
+            await self._reconcile_parent_run(rec.run_id)
+            return 1
+        elif rec.status in (ExecutionStatus.PREPARING, ExecutionStatus.RUNNING):
+            cleanup_receipt = await self._cleanup_verifier.verify_cleanup(rec)
+            await self._fail_execution(
+                execution_id=rec.id,
+                expected_status=rec.status,
+                reason="Execution interrupted by backend restart; automatic retry disabled.",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                event_type="execution.failed",
+            )
+            await self._reconcile_parent_run(rec.run_id)
+            return 1
+        return 0
+
+    async def retry_outstanding_cleanups(self, *, limit: int = 20) -> int:
+        """Re-run cleanup for finished executions not yet verified; returns how many now are.
+
+        Terminal execution rows stay immutable; progress is recorded on the cleanup task.
+        """
+        async with self._db_manager.session_factory() as session:
+            ids = await outstanding_cleanup_ids(session, limit=limit)
+        verified = 0
+        for execution_id in ids:
+            async with self._db_manager.session_factory() as session:
+                record = await SQLAlchemyExecutionRepository(session).get_by_id(execution_id)
+            if record is None:
+                continue
+            receipt = await self._cleanup_verifier.verify_cleanup(record)
+            if receipt.cleanup_status is not CleanupStatus.VERIFIED:
+                continue
+            verified += 1
+            async with self._db_manager.session_factory() as session:
+                await AuditService(SQLAlchemyAuditRepository(session)).record_event(
+                    event_type="execution.cleanup_verified",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment_execution",
+                    resource_id=record.id,
+                    metadata={"runtime_kind": record.runtime_kind or "rootful"},
+                    commit=True,
+                )
+        return verified
 
     async def run_forever(self, *, poll_interval_seconds: float = 0.5) -> None:
         """Poll and process queued executions one at a time until `stop()` is called."""
+        next_cleanup_retry = 0.0
         while not self._stop_event.is_set():
+            if time.monotonic() >= next_cleanup_retry:
+                try:
+                    await self.retry_outstanding_cleanups()
+                except Exception:
+                    logger.exception("Outstanding cleanup retry failed")
+                next_cleanup_retry = time.monotonic() + self._cleanup_retry_interval
             try:
                 processed = await self.process_one()
             except Exception:
@@ -205,20 +291,60 @@ class LocalExecutionWorker:
                 except TimeoutError:
                     continue
 
+    def _queued_for_this_runtime(self) -> Select[str]:
+        """Oldest-first queued work frozen to the selected kind; NULL (legacy) is rootful."""
+        kind = AssessmentExecutionModel.runtime_kind == self._runtime_kind.value
+        if self._runtime_kind is RuntimeKind.ROOTFUL:
+            kind = or_(kind, AssessmentExecutionModel.runtime_kind.is_(None))
+        return (
+            select(AssessmentExecutionModel.id)
+            .where(AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value, kind)
+            .order_by(AssessmentExecutionModel.created_at.asc(), AssessmentExecutionModel.id.asc())
+            .limit(1)
+        )
+
+    async def _claimable_daemon(self) -> str | None:
+        """Engine ID to claim with, when matching work is queued and the daemon answers.
+
+        Otherwise the work stays QUEUED: it is never failed for a daemon outage and
+        never sent to another daemon. The daemon is only probed when work is waiting.
+        """
+        async with self._db_manager.session_factory() as session:
+            queued = await session.scalar(self._queued_for_this_runtime())
+        if queued is None:
+            return None
+        try:
+            daemon_id = await self._runtime.verify_daemon()
+        except RuntimeUnavailableError as exc:
+            if not self._daemon_down:
+                logger.warning(
+                    "%s runtime unavailable; queued executions are waiting: %s",
+                    self._runtime_kind.value,
+                    exc,
+                )
+            self._daemon_down = True
+            return None
+        self._daemon_down = False
+        return daemon_id
+
     async def claim_next_queued(self) -> AssessmentExecutionRecord | None:
         """Atomically claim the oldest QUEUED execution (`QUEUED -> PREPARING`)."""
+        daemon_id = await self._claimable_daemon()
+        if daemon_id is None:
+            return None
         async with self._db_manager.session_factory() as session:
             try:
                 if session.get_bind().dialect.name == "sqlite":
                     await session.execute(text("BEGIN IMMEDIATE"))
-                stmt = (
-                    select(AssessmentExecutionModel.id)
-                    .where(AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value)
-                    .order_by(
-                        AssessmentExecutionModel.created_at.asc(),
-                        AssessmentExecutionModel.id.asc(),
+                if self._claim_gate is not None and not await self._claim_gate(session):
+                    await session.rollback()
+                    return None
+                # NULL identity means the row predates it; nothing exists for it yet.
+                stmt = self._queued_for_this_runtime().where(
+                    or_(
+                        AssessmentExecutionModel.daemon_id.is_(None),
+                        AssessmentExecutionModel.daemon_id == daemon_id,
                     )
-                    .limit(1)
                 )
                 row_id = (await session.execute(stmt)).scalar_one_or_none()
                 if row_id is None:
@@ -234,11 +360,22 @@ class LocalExecutionWorker:
                     target_status=ExecutionStatus.PREPARING,
                     updated_at=now,
                     worker_id=self._worker_id,
+                    runtime_kind=self._runtime_kind.value,
+                    daemon_id=daemon_id,
                     commit=False,
                 )
                 if claimed is None:
                     await session.rollback()
                     return None
+                # Committed with the claim, so ownership is durable before any resource.
+                await record_cleanup_state(
+                    session,
+                    execution_id=claimed.id,
+                    runtime_kind=self._runtime_kind,
+                    state=CleanupOutcome.PENDING,
+                    now=now,
+                    attempted=False,
+                )
 
                 await audit_svc.record_event(
                     event_type="execution.claimed",
@@ -251,6 +388,8 @@ class LocalExecutionWorker:
                         "assessment_id": claimed.assessment_id,
                         "engagement_id": claimed.engagement_id,
                         "worker_id": self._worker_id,
+                        "runtime_kind": claimed.runtime_kind,
+                        "daemon_id": claimed.daemon_id,
                         "previous_status": ExecutionStatus.QUEUED.value,
                         "new_status": claimed.status.value,
                         "allows_execution": False,
@@ -315,6 +454,12 @@ class LocalExecutionWorker:
             execution = await exec_repo.get_by_id(execution_id)
             if execution is None:
                 raise ValidationAppError(f"Execution '{execution_id}' not found.")
+        if execution.runtime_kind != self._runtime_kind.value:
+            # Left untouched for reconciliation, which asks the daemon that owns it.
+            owner = self._runtime_kind.value
+            raise ValidationAppError(
+                f"Execution '{execution_id}' is not owned by the {owner} runtime."
+            )
 
         try:
             adapter: ScannerAdapter = self._resolve_scanner_adapter(
@@ -357,6 +502,22 @@ class LocalExecutionWorker:
                 reason_codes=[c.value for c in prelaunch.reason_codes],
             )
 
+        # Authority is converted to a suspend-aware deadline once, here, at launch.
+        async with self._db_manager.session_factory() as session:
+            authority = await self._authority.for_engagement(
+                session, execution.engagement_id, wall=self._now_fn().astimezone(UTC)
+            )
+        if authority.deadline is None:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason=f"Launch refused: {authority.reason}.",
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.prelaunch_denied",
+            )
+        deadline = authority.deadline
+        revoked_authority: list[str] = []
+
         # Step 3: Transition PREPARING -> RUNNING (or complete cancellation if cancelled mid-prep)
         container_name = f"cs-exec-{execution.id}"
         running_exec = await self._transition_preparing_to_running(
@@ -382,12 +543,19 @@ class LocalExecutionWorker:
             profile=adapter.profile,
             env_vars=env_vars,
             timeout_seconds=effective_timeout,
+            expected_image_digest=execution.tool_image_digest,
+            expected_daemon_id=execution.daemon_id,
         )
 
         effective_cancel_event = cancel_event or asyncio.Event()
         watcher_stop = asyncio.Event()
         watcher_task = asyncio.create_task(
             self._watch_cancellation(execution.id, effective_cancel_event, watcher_stop)
+        )
+        authority_task = asyncio.create_task(
+            self._watch_authority(
+                execution, deadline, effective_cancel_event, watcher_stop, revoked_authority
+            )
         )
         try:
             run_result = await self._runtime.run_scanner(
@@ -420,9 +588,14 @@ class LocalExecutionWorker:
             watcher_stop.set()
             if not watcher_task.done():
                 await watcher_task
+            await authority_task
 
         # Step 5: Handle cancellation, timeout, runtime failure, or output parsing
         if run_result.cancelled or effective_cancel_event.is_set():
+            if revoked_authority:
+                await self._preserve_partial_output(
+                    running_exec, run_result.stdout, run_result.stderr, revoked_authority[0]
+                )
             return await self._handle_runtime_cancellation(execution.id)
 
         cleanup_receipt = await self._cleanup_verifier.verify_cleanup(running_exec)
@@ -524,6 +697,123 @@ class LocalExecutionWorker:
                 await asyncio.wait_for(stop_event.wait(), timeout=0.05)
             except TimeoutError:
                 continue
+
+    async def _watch_authority(
+        self,
+        execution: AssessmentExecutionRecord,
+        deadline: float,
+        cancel_event: asyncio.Event,
+        stop_event: asyncio.Event,
+        revoked: list[str],
+    ) -> None:
+        """Cancel when authorisation ends. Re-checks can only bring the deadline forward."""
+        next_check = self._authority.now() + self._authority_check_interval
+        failing_since: float | None = None
+        reason: str | None = None
+        while not stop_event.is_set() and not cancel_event.is_set():
+            now = self._authority.now()
+            if now >= deadline:
+                reason = authority_reasons.EXPIRED
+                break
+            if now >= next_check:
+                next_check = now + self._authority_check_interval
+                try:
+                    async with self._db_manager.session_factory() as session:
+                        current = await self._authority.for_engagement(
+                            session,
+                            execution.engagement_id,
+                            wall=self._now_fn().astimezone(UTC),
+                        )
+                except Exception:
+                    logger.warning("Authorisation re-check failed", exc_info=True)
+                    failing_since = now if failing_since is None else failing_since
+                    if now - failing_since >= self._authority_failure_limit:
+                        reason = authority_reasons.UNVERIFIABLE
+                        break
+                else:
+                    failing_since = None
+                    if current.deadline is None:
+                        reason = current.reason
+                        break
+                    deadline = min(deadline, current.deadline)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=0.05)
+            except TimeoutError:
+                continue
+        if reason is None:
+            return
+        revoked.append(reason)
+        if self._broker is not None:
+            self._broker.revoke_execution_tokens(execution.id)
+        try:
+            async with self._db_manager.session_factory() as session:
+                service = ExecutionService(
+                    assessment_repository=SQLAlchemyAssessmentRepository(session),
+                    execution_repository=SQLAlchemyExecutionRepository(session),
+                    checkpoint_service=self._build_checkpoint_service(session),
+                    audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+                    now_fn=self._now_fn,
+                )
+                await service.request_cancellation(
+                    execution_id=execution.id,
+                    reason=reason,
+                    actor=self._worker_id,
+                    source="authorization_enforcement",
+                )
+        except Exception:
+            logger.exception("Could not record the authorisation cancellation")
+        finally:
+            cancel_event.set()  # the container stops even if recording failed
+
+    async def _preserve_partial_output(
+        self,
+        execution: AssessmentExecutionRecord,
+        stdout: bytes,
+        stderr: bytes,
+        reason: str,
+    ) -> None:
+        """Keep bounded raw output as evidence; it is never parsed into findings."""
+        try:
+            async with self._db_manager.session_factory() as session:
+                repository = SQLAlchemyEvidenceRepository(session)
+                evidence_ids: list[str] = []
+                for kind, data in (("stdout_raw", stdout), ("stderr_raw", stderr)):
+                    if not data:
+                        continue
+                    evidence_id = str(uuid4())
+                    stored = self._evidence_store.write_bytes(
+                        execution_id=execution.id,
+                        evidence_id=evidence_id,
+                        extension="log",
+                        data=data,
+                    )
+                    await repository.create(
+                        evidence_id=evidence_id,
+                        execution_id=execution.id,
+                        assessment_id=execution.assessment_id,
+                        engagement_id=execution.engagement_id,
+                        artifact_kind=kind,
+                        content_type="text/plain",
+                        size_bytes=stored.size_bytes,
+                        sha256_digest=stored.sha256_digest,
+                        storage_relpath=stored.storage_relpath,
+                        created_at=self._now_fn().astimezone(UTC),
+                        commit=False,
+                    )
+                    evidence_ids.append(evidence_id)
+                await AuditService(SQLAlchemyAuditRepository(session)).record_event(
+                    event_type="execution.partial_output_preserved",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment_execution",
+                    resource_id=execution.id,
+                    metadata={"reason": reason, "partial": True, "evidence_ids": evidence_ids},
+                    commit=False,
+                )
+                await session.commit()
+        except Exception:
+            logger.exception("Partial output could not be stored")
 
     async def _transition_preparing_to_running(
         self,
@@ -845,6 +1135,16 @@ class LocalExecutionWorker:
                 if updated is None:
                     await session.rollback()
                     return await self._finalize_if_cancelling_or_fetch(execution_id)
+
+                if cleanup_status is CleanupStatus.NOT_STARTED and updated.runtime_kind:
+                    await record_cleanup_state(
+                        session,
+                        execution_id=updated.id,
+                        runtime_kind=RuntimeKind(updated.runtime_kind),
+                        state=CleanupOutcome.VERIFIED,
+                        now=now,
+                        attempted=False,
+                    )
 
                 await audit_svc.record_event(
                     event_type=event_type,

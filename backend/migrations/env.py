@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from logging.config import fileConfig
+from pathlib import Path
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
+from app.core.database_guard import (
+    acquire_database_lock,
+    backup_database,
+    current_revision,
+    read_only_connection,
+    require_no_foreign_holders,
+)
 from app.db.base import Base
 from app.db.models import (  # noqa: F401 — ensure model metadata loads
     AppPreferencesModel,
@@ -18,10 +28,15 @@ from app.db.models import (  # noqa: F401 — ensure model metadata loads
     AssessmentModel,
     AuditEventModel,
     AuthorizationRecordModel,
+    ControlSessionModel,
+    ControlStateModel,
     EngagementModel,
+    ExecutionCleanupTaskModel,
     PolicySnapshotModel,
+    RequestLedgerModel,
     ScopeExclusionModel,
     TargetModel,
+    UnverifiedWorkModel,
 )
 from app.db.session import _ensure_sqlite_parent_dir
 
@@ -67,11 +82,43 @@ def do_run_migrations(connection: Connection) -> None:
         context.run_migrations()
 
 
-async def run_async_migrations() -> None:
-    """Run migrations using an async SQLAlchemy engine."""
-    url = _resolve_database_url()
-    _ensure_sqlite_parent_dir(url)
+def _completes_read_only(path: Path) -> bool:
+    """Run the requested command on a connection that cannot write.
 
+    `alembic current` and a no-op upgrade finish here and leave the files as found. False
+    means the command has something to write. Only public APIs: nothing depends on how
+    Alembic plans its steps.
+    """
+
+    def connect() -> sqlite3.Connection:
+        if path.exists():
+            return read_only_connection(path)
+        empty = sqlite3.connect(":memory:")  # so `current` does not create the file
+        empty.execute("PRAGMA query_only=ON")
+        return empty
+
+    engine = create_engine("sqlite://", creator=connect, poolclass=pool.NullPool)
+    try:
+        with engine.connect() as connection:
+            do_run_migrations(connection)
+    except OperationalError as exc:
+        code = getattr(exc.orig, "sqlite_errorcode", 0)
+        if code & 0xFF != sqlite3.SQLITE_READONLY:
+            raise
+        return False
+    finally:
+        engine.dispose()
+    return True
+
+
+def _back_up(path: Path) -> None:
+    """Every change to a database that holds anything is preceded by a verified copy."""
+    revision, has_tables = current_revision(path)
+    if has_tables:
+        backup_database(path, label=f"pre-migration-{revision or 'unversioned'}")
+
+
+async def _migrate(url: str) -> None:
     section = config.get_section(config.config_ini_section, {})
     section["sqlalchemy.url"] = url
 
@@ -85,6 +132,23 @@ async def run_async_migrations() -> None:
         await connection.run_sync(do_run_migrations)
 
     await connectable.dispose()
+
+
+async def run_async_migrations() -> None:
+    """Own the database, back it up if it will change, then migrate (ADR-016).
+
+    The lock is reentrant within one process, so `app.serve` (which already holds it)
+    and a manual `alembic` invocation (which must take it) share this path.
+    """
+    url = _resolve_database_url()
+    _ensure_sqlite_parent_dir(url)
+    path = acquire_database_lock(url)
+    if path is not None:
+        require_no_foreign_holders(path)
+        if _completes_read_only(path):
+            return
+        _back_up(path)
+    await _migrate(url)
 
 
 def run_migrations_online() -> None:

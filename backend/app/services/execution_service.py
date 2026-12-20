@@ -22,7 +22,7 @@ Explicitly out of scope for Phase 3D.2.1:
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -30,7 +30,12 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationAppError,
+)
 from app.db.session import _extract_sqlalchemy_session, assert_shared_sqlalchemy_session
 from app.domain.assessments import AssessmentStatus
 from app.domain.audit import AuditOutcome
@@ -47,10 +52,12 @@ from app.domain.executions import (
 )
 from app.domain.policy import PolicyCheckpoint, PolicyOutcome, PolicyReasonCode
 from app.domain.policy_checkpoint import PolicyCheckpointResult
+from app.domain.runtime import RuntimeBinding
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.execution_repository import ExecutionRepository
 from app.services.audit_service import AuditService
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
+from app.services.work_guard import assert_work_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +109,7 @@ class ExecutionService:
         *,
         cleanup_verifier: CleanupVerifier | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        runtime_binding: Callable[[], Awaitable[RuntimeBinding]] | None = None,
     ) -> None:
         assert_shared_sqlalchemy_session(
             assessment_repository,
@@ -120,6 +128,20 @@ class ExecutionService:
         self._audit_service = audit_service
         self._cleanup_verifier = cleanup_verifier
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
+        self._runtime_binding = runtime_binding
+
+    async def resolve_runtime_binding(self) -> RuntimeBinding | None:
+        """The binding for new executions; None where no runtime is configured."""
+        return None if self._runtime_binding is None else await self._runtime_binding()
+
+    @staticmethod
+    def require_daemon_identity(binding: RuntimeBinding | None) -> None:
+        """Refuse to queue work that could not be tied to a specific daemon."""
+        if binding is not None and binding.daemon_id is None:
+            raise ServiceUnavailableError(
+                f"The {binding.kind.value} Docker daemon is unavailable, so this execution "
+                "cannot be assigned to it. Start the daemon and try again."
+            )
 
     async def _end_read_transaction(self) -> None:
         """Release any open SQLAlchemy read transaction before awaiting DNS network I/O."""
@@ -153,6 +175,7 @@ class ExecutionService:
         tool_commit_sha: str | None = None,
         llm_provider_id: str | None = None,
         llm_model_id: str | None = None,
+        runtime_binding: RuntimeBinding | None = None,
         actor: str = "local_user",
         source: str = "execution_service",
     ) -> ExecutionPreparationResult:
@@ -229,6 +252,10 @@ class ExecutionService:
         # Release read transaction before Checkpoint B performs async DNS resolution
         await self._end_read_transaction()
 
+        # Read before Checkpoint B takes the write lock. A run passes one binding to
+        # every child, so siblings cannot end up on different daemons.
+        binding = runtime_binding or await self.resolve_runtime_binding()
+
         execution_id = str(uuid4())
         persisted_in_tx: AssessmentExecutionRecord | None = None
 
@@ -279,6 +306,7 @@ class ExecutionService:
                             "An active execution was concurrently created for this assessment."
                         )
                 initial_status = ExecutionStatus.QUEUED
+                self.require_daemon_identity(binding)
             elif cp_result.outcome in (PolicyOutcome.DENY, PolicyOutcome.INDETERMINATE):
                 initial_status = ExecutionStatus.POLICY_BLOCKED
             else:
@@ -287,6 +315,9 @@ class ExecutionService:
             attempt_number = await self._execution_repository.allocate_next_attempt_number(
                 fresh_assessment.id
             )
+            session = getattr(self._execution_repository, "_session", None)
+            if session is not None:
+                await assert_work_allowed(session)
             persisted_in_tx = await self._execution_repository.create(
                 execution_id=execution_id,
                 assessment_id=fresh_assessment.id,
@@ -313,6 +344,8 @@ class ExecutionService:
                 tool_commit_sha=tool_commit_sha,
                 llm_provider_id=llm_provider_id,
                 llm_model_id=llm_model_id,
+                runtime_kind=None if binding is None else binding.kind.value,
+                daemon_id=None if binding is None else binding.daemon_id,
                 commit=False,
             )
 
@@ -923,6 +956,8 @@ class ExecutionService:
                 "reason_codes": [code.value for code in record.checkpoint_b_reason_codes],
                 "tool_id": record.tool_id,
                 "tool_version": record.tool_version,
+                "runtime_kind": record.runtime_kind,
+                "daemon_id": record.daemon_id,
                 "allows_execution": False,
             },
             commit=False,

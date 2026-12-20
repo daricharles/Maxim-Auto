@@ -30,6 +30,7 @@ from uuid import UUID
 
 from app.core.exceptions import ValidationAppError
 from app.domain.address_policy import AddressPolicyTier, classify_ip_address
+from app.services.docker_endpoint import DockerEndpoint, rootful_endpoint
 
 _SAFE_NETWORK_NAME_RE = re.compile(r"^cs-(?:net|internal)-[0-9a-f\-]{36}$")
 _SAFE_SERVICE_HOST_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,62}$")
@@ -193,14 +194,19 @@ class NetworkRuntimeProtocol(Protocol):
 class DockerCliNetworkRuntime:
     """Executes constrained `docker network` commands via `create_subprocess_exec` (no shell)."""
 
-    def __init__(self, *, docker_binary: str = "docker", timeout_seconds: float = 15.0) -> None:
-        self._docker_binary = docker_binary
+    def __init__(
+        self,
+        *,
+        endpoint: DockerEndpoint | None = None,
+        timeout_seconds: float = 15.0,
+    ) -> None:
+        self._endpoint = endpoint or rootful_endpoint()
         self._timeout = timeout_seconds
 
     async def _run(self, args: Sequence[str]) -> tuple[int, str, str]:
         proc = await asyncio.create_subprocess_exec(
-            self._docker_binary,
-            *args,
+            *self._endpoint.command(*args),
+            env=self._endpoint.env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -251,8 +257,9 @@ class DockerCliNetworkRuntime:
 class DockerNetworkPolicyManager:
     """Provisions, enforces, and tears down per-execution isolated Docker networks."""
 
-    def __init__(self, runtime: NetworkRuntimeProtocol | None = None) -> None:
-        self._runtime = runtime or DockerCliNetworkRuntime()
+    def __init__(self, runtime: NetworkRuntimeProtocol) -> None:
+        # Required: a default would silently bind networks to the rootful daemon.
+        self._runtime = runtime
 
     async def provision(self, policy: ExecutionNetworkPolicy) -> ProvisionedExecutionNetwork:
         """Create the per-execution isolated network (no-op for `NONE`)."""

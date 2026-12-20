@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from types import MappingProxyType
 from uuid import uuid4
@@ -11,6 +11,7 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.db.models.control import UnverifiedWorkModel
 from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
 from app.domain.environments import (
@@ -21,7 +22,7 @@ from app.domain.environments import (
     ToolConfigurationRecord,
     ToolEnvironmentRecord,
 )
-from app.domain.tools import ToolReadinessStatus, validate_tool_transition
+from app.domain.tools import ToolProfileRecord, ToolReadinessStatus, validate_tool_transition
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.repositories.environment_repository import (
     SQLAlchemyLLMProviderRepository,
@@ -37,6 +38,7 @@ from app.services.environment_manager.docker_builder import (
 from app.services.llm_manager.provider_service import build_advisory_troubleshooting
 from app.services.llm_manager.secret_store import SecretStore
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
+from app.services.work_guard import assert_work_allowed
 
 
 class EnvironmentPreparationService:
@@ -254,6 +256,27 @@ class EnvironmentPreparationService:
         actor: str = "operator",
         source: str = "desktop_api",
     ) -> ToolEnvironmentRecord:
+        """Record, build and validate in one call."""
+        _record, build = await self.begin_preparation(
+            tool_id, operator_approved=operator_approved, actor=actor, source=source
+        )
+        return await build(cancel_event)
+
+    async def begin_preparation(
+        self,
+        tool_id: str,
+        *,
+        operator_approved: bool,
+        actor: str = "operator",
+        source: str = "desktop_api",
+    ) -> tuple[
+        ToolEnvironmentRecord,
+        Callable[[asyncio.Event | None], Awaitable[ToolEnvironmentRecord]],
+    ]:
+        """Validate and record the attempt; the returned coroutine does the build.
+
+        The build uses no request-scoped session, so it can outlive the request.
+        """
         if not operator_approved:
             raise ValidationAppError(
                 "Explicit operator approval is required before preparing an isolated environment."
@@ -327,8 +350,32 @@ class EnvironmentPreparationService:
             },
             commit=False,
         )
+        await assert_work_allowed(self._session)
         await self._session.commit()
 
+        async def build(cancel_event: asyncio.Event | None) -> ToolEnvironmentRecord:
+            return await self._run_build(
+                env_id=env_id,
+                tool=tool,
+                plan=plan,
+                cancel_event=cancel_event,
+                actor=actor,
+                source=source,
+            )
+
+        return env_rec, build
+
+    async def _run_build(
+        self,
+        *,
+        env_id: str,
+        tool: ToolProfileRecord,
+        plan: PreparationPlan,
+        cancel_event: asyncio.Event | None,
+        actor: str,
+        source: str,
+    ) -> ToolEnvironmentRecord:
+        assert tool.workspace_relpath is not None and plan.dockerfile_path is not None  # noqa: S101
         # Run controlled build + validation outside open SQLite transactions!
         repo_path = self._workspace.resolve_safe_relpath(tool.workspace_relpath)
         outcome = await self._builder.build_and_validate(
@@ -340,6 +387,17 @@ class EnvironmentPreparationService:
         )
 
         finished_at = self._now_fn().astimezone(UTC)
+        if outcome.daemon_build_unverified:
+            async with self._db_manager.session_factory() as sess:
+                sess.add(
+                    UnverifiedWorkModel(
+                        kind="environment_build",
+                        item_id=env_id,
+                        reason="the build was killed; the daemon may still be running it",
+                        created_at=finished_at,
+                    )
+                )
+                await sess.commit()
         if (
             outcome.succeeded
             and outcome.image_digest

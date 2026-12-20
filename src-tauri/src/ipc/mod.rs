@@ -8,6 +8,7 @@
 
 pub mod assessments;
 pub mod commands;
+pub mod control;
 pub mod engagements;
 pub mod environments;
 pub mod executions;

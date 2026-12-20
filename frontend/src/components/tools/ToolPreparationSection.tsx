@@ -35,6 +35,18 @@ export interface ToolPreparationSectionProps {
   onRefreshTool: () => void;
 }
 
+const PREPARATION_POLL_INTERVAL_MS = 2000;
+const BUILDING_STATUSES: ReadonlySet<string> = new Set(['pending', 'preparing', 'validating']);
+
+function preparationNotice(status: string): string {
+  if (status === 'ready') {
+    return 'Environment built, validated, and marked Ready.';
+  }
+  return BUILDING_STATUSES.has(status)
+    ? 'Environment preparation is running.'
+    : `Environment preparation ended with status: ${status}.`;
+}
+
 export function ToolPreparationSection({ tool, onRefreshTool }: ToolPreparationSectionProps) {
   const [plan, setPlan] = useState<PreparationPlanDto | null>(null);
   const [config, setConfig] = useState<ToolConfigurationDto | null>(null);
@@ -86,6 +98,30 @@ export function ToolPreparationSection({ tool, onRefreshTool }: ToolPreparationS
     void loadAll();
   }, [loadAll]);
 
+  // Preparation runs in the backend after the request returns, so follow it.
+  const latest = environments[0];
+  const building = latest !== undefined && BUILDING_STATUSES.has(latest.status);
+  useEffect(() => {
+    if (!building) {
+      return;
+    }
+    const timer = window.setInterval(async () => {
+      try {
+        const envs = await listToolEnvironments(tool.id);
+        setEnvironments(envs.items);
+        setError(null);
+        const next = envs.items[0];
+        if (next && !BUILDING_STATUSES.has(next.status)) {
+          setNotice(preparationNotice(next.status));
+          onRefreshTool();
+        }
+      } catch {
+        setError('Preparation status unknown. The build may still be running.');
+      }
+    }, PREPARATION_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [building, tool.id, onRefreshTool]);
+
   async function handleSaveConfig() {
     setBusy(true);
     setError(null);
@@ -121,11 +157,7 @@ export function ToolPreparationSection({ tool, onRefreshTool }: ToolPreparationS
     try {
       const env = await prepareToolEnvironment(tool.id, true);
       setEnvironments((prev) => [env, ...prev]);
-      setNotice(
-        env.status === 'ready'
-          ? 'Environment built, validated, and marked Ready.'
-          : `Environment preparation ended with status: ${env.status}.`,
-      );
+      setNotice(preparationNotice(env.status));
       onRefreshTool();
     } catch (err) {
       setError(

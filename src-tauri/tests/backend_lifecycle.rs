@@ -1,10 +1,9 @@
 //! Unit and integration tests for Phase 2C.1: Secure Tauri-Managed FastAPI Backend Lifecycle.
 
 use cybersentinel_desktop_lib::backend::config::{
-    allocate_ephemeral_loopback_port, build_backend_launch_spec, build_migration_spec,
-    sqlite_database_url, ApiToken, BackendError, BackendExecutable, BackendExecutableResolver,
-    BackendExecutionMode, BackendRuntimeConfig, ChildLaunchSpec, ENV_API_TOKEN, ENV_BACKEND_HOST,
-    ENV_DATABASE_URL, LOOPBACK_HOST,
+    allocate_ephemeral_loopback_port, build_backend_launch_spec, sqlite_database_url, ApiToken,
+    BackendError, BackendExecutable, BackendExecutableResolver, BackendExecutionMode,
+    BackendRuntimeConfig, ChildLaunchSpec, ENV_API_TOKEN, ENV_BACKEND_HOST, LOOPBACK_HOST,
 };
 use cybersentinel_desktop_lib::backend::health::{
     parse_readiness_http_response, ReadinessOutcome, ReadinessProbe,
@@ -96,7 +95,7 @@ impl ManagedProcess for MockProcess {
 }
 
 struct MockLauncher {
-    fail_migrations: bool,
+    early_exit_code: i32,
     spawn_specs: Arc<Mutex<Vec<ChildLaunchSpec>>>,
     spawn_count: Arc<AtomicUsize>,
     early_exit_attempts: usize,
@@ -107,7 +106,7 @@ struct MockLauncher {
 impl MockLauncher {
     fn new() -> Self {
         Self {
-            fail_migrations: false,
+            early_exit_code: 1,
             spawn_specs: Arc::new(Mutex::new(Vec::new())),
             spawn_count: Arc::new(AtomicUsize::new(0)),
             early_exit_attempts: 0,
@@ -118,20 +117,6 @@ impl MockLauncher {
 }
 
 impl ProcessLauncher for MockLauncher {
-    fn run_migrations(
-        &self,
-        _spec: &ChildLaunchSpec,
-        _timeout: Duration,
-    ) -> Result<(), BackendError> {
-        if self.fail_migrations {
-            Err(BackendError::MigrationFailed(
-                "simulated alembic failure".to_string(),
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
     fn spawn_backend(
         &self,
         spec: &ChildLaunchSpec,
@@ -142,7 +127,7 @@ impl ProcessLauncher for MockLauncher {
         let early_exit = attempt <= self.early_exit_attempts;
         let st = Arc::new(Mutex::new(MockProcessState {
             pid: 40_000 + attempt as u32,
-            exit_code: if early_exit { Some(Some(1)) } else { None },
+            exit_code: early_exit.then_some(Some(self.early_exit_code)),
             terminated_signal: false,
             force_killed: false,
             reaped: false,
@@ -229,20 +214,13 @@ fn token_is_never_in_cli_arguments_and_backend_binds_loopback_only() {
         assert_ne!(arg, "0.0.0.0", "backend must never bind 0.0.0.0");
     }
 
-    let host_idx = spec
-        .args
-        .iter()
-        .position(|a| a == "--host")
-        .expect("--host argument");
-    assert_eq!(spec.args[host_idx + 1], LOOPBACK_HOST);
     assert_eq!(spec.env.get(ENV_BACKEND_HOST).unwrap(), LOOPBACK_HOST);
 
-    // Migration spec must not include the runtime API token (least privilege)
-    let mig_spec = build_migration_spec(&cfg).expect("migration spec");
-    assert!(!mig_spec.env.contains_key(ENV_API_TOKEN));
+    // The only child is the backend entry point, which migrates before serving.
+    assert_eq!(spec.args, ["-m", "app.serve"]);
     assert_eq!(
-        mig_spec.env.get(ENV_DATABASE_URL),
-        spec.env.get(ENV_DATABASE_URL)
+        spec.env.get("CYBERSENTINEL_TRANSPORT").map(String::as_str),
+        Some("development_tcp")
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -370,11 +348,12 @@ fn readiness_parser_verifies_real_json_status_and_rejects_bad_responses() {
 }
 
 #[test]
-fn migration_failure_aborts_startup_before_spawning_backend() {
+fn refused_database_aborts_startup_without_retrying() {
     let dir = temp_test_dir("mig_fail");
     let cfg = BackendRuntimeConfig::new(dummy_executable(), dir.clone());
     let mut launcher = MockLauncher::new();
-    launcher.fail_migrations = true;
+    launcher.early_exit_attempts = 3;
+    launcher.early_exit_code = 76; // database unsafe or migration failed
     let launcher = Arc::new(launcher);
     let probe = Arc::new(MockProbe::new(true));
 
@@ -383,9 +362,14 @@ fn migration_failure_aborts_startup_before_spawning_backend() {
 
     let err = manager
         .start()
-        .expect_err("migration failure must abort startup");
-    assert!(matches!(err, BackendError::MigrationFailed(_)));
-    assert_eq!(launcher.spawn_count.load(Ordering::SeqCst), 0);
+        .expect_err("a refused database must abort startup");
+    assert_eq!(
+        err,
+        BackendError::ProcessExitedEarly {
+            exit_code: Some(76)
+        }
+    );
+    assert_eq!(launcher.spawn_count.load(Ordering::SeqCst), 1);
     assert!(matches!(manager.snapshot().state, BackendState::Failed(_)));
 
     let _ = fs::remove_dir_all(&dir);
@@ -602,9 +586,9 @@ fn real_fastapi_backend_runs_migrations_enforces_token_and_shuts_down_cleanly() 
     );
 
     // 3. Readiness endpoint returns 200 ready
-    let (ready_status, ready_raw) = http_get_loopback(port, "/api/v1/ready", None);
-    assert_eq!(ready_status, 200);
-    assert!(ready_raw.contains("\"status\":\"ready\""));
+    // Readiness was established with the launch token; without it nothing answers.
+    let (ready_status, _) = http_get_loopback(port, "/api/v1/ready", None);
+    assert_eq!(ready_status, 401);
 
     // 4. Unauthenticated request to /api/v1/audit/events MUST be rejected with 401
     let (unauth_status, _) = http_get_loopback(port, "/api/v1/audit/events", None);
@@ -645,6 +629,9 @@ fn no_api_token_exposure_in_tauri_ipc_or_frontend_sources() {
     assert!(!lib_rs.contains("CYBERSENTINEL_API_TOKEN"));
     assert!(lib_rs.contains("ipc::commands::get_backend_status"));
     assert!(lib_rs.contains("ipc::commands::get_backend_info"));
+    let control_rs =
+        fs::read_to_string(manifest_dir.join("src/ipc/control.rs")).expect("read control.rs");
+    assert!(!control_rs.contains("expose_secret") && !control_rs.contains(".secret"));
 
     // Verify ipc/commands.rs never exposes secrets or accepts arbitrary URLs/methods/headers
     let ipc_rs =

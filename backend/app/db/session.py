@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import Settings
+from app.core.database_guard import acquire_database_lock
 from app.core.exceptions import ValidationAppError
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,9 @@ class DatabaseManager:
         self._database_url = database_url
         self._sqlite_busy_timeout_ms = sqlite_busy_timeout_ms
 
+        # Every connection switches the file to WAL, so own it first. Reentrant
+        # within this process, and held until the process exits (ADR-016).
+        acquire_database_lock(database_url)
         url = make_url(database_url)
         connect_args: dict[str, Any] = {}
         if url.drivername.startswith("sqlite"):
@@ -108,6 +112,10 @@ class DatabaseManager:
     @property
     def session_factory(self) -> async_sessionmaker[AsyncSession]:
         return self._session_factory
+
+    @property
+    def database_url(self) -> str:
+        return self._database_url
 
     def ensure_storage_directory(self) -> None:
         """Ensure parent directory exists for a file-backed SQLite database."""

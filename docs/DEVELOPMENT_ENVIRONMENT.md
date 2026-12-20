@@ -136,6 +136,27 @@ source "$HOME/.cargo/env"
 export CARGO_BUILD_JOBS=2
 ```
 
+### Running Tests (required entry point)
+
+`scripts/run_tests.sh` is the **required** entry point for running project tests. Run both the
+backend pytest suite and the Rust/Cargo tests through it, never directly:
+
+```bash
+cd /home/destiny/Maxim-Auto
+scripts/run_tests.sh --chdir backend .venv/bin/python -m pytest
+CARGO_BUILD_JOBS=2 scripts/run_tests.sh --chdir src-tauri cargo test
+```
+
+- Direct `pytest` is refused by the guard in `backend/tests/conftest.py`, but
+  `pytest --noconftest` bypasses it.
+- Direct `cargo test` bypasses the wrapper and nothing refuses it.
+- The wrapper protects only its listed data directories (`backend/data`, `data`, the desktop
+  application data directory and `/var/lib/cybersentinel`), and only those that exist when it
+  starts. It is not a general filesystem or network sandbox.
+- `CYBERSENTINEL_TEST_NO_DOCKER=1` hides the rootful (`/run/docker.sock`) and per-user rootless
+  Docker sockets behind `/dev/null`. The paths still exist, so a check for path existence alone
+  stays true; test for an actual Unix socket.
+
 ### Backend (FastAPI — Phase 1)
 
 See `backend/README.md` for complete backend instructions:
@@ -144,8 +165,12 @@ See `backend/README.md` for complete backend instructions:
 cd /home/destiny/Maxim-Auto
 source backend/.venv/bin/activate
 cd backend
-alembic upgrade head
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+# Refuses to start without a token; send it as `Authorization: Bearer <token>`.
+export CYBERSENTINEL_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+# Required, absolute paths (ADR-016).
+export CYBERSENTINEL_DATABASE_URL="sqlite+aiosqlite:///$PWD/data/cybersentinel.db"
+export CYBERSENTINEL_WORK_DIR="$PWD/data/work"
+python -m app.serve   # migrates under its instance lock, then serves
 ```
 
 ### Frontend (React 19 + TypeScript 5.9 + Vite 7 + MUI 7 — Phase 2B)
@@ -221,7 +246,7 @@ The Tauri 2 Rust host (`src-tauri/src/backend/`) owns and manages the FastAPI ch
 
 ### Executable Resolution (Development vs Packaged)
 
-- **Development (debug builds or `CYBERSENTINEL_DEV_BACKEND=1`):** Resolves `<repo>/backend/.venv/bin/python` (or `$CYBERSENTINEL_BACKEND_DIR/.venv/bin/python`) with working directory `<repo>/backend`, preserving the venv symlink path so Python activates `pyvenv.cfg`. Launches `python -m alembic -c alembic.ini upgrade head` and `python -m uvicorn app.main:app --host 127.0.0.1 --port <port>`.
+- **Development (debug builds or `CYBERSENTINEL_DEV_BACKEND=1`):** Resolves `<repo>/backend/.venv/bin/python` (or `$CYBERSENTINEL_BACKEND_DIR/.venv/bin/python`) with working directory `<repo>/backend`, preserving the venv symlink path so Python activates `pyvenv.cfg`. Launches `python -m app.serve` with `CYBERSENTINEL_TRANSPORT=development_tcp` and a new token for each attempt; the backend migrates itself. Release builds default to `system_unix` and start no child (ADR-015).
 - **Packaged sidecar (outstanding):** Release builds without `CYBERSENTINEL_DEV_BACKEND=1` route through `BackendExecutableResolver::resolve_packaged_sidecar()` and return an explicit `PackagedSidecarNotImplemented` error until a verified standalone backend sidecar (`externalBin`) strategy is implemented in a later packaging phase.
 
 ### Environment Variables Passed to the Backend Child
@@ -254,9 +279,9 @@ The Tauri 2 Rust host (`src-tauri/src/backend/`) owns and manages the FastAPI ch
 ### Running Lifecycle Tests & Troubleshooting
 
 ```bash
-# Run Rust backend lifecycle unit + real FastAPI integration tests
-cd /home/destiny/Maxim-Auto/src-tauri
-CARGO_BUILD_JOBS=2 cargo test
+# Run Rust backend lifecycle unit + real FastAPI integration tests, with real databases hidden
+cd /home/destiny/Maxim-Auto
+CARGO_BUILD_JOBS=2 scripts/run_tests.sh --chdir src-tauri cargo test
 ```
 
 **Troubleshooting startup failures:**
@@ -307,5 +332,5 @@ There is **no** generic HTTP proxy command and **no** command returning the API 
 cd /home/destiny/Maxim-Auto/src-tauri
 CARGO_BUILD_JOBS=2 cargo fmt --check
 CARGO_BUILD_JOBS=2 cargo clippy --all-targets
-CARGO_BUILD_JOBS=2 cargo test
+CARGO_BUILD_JOBS=2 ../scripts/run_tests.sh cargo test
 ```

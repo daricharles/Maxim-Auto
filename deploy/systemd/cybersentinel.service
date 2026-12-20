@@ -1,0 +1,27 @@
+# UNTESTED TEMPLATE. See README.md in this directory.
+[Unit]
+Description=CyberSentinelAI backend
+Requires=cybersentinel.socket
+Wants=user@@SERVICE_UID@.service
+After=cybersentinel.socket network.target user@@SERVICE_UID@.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+User=cybersentinel
+Group=cybersentinel
+StateDirectory=cybersentinel
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/cybersentinel
+EnvironmentFile=/etc/cybersentinel/backend.env
+Environment=CYBERSENTINEL_TRANSPORT=system_unix
+Environment=PYTHONPATH=/opt/cybersentinel/backend
+ExecStart=/opt/cybersentinel/venv/bin/python -m app.serve
+Restart=always
+RestartSec=2
+KillMode=mixed
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

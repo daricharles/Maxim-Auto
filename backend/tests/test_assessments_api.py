@@ -59,6 +59,7 @@ async def _create_auth_app(
     db_url = f"sqlite+aiosqlite:///{db_file}"
     await run_alembic_upgrade(db_url, "head")
     settings = Settings(
+        env="testing",
         database_url=db_url,
         api_token=SecretStr(token),
         log_level="WARNING",
@@ -120,9 +121,9 @@ async def test_assessment_api_authentication_and_token_isolation(tmp_path: Path)
         app.router.lifespan_context(app),  # type: ignore[attr-defined]
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,  # type: ignore[arg-type]
     ):
-        # Public health/readiness remain accessible without token
-        assert (await client.get("/api/v1/health")).status_code == 200
-        assert (await client.get("/api/v1/ready")).status_code == 200
+        # No route is public, health and readiness included
+        assert (await client.get("/api/v1/health")).status_code == 401
+        assert (await client.get("/api/v1/ready")).status_code == 401
 
         fake_eng = str(uuid4())
         fake_tgt = str(uuid4())

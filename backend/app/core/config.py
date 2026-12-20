@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
+
+from app.core.transport import TransportMode
+from app.domain.runtime import RuntimeKind
 
 ALLOWED_DB_SCHEMES: tuple[str, ...] = (
     "sqlite+aiosqlite",
@@ -30,6 +35,15 @@ DEFAULT_CORS_ORIGINS: list[str] = [
     "tauri://localhost",
     "http://tauri.localhost",
 ]
+
+
+def _require_temporary_when_testing(path: Path, info: ValidationInfo) -> None:
+    """`env=testing` skips the startup checks, so it may only touch temporary files."""
+    if info.data.get("env") != "testing":
+        return
+    temporary = Path(tempfile.gettempdir()).resolve()
+    if not path.resolve().is_relative_to(temporary):
+        raise ValueError(f"with env=testing, {info.field_name} must be under {temporary}")
 
 
 class Settings(BaseSettings):
@@ -52,20 +66,31 @@ class Settings(BaseSettings):
     backend_host: str = "127.0.0.1"
     backend_port: int = Field(default=8000, ge=1, le=65535)
     api_token: SecretStr | None = None
+    # `development_tcp` requires `api_token`; `system_unix` requires a
+    # systemd-provided socket. Enforced by `create_app`, not here: migrations
+    # load these settings without serving anything.
+    transport: TransportMode = TransportMode.DEVELOPMENT_TCP
+    # The controlling-session lease. Unset means on for system_unix only.
+    require_session: bool | None = None
+    session_ttl_seconds: float = Field(default=60.0, ge=1.0, le=600.0)
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_CORS_ORIGINS)
     )
 
     # Local storage & database
-    database_url: str = "sqlite+aiosqlite:///./data/cybersentinel.db"
+    # No defaults for stored data: a relative default opens whatever database sits
+    # under the current directory (ADR-016).
+    database_url: str
     sqlite_busy_timeout_ms: int = Field(default=5000, ge=100, le=60000)
     reports_dir: Path | None = None
-    work_dir: Path = Path("./data/work")
+    work_dir: Path
 
     # Resource & privacy defaults (ADR-001, ADR-005)
     max_concurrent_assessments: int = Field(default=1, ge=1, le=4)
     external_llm_consent_default: bool = False
     allow_rootful_constrained_build: bool = False
+    # Which local Docker daemon runs new work. Read once at startup; no fallback.
+    container_runtime: RuntimeKind = RuntimeKind.ROOTFUL
 
     # Bounded DNS resolver configuration (Phase 3B.3 Stage 3)
     dns_nameservers: Annotated[list[str] | None, NoDecode] = None
@@ -73,6 +98,12 @@ class Settings(BaseSettings):
     dns_total_lifetime_seconds: float = Field(default=5.0, gt=0.0, le=5.0)
     dns_max_retries: int = Field(default=1, ge=0, le=1)
     dns_edns_payload_bytes: int = Field(default=1232, ge=512, le=1232)
+
+    @property
+    def session_enforced(self) -> bool:
+        if self.require_session is not None:
+            return self.require_session
+        return self.transport is TransportMode.SYSTEM_UNIX
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -86,6 +117,20 @@ class Settings(BaseSettings):
     def _normalize_env(cls, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip().lower()
+        return value
+
+    @field_validator("container_runtime", mode="before")
+    @classmethod
+    def _normalize_container_runtime(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower() or RuntimeKind.ROOTFUL
+        return value
+
+    @field_validator("transport", mode="before")
+    @classmethod
+    def _normalize_transport(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower() or TransportMode.DEVELOPMENT_TCP
         return value
 
     @field_validator("backend_host")
@@ -112,7 +157,7 @@ class Settings(BaseSettings):
 
     @field_validator("database_url")
     @classmethod
-    def _validate_database_url(cls, value: str) -> str:
+    def _validate_database_url(cls, value: str, info: ValidationInfo) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("database_url must not be empty")
@@ -122,7 +167,32 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"Unsupported database_url scheme '{parsed.scheme}'. Allowed: {allowed}"
             )
+        if parsed.scheme.startswith("sqlite"):
+            url = make_url(cleaned)
+            name = url.database or ""
+            if url.query or name.startswith("file:"):
+                raise ValueError("SQLite URIs and URL query options are not supported")
+            if not name or name == ":memory:":
+                raise ValueError("database_url must name a database file")
+            if not Path(name).is_absolute():
+                raise ValueError(
+                    f"database_url must use an absolute path; {name!r} would have meant "
+                    f"{Path(name).resolve()} here. Nothing was opened, moved or copied"
+                )
+            _require_temporary_when_testing(Path(name), info)
         return cleaned
+
+    @field_validator("work_dir", mode="before")
+    @classmethod
+    def _validate_work_dir(cls, value: Any, info: ValidationInfo) -> Path:
+        text = str(value).strip() if value is not None else ""
+        path = Path(text)
+        if not text or not path.is_absolute():
+            raise ValueError("work_dir must be an absolute path")
+        if path.resolve() == Path(path.resolve().anchor):
+            raise ValueError("work_dir must not be the filesystem root")
+        _require_temporary_when_testing(path, info)
+        return path
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -209,12 +279,14 @@ class Settings(BaseSettings):
             "app_name": self.app_name,
             "env": self.env,
             "log_level": self.log_level,
+            "transport": self.transport.value,
             "backend_host": self.backend_host,
             "backend_port": self.backend_port,
             "api_token_configured": self.api_token is not None,
             "database_dialect": self.database_dialect,
             "sqlite_busy_timeout_ms": self.sqlite_busy_timeout_ms,
             "max_concurrent_assessments": self.max_concurrent_assessments,
+            "container_runtime": self.container_runtime.value,
             "external_llm_consent_default": self.external_llm_consent_default,
             "cors_origins_count": len(self.cors_origins),
             "dns_nameservers_override_configured": self.dns_nameservers is not None,

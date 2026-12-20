@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hmac
 from collections.abc import AsyncIterator
+from functools import partial
 
 from fastapi import Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import ServiceUnavailableError, UnauthorizedError
+from app.core.transport import TransportMode
 from app.db.session import DatabaseManager
+from app.domain.runtime import RuntimeKind
 from app.domain.scanners import ClosedScannerRegistry
 from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
@@ -29,6 +32,7 @@ from app.repositories.target_repository import SQLAlchemyTargetRepository
 from app.services.assessment_service import AssessmentService
 from app.services.audit_service import AuditService
 from app.services.authorization_service import AuthorizationService
+from app.services.control_service import ControlPlane
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
 from app.services.engagement_policy.dns_resolver import (
     AsyncDNSClient,
@@ -37,7 +41,6 @@ from app.services.engagement_policy.dns_resolver import (
 )
 from app.services.engagement_policy.service import EngagementPolicyService
 from app.services.engagement_service import EngagementService
-from app.services.environment_manager.docker_builder import IsolatedDockerBuilder
 from app.services.environment_manager.service import EnvironmentPreparationService
 from app.services.execution_service import ExecutionService
 from app.services.llm_manager.provider_service import LLMProviderService
@@ -48,9 +51,11 @@ from app.services.repository_analyzer.git_cloner import GitCloner
 from app.services.repository_analyzer.url_validator import RepositoryUrlValidator
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.run_service import AssessmentRunService
+from app.services.runtime_factory import ContainerRuntimeFactory
 from app.services.scope_exclusion_service import ScopeExclusionService
 from app.services.target_service import TargetService
 from app.services.tool_library_service import ToolImportCoordinator, ToolLibraryService
+from app.services.work_guard import WorkRegistry, assert_work_allowed
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -209,9 +214,16 @@ def get_evidence_repository(
     return SQLAlchemyEvidenceRepository(session)
 
 
+def get_runtime_factory(request: Request) -> ContainerRuntimeFactory:
+    """Return the startup-selected container runtime factory."""
+    factory: ContainerRuntimeFactory = request.app.state.runtime_factory
+    return factory
+
+
 def get_execution_service(
     session: AsyncSession = Depends(get_db_session),
     dns_client: AsyncDNSClient = Depends(get_dns_client),
+    runtime_factory: ContainerRuntimeFactory = Depends(get_runtime_factory),
 ) -> ExecutionService:
     """Provide an ExecutionService sharing one AsyncSession with Checkpoint B and Audit."""
     assessment_repo = SQLAlchemyAssessmentRepository(session)
@@ -236,6 +248,7 @@ def get_execution_service(
         execution_repository=execution_repo,
         checkpoint_service=checkpoint_service,
         audit_service=audit_service,
+        runtime_binding=runtime_factory.binding,
     )
 
 
@@ -289,10 +302,11 @@ def get_environment_preparation_service(
     db_manager: DatabaseManager = Depends(get_db_manager),
     settings: Settings = Depends(get_app_settings),
     secret_store: SecretStore = Depends(get_secret_store),
+    runtime_factory: ContainerRuntimeFactory = Depends(get_runtime_factory),
 ) -> EnvironmentPreparationService:
     """Provide the isolated EnvironmentPreparationService."""
     workspace = RepositoryWorkspaceManager(settings.work_dir / "tool_repos")
-    builder = IsolatedDockerBuilder(
+    builder = runtime_factory.builder(
         allow_rootful_constrained_build=settings.allow_rootful_constrained_build,
     )
     return EnvironmentPreparationService(
@@ -317,10 +331,18 @@ def get_tool_llm_broker(request: Request) -> ToolLLMBroker:
     return broker
 
 
+async def _rootless_available(factory: ContainerRuntimeFactory) -> bool:
+    if factory.selected is not RuntimeKind.ROOTLESS:
+        return False
+    available, _ = await factory.availability()
+    return available
+
+
 def get_run_service(
     session: AsyncSession = Depends(get_db_session),
     execution_service: ExecutionService = Depends(get_execution_service),
     broker: ToolLLMBroker = Depends(get_tool_llm_broker),
+    runtime_factory: ContainerRuntimeFactory = Depends(get_runtime_factory),
 ) -> AssessmentRunService:
     """Provide the multi-tool AssessmentRun orchestration service with live broker wiring."""
     return AssessmentRunService(
@@ -330,6 +352,7 @@ def get_run_service(
         execution_service=execution_service,
         audit_service=AuditService(SQLAlchemyAuditRepository(session)),
         broker=broker,
+        rootless_available=partial(_rootless_available, runtime_factory),
     )
 
 
@@ -337,15 +360,33 @@ def require_api_token(
     settings: Settings = Depends(get_app_settings),
     authorization: str | None = Header(default=None),
 ) -> None:
-    """Enforce constant-time Bearer token auth when CYBERSENTINEL_API_TOKEN is set."""
+    """Route-level repeat of `TransportGuard`'s check; it never allows an open mode."""
+    if settings.transport is TransportMode.SYSTEM_UNIX:
+        return  # access is controlled by the socket's permissions
     expected_secret = settings.api_token
     if expected_secret is None:
-        return
+        raise UnauthorizedError("Authentication is not configured.")
 
     if not authorization or not authorization.startswith("Bearer "):
         raise UnauthorizedError("Missing or malformed Bearer authorization header.")
 
     provided_token = authorization.removeprefix("Bearer ").strip()
     expected_token = expected_secret.get_secret_value()
-    if not hmac.compare_digest(provided_token, expected_token):
+    if not hmac.compare_digest(provided_token.encode(), expected_token.encode()):
         raise UnauthorizedError("Invalid authentication token.")
+
+
+def get_control_plane(request: Request) -> ControlPlane:
+    control: ControlPlane = request.app.state.control
+    return control
+
+
+async def require_work_allowed(session: AsyncSession = Depends(get_db_session)) -> None:
+    """Refuse routes that start new work while emergency stop is latched."""
+    await assert_work_allowed(session)
+    await session.rollback()
+
+
+def get_work_registry(request: Request) -> WorkRegistry:
+    registry: WorkRegistry = request.app.state.work_registry
+    return registry

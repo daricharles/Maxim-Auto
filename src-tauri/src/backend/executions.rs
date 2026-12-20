@@ -46,6 +46,13 @@ pub enum CleanupStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum RuntimeKind {
+    Rootful,
+    Rootless,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FindingSeverity {
     Info,
     Low,
@@ -145,6 +152,11 @@ pub struct BackendExecutionPayload {
     pub finished_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub run_id: Option<String>,
+    pub tool_slot_index: Option<u32>,
+    /// `None` only for executions recorded before runtime assignment existed.
+    pub runtime_kind: Option<RuntimeKind>,
+    pub daemon_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,6 +233,24 @@ pub fn validate_execution_payload(
             "Backend execution payload violated allows_execution=false invariant.".to_string(),
         ));
     }
+    if let Some(run_id) = &payload.run_id {
+        ValidatedUuid::parse(run_id).map_err(|_| {
+            BackendClientError::InvalidResponse(
+                "Execution payload contains invalid run_id UUID.".into(),
+            )
+        })?;
+    }
+    if let Some(daemon_id) = &payload.daemon_id {
+        let well_formed = (8..=128).contains(&daemon_id.len())
+            && daemon_id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b':' || c == b'-');
+        if !well_formed || payload.runtime_kind.is_none() {
+            return Err(BackendClientError::InvalidResponse(
+                "Execution payload contains an invalid daemon identity.".into(),
+            ));
+        }
+    }
     ValidatedUuid::parse(&payload.id).map_err(|_| {
         BackendClientError::InvalidResponse("Execution payload contains invalid id UUID.".into())
     })?;
@@ -254,4 +284,60 @@ pub fn validate_execution_prepare_payload(
         payload.execution = Some(validate_execution_payload(exec)?);
     }
     Ok(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn payload(extra: Value) -> Value {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let mut base = json!({
+            "id": id, "assessment_id": id, "engagement_id": id, "target_id": id,
+            "attempt_number": 1, "checkpoint_a_snapshot_id": id,
+            "checkpoint_b_snapshot_id": id, "checkpoint_b_outcome": "allow",
+            "checkpoint_b_reason_codes": [], "allows_execution": false,
+            "tool_id": "mock-scanner", "tool_version": "1.0.0", "tool_image_digest": null,
+            "tool_config": {}, "status": "queued", "worker_id": null, "container_id": null,
+            "exit_code": null, "cleanup_status": "not_started", "timeout_seconds": 60,
+            "cancellation_requested_at": null, "cancellation_reason": null,
+            "started_at": null, "finished_at": null,
+            "created_at": "2026-12-20T00:00:00Z", "updated_at": "2026-12-20T00:00:00Z",
+            "run_id": id, "tool_slot_index": 0,
+            "runtime_kind": "rootless", "daemon_id": "eacbd816-859f-4767-9372-375225e50670"
+        });
+        for (key, value) in extra.as_object().expect("object") {
+            base[key] = value.clone();
+        }
+        base
+    }
+
+    fn accepted(value: Value) -> bool {
+        serde_json::from_value::<BackendExecutionPayload>(value)
+            .ok()
+            .is_some_and(|p| validate_execution_payload(p).is_ok())
+    }
+
+    #[test]
+    fn accepts_runtime_assignment_and_legacy_nulls() {
+        assert!(accepted(payload(json!({}))));
+        assert!(accepted(payload(
+            json!({"runtime_kind": null, "daemon_id": null, "run_id": null, "tool_slot_index": null})
+        )));
+    }
+
+    #[test]
+    fn rejects_invalid_runtime_assignment() {
+        for bad in [
+            json!({"runtime_kind": "podman"}),
+            json!({"daemon_id": "short"}),
+            json!({"daemon_id": "has spaces in it"}),
+            json!({"runtime_kind": null}),
+            json!({"run_id": "not-a-uuid"}),
+            json!({"unexpected": 1}),
+        ] {
+            assert!(!accepted(payload(bad.clone())), "accepted {bad}");
+        }
+    }
 }

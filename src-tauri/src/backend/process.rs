@@ -1,4 +1,4 @@
-//! Shell-free process execution, migration running, output draining, and
+//! Shell-free process execution, output draining, and
 //! graceful-then-forced termination for the FastAPI backend child process.
 
 use crate::backend::config::{BackendError, ChildLaunchSpec};
@@ -21,11 +21,8 @@ pub trait ManagedProcess: Send {
     fn wait_reap(&mut self) -> Result<Option<i32>, BackendError>;
 }
 
-/// Abstraction for executing migrations and spawning the backend child process.
+/// Abstraction for spawning the backend child process.
 pub trait ProcessLauncher: Send + Sync {
-    fn run_migrations(&self, spec: &ChildLaunchSpec, timeout: Duration)
-        -> Result<(), BackendError>;
-
     fn spawn_backend(
         &self,
         spec: &ChildLaunchSpec,
@@ -133,83 +130,6 @@ impl RealProcessLauncher {
 }
 
 impl ProcessLauncher for RealProcessLauncher {
-    fn run_migrations(
-        &self,
-        spec: &ChildLaunchSpec,
-        timeout: Duration,
-    ) -> Result<(), BackendError> {
-        let mut cmd = Self::build_command(spec);
-        let mut child = cmd.spawn().map_err(|err| {
-            BackendError::MigrationFailed(format!(
-                "Failed to launch Alembic process ({}): {err}",
-                spec.program.display()
-            ))
-        })?;
-
-        let stderr_handle = child.stderr.take().map(|stderr| {
-            thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                let mut lines = Vec::new();
-                for line in reader.lines().map_while(Result::ok).take(40) {
-                    lines.push(truncate_line(&line, 300));
-                }
-                lines.join(" | ")
-            })
-        });
-        let stdout_handle = child.stdout.take().map(|stdout| {
-            thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for _ in reader.lines() {}
-            })
-        });
-
-        let deadline = Instant::now() + timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(exit_status)) => break exit_status,
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(BackendError::MigrationFailed(format!(
-                            "Alembic migrations timed out after {}s",
-                            timeout.as_secs()
-                        )));
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(err) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(BackendError::MigrationFailed(format!(
-                        "Error waiting for Alembic migrations: {err}"
-                    )));
-                }
-            }
-        };
-
-        if let Some(h) = stdout_handle {
-            let _ = h.join();
-        }
-        let stderr_summary = stderr_handle
-            .and_then(|h| h.join().ok())
-            .unwrap_or_default();
-
-        if !status.success() {
-            return Err(BackendError::MigrationFailed(format!(
-                "Alembic exited with code {:?}: {}",
-                status.code(),
-                if stderr_summary.is_empty() {
-                    "no stderr output".to_string()
-                } else {
-                    stderr_summary
-                }
-            )));
-        }
-
-        Ok(())
-    }
-
     fn spawn_backend(
         &self,
         spec: &ChildLaunchSpec,

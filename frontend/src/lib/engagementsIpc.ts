@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { IPC_ERROR_CODES } from './ipcErrorCodes';
 import type {
   AuthorizationDto,
   AuthorizationListResponse,
@@ -43,21 +44,7 @@ const VALID_TARGET_TYPES: ReadonlySet<string> = new Set<TargetType>([
   'url',
 ]);
 
-const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
-  'backend_unavailable',
-  'backend_starting',
-  'backend_shutting_down',
-  'backend_exited_unexpectedly',
-  'backend_not_ready',
-  'request_timeout',
-  'invalid_request',
-  'not_found',
-  'conflict',
-  'invalid_backend_response',
-  'response_too_large',
-  'unauthorized',
-  'unexpected_status',
-]);
+const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>(IPC_ERROR_CODES);
 
 const ENGAGEMENT_KEYS = new Set([
   'id',

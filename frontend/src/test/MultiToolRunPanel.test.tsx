@@ -85,6 +85,10 @@ describe('MultiToolRunPanel', () => {
           finishedAt: '2026-12-18T16:00:20Z',
           createdAt: '2026-12-18T16:00:00Z',
           updatedAt: '2026-12-18T16:00:20Z',
+          runId: null,
+          toolSlotIndex: null,
+          runtimeKind: 'rootful',
+          daemonId: 'test-daemon-id',
         },
         {
           id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -113,6 +117,10 @@ describe('MultiToolRunPanel', () => {
           finishedAt: '2026-12-18T16:00:40Z',
           createdAt: '2026-12-18T16:00:00Z',
           updatedAt: '2026-12-18T16:00:40Z',
+          runId: null,
+          toolSlotIndex: null,
+          runtimeKind: 'rootful',
+          daemonId: 'test-daemon-id',
         },
       ],
     });

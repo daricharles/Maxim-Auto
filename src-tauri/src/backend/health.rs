@@ -5,6 +5,7 @@
 //! (`status == "ready"` and `checks.database == "ok"`) without external HTTP
 //! dependencies or accidental proxy/DNS hops.
 
+use crate::backend::config::ApiToken;
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
@@ -23,6 +24,16 @@ pub enum ReadinessOutcome {
 /// Trait enabling deterministic unit testing of readiness polling.
 pub trait ReadinessProbe: Send + Sync {
     fn check_ready(&self, port: u16, timeout: Duration) -> ReadinessOutcome;
+
+    /// Probe with the launch token; every backend route requires it.
+    fn check_ready_with_token(
+        &self,
+        port: u16,
+        _token: &ApiToken,
+        timeout: Duration,
+    ) -> ReadinessOutcome {
+        self.check_ready(port, timeout)
+    }
 }
 
 /// Real loopback HTTP/1.1 probe targeting `http://127.0.0.1:<port>/api/v1/ready`.
@@ -42,30 +53,44 @@ struct ReadyPayload {
 
 impl ReadinessProbe for LoopbackReadinessProbe {
     fn check_ready(&self, port: u16, timeout: Duration) -> ReadinessOutcome {
-        let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
-        let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(s) => s,
-            Err(err) => return ReadinessOutcome::NotReady(format!("connect failed: {err}")),
-        };
-
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-
-        let request = format!(
-            "GET {READY_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
-        );
-        if let Err(err) = stream.write_all(request.as_bytes()) {
-            return ReadinessOutcome::NotReady(format!("request write failed: {err}"));
-        }
-
-        let mut buf = Vec::with_capacity(1024);
-        let mut limited = stream.take(MAX_RESPONSE_BYTES as u64);
-        if let Err(err) = limited.read_to_end(&mut buf) {
-            return ReadinessOutcome::NotReady(format!("response read failed: {err}"));
-        }
-
-        parse_readiness_http_response(&buf)
+        probe_ready(port, timeout, "")
     }
+
+    fn check_ready_with_token(
+        &self,
+        port: u16,
+        token: &ApiToken,
+        timeout: Duration,
+    ) -> ReadinessOutcome {
+        let authorization = format!("Authorization: Bearer {}\r\n", token.expose_secret());
+        probe_ready(port, timeout, &authorization)
+    }
+}
+
+fn probe_ready(port: u16, timeout: Duration, authorization: &str) -> ReadinessOutcome {
+    let addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(err) => return ReadinessOutcome::NotReady(format!("connect failed: {err}")),
+    };
+
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let request = format!(
+            "GET {READY_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAccept: application/json\r\n{authorization}\r\n"
+        );
+    if let Err(err) = stream.write_all(request.as_bytes()) {
+        return ReadinessOutcome::NotReady(format!("request write failed: {err}"));
+    }
+
+    let mut buf = Vec::with_capacity(1024);
+    let mut limited = stream.take(MAX_RESPONSE_BYTES as u64);
+    if let Err(err) = limited.read_to_end(&mut buf) {
+        return ReadinessOutcome::NotReady(format!("response read failed: {err}"));
+    }
+
+    parse_readiness_http_response(&buf)
 }
 
 /// Parse an HTTP/1.1 response from `/api/v1/ready` and verify HTTP 200 + JSON readiness payload.

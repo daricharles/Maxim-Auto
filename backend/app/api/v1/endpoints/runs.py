@@ -11,6 +11,7 @@ from app.api.deps import (
     get_finding_repository,
     get_run_service,
     require_api_token,
+    require_work_allowed,
 )
 from app.domain.runs import ToolSlotPlan
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
@@ -35,6 +36,7 @@ router = APIRouter(
 
 @router.post(
     "/assessments/{assessment_id}/runs",
+    dependencies=[Depends(require_work_allowed)],
     response_model=AssessmentRunDetailRead,
     status_code=status.HTTP_201_CREATED,
     summary="Create and prepare a multi-tool AssessmentRun (sequential by default)",

@@ -335,7 +335,7 @@ async def test_all_phase_3b1_policy_endpoints_require_bearer_auth(
     migrated_db_manager: DatabaseManager,
     tmp_path: Path,
 ) -> None:
-    token = "policy-3b1-auth-token-256bit"
+    token = "policy-3b1-auth-token-256bit-0123456789"
     settings = Settings(
         _env_file=None,
         env="testing",

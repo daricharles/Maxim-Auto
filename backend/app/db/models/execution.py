@@ -217,3 +217,6 @@ class AssessmentExecutionModel(Base):
     tool_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
     llm_provider_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     llm_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Daemon that owns this execution's resources; NULL is legacy rootful.
+    runtime_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    daemon_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

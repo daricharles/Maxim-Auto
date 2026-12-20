@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from app.api.deps import get_tool_library_service, require_api_token
+from app.api.deps import get_tool_library_service, require_api_token, require_work_allowed
 from app.domain.tools import ToolReadinessStatus
 from app.schemas.tools import (
     ToolImportRequest,
@@ -24,6 +24,7 @@ router = APIRouter(
 
 @router.post(
     "/tools/import",
+    dependencies=[Depends(require_work_allowed)],
     response_model=ToolProfileRead,
     status_code=status.HTTP_201_CREATED,
     summary="Import and statically analyze a Git repository into the Tool Library",
@@ -104,6 +105,7 @@ async def update_tool_metadata(
 
 @router.post(
     "/tools/{tool_id}/retry",
+    dependencies=[Depends(require_work_allowed)],
     response_model=ToolProfileRead,
     summary="Retry a failed repository import or static analysis",
 )

@@ -14,7 +14,7 @@ from app.db.session import DatabaseManager
 from app.main import create_app
 from app.repositories.audit_repository import SQLAlchemyAuditRepository
 from app.services.audit_service import AuditService
-from tests.conftest import run_alembic_downgrade, run_alembic_upgrade
+from tests.conftest import TEST_API_TOKEN, run_alembic_downgrade, run_alembic_upgrade
 
 
 @pytest.mark.asyncio
@@ -130,6 +130,7 @@ async def test_startup_does_not_destroy_existing_database_contents(
         _env_file=None,
         env="testing",
         database_url=temp_db_url,
+        api_token=TEST_API_TOKEN,
     )
     app = create_app(settings=settings)
     async with app.router.lifespan_context(app):

@@ -18,17 +18,18 @@ use crate::backend::assessments::{
     BackendAssessmentPayload,
 };
 use crate::backend::config::{ApiToken, LOOPBACK_HOST};
+use crate::backend::control::{BackendStopStatus, SessionCredentials, SharedSession};
 use crate::backend::engagements::{
     validate_authorization_list_payload, validate_authorization_payload,
     validate_engagement_list_payload, validate_engagement_payload,
     validate_policy_settings_payload, validate_target_list_payload, validate_target_payload,
     BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
     BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
-    BackendEngagementListPayload, BackendEngagementPayload,
-    BackendEngagementPolicySettingsPayload, BackendEngagementPolicySettingsUpdatePayload,
-    BackendEngagementUpdatePayload, BackendTargetCreatePayload, BackendTargetListPayload,
-    BackendTargetPayload, BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery,
-    ValidatedUuid, MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+    BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementPolicySettingsPayload,
+    BackendEngagementPolicySettingsUpdatePayload, BackendEngagementUpdatePayload,
+    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
+    BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery, ValidatedUuid,
+    MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
 };
 use crate::backend::environments::{
     BackendLLMHealthCheckPayload, BackendLLMProviderCreatePayload, BackendLLMProviderListPayload,
@@ -42,6 +43,8 @@ use crate::backend::executions::{
     BackendExecutionCancelPayload, BackendExecutionCreatePayload, BackendExecutionPayload,
     BackendExecutionPreparePayload, BackendFindingListPayload,
 };
+use crate::backend::log_lifecycle;
+use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
 use crate::backend::runs::{
     validate_run_payload, BackendRunCancelPayload, BackendRunCreatePayload,
     BackendRunDetailPayload, BackendRunFindingsPayload, BackendRunListPayload,
@@ -51,8 +54,7 @@ use crate::backend::tools::{
     BackendToolMetadataUpdatePayload, BackendToolProfileListPayload, BackendToolProfilePayload,
     ToolsListQuery,
 };
-use crate::backend::log_lifecycle;
-use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
+use crate::backend::transport::{SocketProblem, SystemSocket, API_CONTRACT};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::redirect::Policy;
 use reqwest::Method;
@@ -61,7 +63,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Default maximum response size accepted from the local backend (256 KiB).
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -107,6 +109,10 @@ impl Default for BackendApiClientConfig {
 enum BackendEndpoint {
     Health,
     Ready,
+    ControlStatus,
+    ControlEmergencyStop,
+    ControlEmergencyStopReset,
+    ControlSession,
     AuditEventsProbe,
     AuditEvents,
     Preferences,
@@ -217,6 +223,12 @@ impl BackendEndpoint {
         match self {
             Self::Health => Cow::Borrowed("/api/v1/health"),
             Self::Ready => Cow::Borrowed("/api/v1/ready"),
+            Self::ControlStatus => Cow::Borrowed("/api/v1/control/status"),
+            Self::ControlEmergencyStop => Cow::Borrowed("/api/v1/control/emergency-stop"),
+            Self::ControlEmergencyStopReset => {
+                Cow::Borrowed("/api/v1/control/emergency-stop/reset")
+            }
+            Self::ControlSession => Cow::Borrowed("/api/v1/control/session"),
             Self::AuditEventsProbe => Cow::Borrowed("/api/v1/audit/events?limit=1&offset=0"),
             Self::AuditEvents => Cow::Borrowed("/api/v1/audit/events"),
             Self::Preferences => Cow::Borrowed("/api/v1/settings/preferences"),
@@ -224,9 +236,9 @@ impl BackendEndpoint {
             Self::EngagementById { engagement_id } => {
                 Cow::Owned(format!("/api/v1/engagements/{engagement_id}"))
             }
-            Self::EngagementPolicySettings { engagement_id } => {
-                Cow::Owned(format!("/api/v1/engagements/{engagement_id}/policy-settings"))
-            }
+            Self::EngagementPolicySettings { engagement_id } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/policy-settings"
+            )),
             Self::EngagementTargets { engagement_id } => {
                 Cow::Owned(format!("/api/v1/engagements/{engagement_id}/targets"))
             }
@@ -316,6 +328,10 @@ impl BackendEndpoint {
         match self {
             Self::Health => "/api/v1/health",
             Self::Ready => "/api/v1/ready",
+            Self::ControlStatus => "/api/v1/control/status",
+            Self::ControlEmergencyStop => "/api/v1/control/emergency-stop",
+            Self::ControlEmergencyStopReset => "/api/v1/control/emergency-stop/reset",
+            Self::ControlSession => "/api/v1/control/session",
             Self::AuditEventsProbe => "/api/v1/audit/events?limit=1&offset=0",
             Self::AuditEvents => "/api/v1/audit/events",
             Self::Preferences => "/api/v1/settings/preferences",
@@ -365,53 +381,10 @@ impl BackendEndpoint {
         }
     }
 
-    const fn requires_auth(&self) -> bool {
-        match self {
-            Self::Health | Self::Ready => false,
-            Self::AuditEventsProbe
-            | Self::AuditEvents
-            | Self::Preferences
-            | Self::Engagements
-            | Self::EngagementById { .. }
-            | Self::EngagementPolicySettings { .. }
-            | Self::EngagementTargets { .. }
-            | Self::EngagementTargetById { .. }
-            | Self::EngagementAuthorizations { .. }
-            | Self::EngagementAuthorizationById { .. }
-            | Self::EngagementAssessments { .. }
-            | Self::AssessmentById { .. }
-            | Self::AssessmentCancel { .. }
-            | Self::AssessmentExecutions { .. }
-            | Self::ExecutionById { .. }
-            | Self::ExecutionFindings { .. }
-            | Self::ExecutionEvidence { .. }
-            | Self::ExecutionCancel { .. }
-            | Self::Tools
-            | Self::ToolsImport
-            | Self::ToolById { .. }
-            | Self::ToolMetadata { .. }
-            | Self::ToolRetry { .. }
-            | Self::ToolCancel { .. }
-            | Self::ToolDisable { .. }
-            | Self::ToolEnable { .. }
-            | Self::LLMProviders
-            | Self::LLMProviderById { .. }
-            | Self::LLMProviderTest { .. }
-            | Self::ToolPreparationPlan { .. }
-            | Self::ToolConfiguration { .. }
-            | Self::ToolPrepare { .. }
-            | Self::ToolEnvironments { .. }
-            | Self::AssessmentRuns { .. }
-            | Self::RunById { .. }
-            | Self::RunCancel { .. }
-            | Self::RunChildCancel { .. }
-            | Self::RunFindings { .. } => true,
-        }
-    }
-
     const fn max_request_bytes(&self) -> usize {
         match self {
             Self::Preferences => MAX_REQUEST_BYTES,
+            Self::ControlEmergencyStop => MAX_REQUEST_BYTES,
             Self::Engagements
             | Self::EngagementById { .. }
             | Self::EngagementPolicySettings { .. }
@@ -440,6 +413,9 @@ impl BackendEndpoint {
             | Self::RunChildCancel { .. } => MAX_MUTATION_REQUEST_BYTES,
             Self::Health
             | Self::Ready
+            | Self::ControlStatus
+            | Self::ControlEmergencyStopReset
+            | Self::ControlSession
             | Self::AuditEventsProbe
             | Self::AuditEvents
             | Self::AssessmentById { .. }
@@ -605,6 +581,10 @@ pub struct BackendHealthPayload {
     pub version: String,
     pub environment: String,
     pub timestamp: String,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub api_contract: Option<u32>,
 }
 
 /// Typed deserialization of `checks` inside FastAPI `GET /api/v1/ready`.
@@ -639,7 +619,9 @@ pub struct BackendAuditProbePayload {
 pub enum BackendClientError {
     BackendStarting,
     BackendShuttingDown,
-    BackendExitedUnexpectedly { exit_code: Option<i32> },
+    BackendExitedUnexpectedly {
+        exit_code: Option<i32>,
+    },
     BackendUnavailable(String),
     BackendNotReady(BackendReadinessPayload),
     RequestTimeout,
@@ -648,7 +630,22 @@ pub enum BackendClientError {
     Conflict,
     Unauthorized,
     UnexpectedStatus(u16),
-    ResponseTooLarge { max_bytes: usize },
+    /// The installed service's socket cannot be used.
+    Socket(SocketProblem),
+    /// The backend speaks a different desktop contract or transport.
+    Incompatible,
+    EmergencyStopActive,
+    StopNotComplete,
+    SessionHeld,
+    SessionNotHeld,
+    RequestExpired,
+    /// A change was sent and no answer arrived. It may or may not have happened.
+    OutcomeUnknown {
+        request_id: String,
+    },
+    ResponseTooLarge {
+        max_bytes: usize,
+    },
     InvalidResponse(String),
 }
 
@@ -674,6 +671,16 @@ impl fmt::Display for BackendClientError {
             Self::UnexpectedStatus(status) => {
                 write!(f, "backend returned unexpected HTTP status {status}")
             }
+            Self::Socket(problem) => write!(f, "service socket unusable: {problem:?}"),
+            Self::Incompatible => write!(f, "backend version is incompatible"),
+            Self::EmergencyStopActive => write!(f, "emergency stop is active"),
+            Self::StopNotComplete => write!(f, "emergency stop is not complete"),
+            Self::SessionHeld => write!(f, "another instance controls the backend"),
+            Self::SessionNotHeld => write!(f, "this instance does not control the backend"),
+            Self::RequestExpired => write!(f, "request expired and was not performed"),
+            Self::OutcomeUnknown { request_id } => {
+                write!(f, "outcome of request {request_id} is unknown")
+            }
             Self::ResponseTooLarge { max_bytes } => {
                 write!(
                     f,
@@ -689,12 +696,25 @@ impl fmt::Display for BackendClientError {
 
 impl std::error::Error for BackendClientError {}
 
-/// Asynchronous, loopback-only client bound to `BackendManager`.
+/// Where requests go.
+#[derive(Clone)]
+enum Connection {
+    Managed(Arc<BackendManager>),
+    System(SystemSocket),
+}
+
+struct Target {
+    base: String,
+    token: Option<ApiToken>,
+}
+
+/// Asynchronous client for the managed loopback backend or the installed service.
 #[derive(Clone)]
 pub struct BackendApiClient {
-    manager: Arc<BackendManager>,
+    connection: Connection,
     http: reqwest::Client,
     config: BackendApiClientConfig,
+    session: SharedSession,
 }
 
 impl BackendApiClient {
@@ -708,72 +728,149 @@ impl BackendApiClient {
         manager: Arc<BackendManager>,
         config: BackendApiClientConfig,
     ) -> Result<Self, BackendClientError> {
-        let http = reqwest::Client::builder()
+        Self::build(Connection::Managed(manager), config)
+    }
+
+    /// Construct a client for the installed service. No token, no child process.
+    pub fn system(socket: SystemSocket) -> Result<Self, BackendClientError> {
+        Self::build(
+            Connection::System(socket),
+            BackendApiClientConfig::default(),
+        )
+    }
+
+    fn build(
+        connection: Connection,
+        config: BackendApiClientConfig,
+    ) -> Result<Self, BackendClientError> {
+        let builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(Policy::none())
             .connect_timeout(config.connect_timeout)
-            .timeout(config.request_timeout)
-            .build()
-            .map_err(|err| {
-                BackendClientError::BackendUnavailable(format!("HTTP client init failed: {err}"))
-            })?;
+            .timeout(config.request_timeout);
+        #[cfg(unix)]
+        let builder = match &connection {
+            // No pooling: each request re-checks the socket and dials it again.
+            Connection::System(socket) => builder
+                .unix_socket(socket.path.clone())
+                .pool_max_idle_per_host(0),
+            Connection::Managed(_) => builder,
+        };
+        let http = builder.build().map_err(|err| {
+            BackendClientError::BackendUnavailable(format!("HTTP client init failed: {err}"))
+        })?;
 
         Ok(Self {
-            manager,
+            connection,
             http,
             config,
+            session: SharedSession::default(),
         })
     }
 
-    /// Inspect current lifecycle state from the underlying `BackendManager`.
+    /// Lifecycle state of the managed child. The installed service has none.
     pub fn lifecycle_state(&self) -> BackendState {
-        self.manager.snapshot().state
+        match &self.connection {
+            Connection::Managed(manager) => manager.snapshot().state,
+            Connection::System(_) => BackendState::Stopped,
+        }
     }
 
-    /// Query `GET /api/v1/health` (unauthenticated public liveness endpoint).
+    pub fn session_required(&self) -> bool {
+        matches!(self.connection, Connection::System(_))
+    }
+
+    pub fn has_session(&self) -> bool {
+        self.session
+            .lock()
+            .expect("session mutex poisoned")
+            .is_some()
+    }
+
+    pub fn forget_session(&self) {
+        *self.session.lock().expect("session mutex poisoned") = None;
+    }
+
+    pub async fn acquire_session(&self) -> Result<(), BackendClientError> {
+        let endpoint = BackendEndpoint::ControlSession;
+        let (status, bytes) = self.dispatch(Method::POST, &endpoint, &[], None).await?;
+        let credentials: SessionCredentials = handle_json_status(&endpoint, status, 201, &bytes)?;
+        *self.session.lock().expect("session mutex poisoned") = Some(credentials);
+        Ok(())
+    }
+
+    pub async fn renew_session(&self) -> Result<(), BackendClientError> {
+        self.expect_no_content(Method::PUT, &BackendEndpoint::ControlSession)
+            .await
+    }
+
+    pub async fn release_session(&self) -> Result<(), BackendClientError> {
+        self.expect_no_content(Method::DELETE, &BackendEndpoint::ControlSession)
+            .await
+    }
+
+    pub async fn get_stop_status(&self) -> Result<BackendStopStatus, BackendClientError> {
+        self.execute_get(&BackendEndpoint::ControlStatus).await
+    }
+
+    /// Latch the emergency stop. Needs no session and may be repeated.
+    pub async fn emergency_stop(
+        &self,
+        reason: &str,
+    ) -> Result<BackendStopStatus, BackendClientError> {
+        let body = serde_json::json!({ "reason": reason });
+        self.execute_json_mutation(
+            Method::POST,
+            &BackendEndpoint::ControlEmergencyStop,
+            &body,
+            200,
+        )
+        .await
+    }
+
+    pub async fn reset_emergency_stop(&self) -> Result<BackendStopStatus, BackendClientError> {
+        let endpoint = BackendEndpoint::ControlEmergencyStopReset;
+        let (status, bytes) = self.dispatch(Method::POST, &endpoint, &[], None).await?;
+        handle_json_status(&endpoint, status, 200, &bytes)
+    }
+
+    /// Query `GET /api/v1/health`.
+    ///
+    /// The installed service must report a matching transport and contract.
     pub async fn get_health(&self) -> Result<BackendHealthPayload, BackendClientError> {
-        let payload: BackendHealthPayload =
-            self.execute_get(&BackendEndpoint::Health, false).await?;
+        let payload: BackendHealthPayload = self.execute_get(&BackendEndpoint::Health).await?;
         if payload.status != "ok" {
             return Err(BackendClientError::InvalidResponse(
                 "unexpected health status field".to_string(),
             ));
         }
+        let (mode, required) = match self.connection {
+            Connection::Managed(_) => ("development_tcp", false),
+            Connection::System(_) => ("system_unix", true),
+        };
+        let mode_ok = payload
+            .transport
+            .as_deref()
+            .map_or(!required, |v| v == mode);
+        let contract_ok = payload
+            .api_contract
+            .map_or(!required, |v| v == API_CONTRACT);
+        if !(mode_ok && contract_ok) {
+            return Err(BackendClientError::Incompatible);
+        }
         Ok(payload)
     }
 
-    /// Query `GET /api/v1/ready` (unauthenticated public readiness endpoint).
+    /// Query `GET /api/v1/ready`.
     ///
     /// Strictly accepts only documented readiness status values (`ready` / `not_ready`)
     /// and database check states (`ok` / `unavailable`).
     pub async fn get_readiness(&self) -> Result<BackendReadinessPayload, BackendClientError> {
+        if self.session_required() {
+            self.get_health().await?;
+        }
         let endpoint = BackendEndpoint::Ready;
-        let (port, _) = self.resolve_running_target(false)?;
-        let url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
-
-        let resp = self
-            .http
-            .get(&url)
-            .header(ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|err| {
-                let mapped = self.map_transport_error_with_lifecycle(err);
-                log_lifecycle(
-                    "WARN",
-                    "backend_client_transport_error",
-                    serde_json::json!({
-                        "endpoint": endpoint.log_route(),
-                        "error": mapped.to_string(),
-                    }),
-                );
-                mapped
-            })?;
-
-        let status = resp.status().as_u16();
-        let bytes = self
-            .read_bounded_body(resp, self.effective_max_response_bytes(&endpoint))
-            .await?;
+        let (status, bytes) = self.dispatch(Method::GET, &endpoint, &[], None).await?;
 
         match status {
             200 => {
@@ -818,8 +915,7 @@ impl BackendApiClient {
     pub async fn probe_authenticated_audit(
         &self,
     ) -> Result<BackendAuditProbePayload, BackendClientError> {
-        self.execute_get(&BackendEndpoint::AuditEventsProbe, true)
-            .await
+        self.execute_get(&BackendEndpoint::AuditEventsProbe).await
     }
 
     /// Query authenticated, read-only `GET /api/v1/audit/events` with validated pagination/filter.
@@ -882,7 +978,7 @@ impl BackendApiClient {
         engagement_id: ValidatedUuid,
     ) -> Result<BackendEngagementPayload, BackendClientError> {
         let endpoint = BackendEndpoint::EngagementById { engagement_id };
-        let resp: BackendEngagementPayload = self.execute_get(&endpoint, true).await?;
+        let resp: BackendEngagementPayload = self.execute_get(&endpoint).await?;
         validate_engagement_payload(resp)
     }
 
@@ -941,7 +1037,7 @@ impl BackendApiClient {
             engagement_id,
             target_id,
         };
-        let resp: BackendTargetPayload = self.execute_get(&endpoint, true).await?;
+        let resp: BackendTargetPayload = self.execute_get(&endpoint).await?;
         validate_target_payload(resp, &expected_eng)
     }
 
@@ -1019,7 +1115,7 @@ impl BackendApiClient {
     ) -> Result<BackendEngagementPolicySettingsPayload, BackendClientError> {
         let expected_eng = engagement_id.clone();
         let endpoint = BackendEndpoint::EngagementPolicySettings { engagement_id };
-        let resp: BackendEngagementPolicySettingsPayload = self.execute_get(&endpoint, true).await?;
+        let resp: BackendEngagementPolicySettingsPayload = self.execute_get(&endpoint).await?;
         validate_policy_settings_payload(resp, &expected_eng)
     }
 
@@ -1077,7 +1173,7 @@ impl BackendApiClient {
         assessment_id: ValidatedUuid,
     ) -> Result<BackendAssessmentPayload, BackendClientError> {
         let endpoint = BackendEndpoint::AssessmentById { assessment_id };
-        let resp: BackendAssessmentPayload = self.execute_get(&endpoint, true).await?;
+        let resp: BackendAssessmentPayload = self.execute_get(&endpoint).await?;
         validate_assessment_payload(resp, None)
     }
 
@@ -1113,7 +1209,7 @@ impl BackendApiClient {
         execution_id: ValidatedUuid,
     ) -> Result<BackendExecutionPayload, BackendClientError> {
         let endpoint = BackendEndpoint::ExecutionById { execution_id };
-        let resp: BackendExecutionPayload = self.execute_get(&endpoint, true).await?;
+        let resp: BackendExecutionPayload = self.execute_get(&endpoint).await?;
         validate_execution_payload(resp)
     }
 
@@ -1125,10 +1221,7 @@ impl BackendApiClient {
         offset: u32,
     ) -> Result<BackendFindingListPayload, BackendClientError> {
         let endpoint = BackendEndpoint::ExecutionFindings { execution_id };
-        let query_pairs = [
-            ("limit", limit.to_string()),
-            ("offset", offset.to_string()),
-        ];
+        let query_pairs = [("limit", limit.to_string()), ("offset", offset.to_string())];
         self.execute_get_with_query(&endpoint, &query_pairs).await
     }
 
@@ -1140,10 +1233,7 @@ impl BackendApiClient {
         offset: u32,
     ) -> Result<BackendEvidenceListPayload, BackendClientError> {
         let endpoint = BackendEndpoint::ExecutionEvidence { execution_id };
-        let query_pairs = [
-            ("limit", limit.to_string()),
-            ("offset", offset.to_string()),
-        ];
+        let query_pairs = [("limit", limit.to_string()), ("offset", offset.to_string())];
         self.execute_get_with_query(&endpoint, &query_pairs).await
     }
 
@@ -1196,7 +1286,7 @@ impl BackendApiClient {
         tool_id: ValidatedUuid,
     ) -> Result<BackendToolProfilePayload, BackendClientError> {
         let endpoint = BackendEndpoint::ToolById { tool_id };
-        let resp: BackendToolProfilePayload = self.execute_get(&endpoint, true).await?;
+        let resp: BackendToolProfilePayload = self.execute_get(&endpoint).await?;
         validate_tool_profile_payload(resp)
     }
 
@@ -1291,7 +1381,7 @@ impl BackendApiClient {
     pub async fn list_llm_providers(
         &self,
     ) -> Result<BackendLLMProviderListPayload, BackendClientError> {
-        self.execute_get(&BackendEndpoint::LLMProviders, true).await
+        self.execute_get(&BackendEndpoint::LLMProviders).await
     }
 
     /// Test an LLM provider via authenticated `POST /api/v1/llm/providers/{provider_id}/test`.
@@ -1311,25 +1401,7 @@ impl BackendApiClient {
         provider_id: ValidatedUuid,
     ) -> Result<(), BackendClientError> {
         let endpoint = BackendEndpoint::LLMProviderById { provider_id };
-        let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
-        let url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
-        let mut req = self.http.delete(&url).header(ACCEPT, "application/json");
-        if let Some(token) = maybe_token {
-            req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|err| self.map_transport_error_with_lifecycle(err))?;
-        let status = resp.status().as_u16();
-        if status == 204 {
-            return Ok(());
-        }
-        let bytes = self
-            .read_bounded_body(resp, self.effective_max_response_bytes(&endpoint))
-            .await?;
-        let _: serde_json::Value = handle_json_status(&endpoint, status, 204, &bytes)?;
-        Ok(())
+        self.expect_no_content(Method::DELETE, &endpoint).await
     }
 
     /// Fetch preparation plan via `GET /api/v1/tools/{tool_id}/preparation-plan`.
@@ -1338,7 +1410,7 @@ impl BackendApiClient {
         tool_id: ValidatedUuid,
     ) -> Result<BackendPreparationPlanPayload, BackendClientError> {
         let endpoint = BackendEndpoint::ToolPreparationPlan { tool_id };
-        self.execute_get(&endpoint, true).await
+        self.execute_get(&endpoint).await
     }
 
     /// Fetch saved tool configuration via `GET /api/v1/tools/{tool_id}/configuration`.
@@ -1347,7 +1419,7 @@ impl BackendApiClient {
         tool_id: ValidatedUuid,
     ) -> Result<Option<BackendToolConfigurationPayload>, BackendClientError> {
         let endpoint = BackendEndpoint::ToolConfiguration { tool_id };
-        self.execute_get(&endpoint, true).await
+        self.execute_get(&endpoint).await
     }
 
     /// Save tool configuration via `PUT /api/v1/tools/{tool_id}/configuration`.
@@ -1368,7 +1440,7 @@ impl BackendApiClient {
         payload: &BackendToolEnvironmentPreparePayload,
     ) -> Result<BackendToolEnvironmentPayload, BackendClientError> {
         let endpoint = BackendEndpoint::ToolPrepare { tool_id };
-        self.execute_json_mutation(Method::POST, &endpoint, payload, 201)
+        self.execute_json_mutation(Method::POST, &endpoint, payload, 202)
             .await
     }
 
@@ -1378,7 +1450,7 @@ impl BackendApiClient {
         tool_id: ValidatedUuid,
     ) -> Result<BackendToolEnvironmentListPayload, BackendClientError> {
         let endpoint = BackendEndpoint::ToolEnvironments { tool_id };
-        self.execute_get(&endpoint, true).await
+        self.execute_get(&endpoint).await
     }
 
     /// Create and prepare a multi-tool AssessmentRun via `POST /api/v1/assessments/{assessment_id}/runs`.
@@ -1426,7 +1498,7 @@ impl BackendApiClient {
         let endpoint = BackendEndpoint::RunById {
             run_id: run_id.clone(),
         };
-        let detail: BackendRunDetailPayload = self.execute_get(&endpoint, true).await?;
+        let detail: BackendRunDetailPayload = self.execute_get(&endpoint).await?;
         validate_run_payload(&detail.run)?;
         for child in &detail.children {
             validate_execution_payload(child.clone())?;
@@ -1476,7 +1548,7 @@ impl BackendApiClient {
         let endpoint = BackendEndpoint::RunFindings {
             run_id: run_id.clone(),
         };
-        self.execute_get(&endpoint, true).await
+        self.execute_get(&endpoint).await
     }
 
     async fn execute_get_with_query<T: DeserializeOwned>(
@@ -1484,40 +1556,15 @@ impl BackendApiClient {
         endpoint: &BackendEndpoint,
         query_pairs: &[(&'static str, String)],
     ) -> Result<T, BackendClientError> {
-        let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
-        let base_url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
-        let url = reqwest::Url::parse_with_params(&base_url, query_pairs)
-            .map_err(|_| BackendClientError::InvalidRequest)?;
-
-        let mut req = self.http.get(url).header(ACCEPT, "application/json");
-        if let Some(token) = maybe_token {
-            req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
-        }
-
-        let resp = req.send().await.map_err(|err| {
-            let mapped = self.map_transport_error_with_lifecycle(err);
-            log_lifecycle(
-                "WARN",
-                "backend_client_transport_error",
-                serde_json::json!({
-                    "endpoint": endpoint.log_route(),
-                    "error": mapped.to_string(),
-                }),
-            );
-            mapped
-        })?;
-
-        let status = resp.status().as_u16();
-        let bytes = self
-            .read_bounded_body(resp, self.effective_max_response_bytes(endpoint))
+        let (status, bytes) = self
+            .dispatch(Method::GET, endpoint, query_pairs, None)
             .await?;
-
         handle_json_status(endpoint, status, 200, &bytes)
     }
 
     /// Query authenticated `GET /api/v1/settings/preferences`.
     pub async fn get_preferences(&self) -> Result<BackendPreferencesPayload, BackendClientError> {
-        self.execute_get(&BackendEndpoint::Preferences, true).await
+        self.execute_get(&BackendEndpoint::Preferences).await
     }
 
     /// Update authenticated `PUT /api/v1/settings/preferences` with a validated theme value.
@@ -1544,57 +1591,90 @@ impl BackendApiClient {
             return Err(BackendClientError::InvalidRequest);
         }
 
-        let (port, maybe_token) = self.resolve_running_target(endpoint.requires_auth())?;
-        let url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
-
-        let mut req = self
-            .http
-            .request(method, &url)
-            .header(ACCEPT, "application/json")
-            .header(CONTENT_TYPE, "application/json")
-            .body(serialized);
-
-        if let Some(token) = maybe_token {
-            req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
-        }
-
-        let resp = req.send().await.map_err(|err| {
-            let mapped = self.map_transport_error_with_lifecycle(err);
-            log_lifecycle(
-                "WARN",
-                "backend_client_transport_error",
-                serde_json::json!({
-                    "endpoint": endpoint.log_route(),
-                    "error": mapped.to_string(),
-                }),
-            );
-            mapped
-        })?;
-
-        let status = resp.status().as_u16();
-        let bytes = self
-            .read_bounded_body(resp, self.effective_max_response_bytes(endpoint))
+        let (status, bytes) = self
+            .dispatch(method, endpoint, &[], Some(serialized))
             .await?;
-
         handle_json_status(endpoint, status, expected_status, &bytes)
     }
 
     async fn execute_get<T: DeserializeOwned>(
         &self,
         endpoint: &BackendEndpoint,
-        include_auth: bool,
     ) -> Result<T, BackendClientError> {
-        let needs_auth = include_auth || endpoint.requires_auth();
-        let (port, maybe_token) = self.resolve_running_target(needs_auth)?;
-        let url = format!("http://{LOOPBACK_HOST}:{port}{}", endpoint.path());
+        let (status, bytes) = self.dispatch(Method::GET, endpoint, &[], None).await?;
+        handle_json_status(endpoint, status, 200, &bytes)
+    }
 
-        let mut req = self.http.get(&url).header(ACCEPT, "application/json");
-        if let Some(token) = maybe_token {
+    async fn expect_no_content(
+        &self,
+        method: Method,
+        endpoint: &BackendEndpoint,
+    ) -> Result<(), BackendClientError> {
+        let (status, bytes) = self.dispatch(method, endpoint, &[], None).await?;
+        if status == 204 {
+            return Ok(());
+        }
+        handle_json_status::<serde_json::Value>(endpoint, status, 204, &bytes).map(|_| ())
+    }
+
+    /// The single send path for every request.
+    ///
+    /// Changes carry a request ID, an expiry and the session, are never retried
+    /// here, and report `OutcomeUnknown` when sent without a readable answer.
+    async fn dispatch(
+        &self,
+        method: Method,
+        endpoint: &BackendEndpoint,
+        query_pairs: &[(&'static str, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>), BackendClientError> {
+        let target = self.target()?;
+        let base = format!("{}{}", target.base, endpoint.path());
+        let url = if query_pairs.is_empty() {
+            reqwest::Url::parse(&base)
+        } else {
+            reqwest::Url::parse_with_params(&base, query_pairs)
+        }
+        .map_err(|_| BackendClientError::InvalidRequest)?;
+
+        let change = method != Method::GET;
+        let timeout = if change {
+            self.config.request_timeout * 3
+        } else {
+            self.config.request_timeout
+        };
+        let mut req = self
+            .http
+            .request(method, url)
+            .timeout(timeout)
+            .header(ACCEPT, "application/json");
+        if let Some(token) = &target.token {
             req = req.header(AUTHORIZATION, format!("Bearer {}", token.expose_secret()));
         }
+        let mut request_id = None;
+        if change {
+            let id = new_request_id()?;
+            let expires = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| BackendClientError::InvalidRequest)?
+                + timeout;
+            req = req
+                .header("Idempotency-Key", &id)
+                .header("X-Request-Expires-At", expires.as_millis().to_string());
+            let session = self.session.lock().expect("session mutex poisoned").clone();
+            if let Some(session) = session {
+                req = req
+                    .header("X-CS-Session-Id", session.session_id)
+                    .header("X-CS-Session-Epoch", session.epoch.to_string())
+                    .header("X-CS-Session-Secret", session.secret);
+            }
+            request_id = Some(id);
+        }
+        if let Some(body) = body {
+            req = req.header(CONTENT_TYPE, "application/json").body(body);
+        }
 
-        let resp = req.send().await.map_err(|err| {
-            let mapped = self.map_transport_error_with_lifecycle(err);
+        let log_failure = |mapped: &BackendClientError| {
             log_lifecycle(
                 "WARN",
                 "backend_client_transport_error",
@@ -1603,15 +1683,30 @@ impl BackendApiClient {
                     "error": mapped.to_string(),
                 }),
             );
+        };
+        let resp = req.send().await.map_err(|err| {
+            let mapped = match &request_id {
+                Some(id) if !err.is_connect() => BackendClientError::OutcomeUnknown {
+                    request_id: id.clone(),
+                },
+                _ => self.map_transport_error_with_lifecycle(err),
+            };
+            log_failure(&mapped);
             mapped
         })?;
 
         let status = resp.status().as_u16();
         let bytes = self
             .read_bounded_body(resp, self.effective_max_response_bytes(endpoint))
-            .await?;
-
-        handle_json_status(endpoint, status, 200, &bytes)
+            .await
+            .map_err(|err| match (&request_id, err) {
+                (_, err @ BackendClientError::ResponseTooLarge { .. }) => err,
+                (Some(id), _) => BackendClientError::OutcomeUnknown {
+                    request_id: id.clone(),
+                },
+                (None, err) => err,
+            })?;
+        Ok((status, bytes))
     }
 
     fn effective_max_response_bytes(&self, endpoint: &BackendEndpoint) -> usize {
@@ -1622,24 +1717,40 @@ impl BackendApiClient {
         }
     }
 
-    /// Atomically obtain `(port, optional_token)` under a single `BackendManager` lock.
+    /// Resolve where to send, never attempting a call that cannot be safe.
     ///
-    /// Guarantees no HTTP call is attempted when the backend is not running and that
-    /// port and token always belong to the exact same backend lifecycle generation.
-    fn resolve_running_target(
-        &self,
-        needs_auth: bool,
-    ) -> Result<(u16, Option<ApiToken>), BackendClientError> {
-        match self.manager.active_connection(needs_auth) {
-            ActiveBackendConnection::Running { port, token } => Ok((port, token)),
-            ActiveBackendConnection::NotRunning(state) => Err(map_non_running_state(state)),
+    /// For the managed child, port and token are read under one lock so they belong
+    /// to the same lifecycle generation. For the service, the socket is re-checked.
+    fn target(&self) -> Result<Target, BackendClientError> {
+        match &self.connection {
+            Connection::Managed(manager) => match manager.active_connection(true) {
+                ActiveBackendConnection::Running { port, token } => Ok(Target {
+                    base: format!("http://{LOOPBACK_HOST}:{port}"),
+                    token,
+                }),
+                ActiveBackendConnection::NotRunning(state) => Err(map_non_running_state(state)),
+            },
+            Connection::System(socket) => {
+                socket.verify().map_err(BackendClientError::Socket)?;
+                Ok(Target {
+                    base: "http://localhost".to_string(),
+                    token: None,
+                })
+            }
         }
     }
 
-    /// Map a `reqwest` transport error while rechecking `BackendManager` lifecycle state
-    /// so in-flight requests interrupted by shutdown or crash report accurately.
+    /// Map a `reqwest` transport error while rechecking lifecycle state so in-flight
+    /// requests interrupted by shutdown or crash report accurately.
     fn map_transport_error_with_lifecycle(&self, err: reqwest::Error) -> BackendClientError {
-        match self.manager.snapshot().state {
+        let Connection::Managed(manager) = &self.connection else {
+            return if err.is_connect() {
+                BackendClientError::Socket(SocketProblem::NotListening)
+            } else {
+                map_transport_error(err)
+            };
+        };
+        match manager.snapshot().state {
             BackendState::Stopping => BackendClientError::BackendShuttingDown,
             BackendState::ExitedUnexpectedly { exit_code } => {
                 BackendClientError::BackendExitedUnexpectedly { exit_code }
@@ -1737,6 +1848,22 @@ fn handle_json_status<T: DeserializeOwned>(
     if status == expected_status {
         return parse_json_payload(bytes);
     }
+    let refusal = match error_code(bytes).as_deref() {
+        Some("emergency_stop_active") => Some(BackendClientError::EmergencyStopActive),
+        Some("stop_not_complete") => Some(BackendClientError::StopNotComplete),
+        Some("session_held") => Some(BackendClientError::SessionHeld),
+        Some("session_invalid") => Some(BackendClientError::SessionNotHeld),
+        Some("request_expired") => Some(BackendClientError::RequestExpired),
+        _ => None,
+    };
+    if let Some(refusal) = refusal {
+        log_lifecycle(
+            "WARN",
+            "backend_client_refused",
+            serde_json::json!({ "endpoint": endpoint.log_route(), "status": status }),
+        );
+        return Err(refusal);
+    }
     match status {
         400 | 422 => {
             log_lifecycle(
@@ -1779,6 +1906,28 @@ fn handle_json_status<T: DeserializeOwned>(
             Err(BackendClientError::UnexpectedStatus(other))
         }
     }
+}
+
+fn error_code(bytes: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    body.get("error")?.get("code")?.as_str().map(str::to_string)
+}
+
+/// A random version 4 UUID identifying one change.
+fn new_request_id() -> Result<String, BackendClientError> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| BackendClientError::InvalidRequest)?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|v| format!("{v:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
 }
 
 fn parse_json_payload<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, BackendClientError> {

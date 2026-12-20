@@ -64,6 +64,7 @@ from app.services.network_policy import (
     ExecutionNetworkMode,
     ExecutionNetworkPolicy,
 )
+from tests.conftest import StubRuntimeFactory
 from tests.test_multi_tool_execution_foundation import (
     _build_run_service,
     _DeterministicMockRuntime,
@@ -108,6 +109,9 @@ class _LabelAwareFakeRuntime:
         self.removed_containers: list[str] = []
         self.removed_networks: list[str] = []
 
+    async def verify_daemon(self) -> str:
+        return "test-daemon-id"
+
     async def run_scanner(
         self,
         request: ContainerExecutionRequest,
@@ -129,12 +133,10 @@ class _LabelAwareFakeRuntime:
     async def inspect_container_labels(self, container_id: str) -> dict[str, str] | None:
         return self.containers.get(container_id)
 
-    async def remove_network_if_labeled(self, network_name: str, execution_id: str) -> bool:
-        labels = self.networks.get(network_name)
-        if labels is None:
-            return True
-        if labels.get("cybersentinel.execution_id") != execution_id:
-            return True
+    async def inspect_network_labels(self, network_name: str) -> dict[str, str] | None:
+        return self.networks.get(network_name)
+
+    async def remove_network(self, network_name: str) -> bool:
         del self.networks[network_name]
         self.removed_networks.append(network_name)
         return True
@@ -401,12 +403,13 @@ async def test_live_broker_wired_into_app_and_revoked_on_run_cancel(tmp_path: Pa
         env="testing",
         database_url=db_url,
         work_dir=tmp_path,
-        api_token="m3-live-broker-token",
+        api_token="m3-live-broker-token-0123456789abcdef",
     )
     app = create_app(settings=settings, db_manager=db_mgr, enable_execution_worker=False)
-    from app.api.deps import get_dns_client
+    from app.api.deps import get_dns_client, get_runtime_factory
 
     app.dependency_overrides[get_dns_client] = lambda: dns
+    app.dependency_overrides[get_runtime_factory] = StubRuntimeFactory
 
     try:
         # Shared singleton broker is attached to app.state
@@ -415,7 +418,7 @@ async def test_live_broker_wired_into_app_and_revoked_on_run_cancel(tmp_path: Pa
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            headers = {"Authorization": "Bearer m3-live-broker-token"}
+            headers = {"Authorization": "Bearer m3-live-broker-token-0123456789abcdef"}
             resp = await client.post(
                 f"/api/v1/assessments/{ctx['assessment_id']}/runs",
                 headers=headers,
@@ -539,6 +542,7 @@ async def test_crash_window_orphan_cleanup_requires_matching_execution_label(
         updated_at=now,
         container_id=None,  # Crash window: not persisted yet!
         network_id=None,
+        daemon_id="test-daemon-id",
     )
 
     verifier = DockerCleanupVerifier(rt, broker=broker, work_dir=tmp_path)

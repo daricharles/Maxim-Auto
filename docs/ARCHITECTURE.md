@@ -109,7 +109,7 @@ Engagement (Authorization, Scope, Exclusions, Policy Settings, External LLM Cons
   - *Cancel One Tool:* Cancels only that child `AssessmentExecution` (stops its container, revokes its network/broker token, verifies cleanup via `DockerCleanupVerifier`), leaving other queued/running children unaffected.
   - *Cancel Entire Assessment (Emergency Stop):* Transitions the `AssessmentRun` to `cancelling`, immediately cancels all queued children, terminates all active child containers, revokes all active egress routes and broker tokens, verifies cleanup for every child, and only reports `cancelled` once termination and cleanup are confirmed.
 - **Timeout & Resource Exhaustion:** Each child enforces its own wall-clock timeout and container CPU/memory/PID/disk/output limits; hitting a limit terminates only that child (`timed_out` or `failed`) with verified cleanup and audit logging.
-- **Application Shutdown & Crash Recovery:** On startup, `LocalExecutionWorker.reconcile_interrupted_on_startup()` reconciles every active child execution independently (`QUEUED` preserved; `PREPARING`/`RUNNING` verified cleaned up and marked `FAILED` without automatic retry; `CANCELLING` finalized via `DockerCleanupVerifier`) and recomputes parent `AssessmentRun` aggregate status.
+- **Application Shutdown & Crash Recovery:** On startup, `LocalExecutionWorker.reconcile_interrupted_on_startup()` reconciles every active child execution independently (`QUEUED` preserved while the authorization and session allow it; `PREPARING`/`RUNNING` verified cleaned up and marked `FAILED` without automatic retry; `CANCELLING` finalized via `DockerCleanupVerifier`) and recomputes parent `AssessmentRun` aggregate status.
 
 ### 5.3 Shared Target & Per-Child Authorization Enforcement
 All child executions under an `Assessment` operate under the same authorized engagement and target scope:
@@ -277,6 +277,17 @@ Aligned with [ADR-001](adr/ADR-001-local-first-hybrid-ready-architecture.md) and
 
 ---
 
+### 7.9 Backend Isolation and Transport (ADR-014, ADR-015)
+
+- **Transports:** exactly one of `development_tcp` (mandatory bearer token) or `system_unix` (production, systemd socket activation). No unauthenticated mode and no fallback.
+- **Lifecycle and control (ADR-016):** one backend per database, backup before migration, latched emergency stop, runtime authorization expiry, a single controlling desktop session, and idempotent, expiring change requests.
+- **Release gate:** an independent container reaper is required before any real third-party tool is run.
+- **Target deployment (not yet installed):** the backend and its rootless Docker daemon run as a dedicated `cybersentinel` account, separate from the desktop user.
+- **Trust limitation:** processes running as the desktop user retain control of the desktop application.
+- **Open gate:** AppArmor is not enforced on rootless containers.
+
+---
+
 ## 8. Six-Milestone Consolidated Implementation Roadmap
 
 The first usable release (Milestones 1–5, hardened in Milestone 6) must deliver the **complete end-to-end guided user journey**: open **New Assessment** → define or select a target → configure authorization and scope → select **at least two real compatible pentesting tools** (integrated incrementally only after static inspection proves compatibility; `mock-scanner` remains a permanent offline regression/reference adapter and does not count as a real tool integration) → configure those tools → review and pass authoritative validation → launch the assessment → monitor independent child executions in **Assessments** → view consolidated results and export a report in **Reports**. The unified **New Assessment** wizard is part of the core working release, not a deferred cosmetic enhancement. Large-scale parallelism, remote workers, sophisticated cross-tool correlation, and automatic LLM-driven remediation remain post-MVP enhancements. Security controls are never deferred.
@@ -362,3 +373,6 @@ The first usable release (Milestones 1–5, hardened in Milestone 6) must delive
 | [ADR-011](adr/ADR-011-os-keyring-credential-storage-with-dev-overrides.md) | OS Keyring Credential Storage with Development Overrides | Accepted |
 | [ADR-012](adr/ADR-012-separate-source-code-target-model.md) | Separate Source-Code Target Model Under the Engagement Framework | Accepted |
 | [ADR-013](adr/ADR-013-multi-tool-orchestration-architecture.md) | Multi-Tool Orchestration Architecture | Accepted |
+| [ADR-014](adr/ADR-014-isolated-service-account-for-backend-and-rootless-runtime.md) | Isolated Service Account for the Backend and Rootless Runtime | Accepted |
+| [ADR-015](adr/ADR-015-backend-transport-and-authentication-modes.md) | Explicit Backend Transport and Authentication Modes | Accepted |
+| [ADR-016](adr/ADR-016-backend-lifecycle-and-execution-control.md) | Backend Lifecycle and Execution Control | Accepted |

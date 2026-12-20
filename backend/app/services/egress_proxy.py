@@ -38,6 +38,7 @@ from uuid import UUID
 from app.core.exceptions import ValidationAppError
 from app.domain.target_canonicalizer import canonicalize_hostname
 from app.services.network_policy import validate_egress_destination_ip
+from app.services.uds_common import ConnectionTracker, ensure_private_dir
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +163,8 @@ class ExecutionEgressProxy:
         candidate = self._socket_dir / scope.execution_id / "egress.sock"
         if len(str(candidate).encode("utf-8")) > 96:
             runtime_root = Path(tempfile.gettempdir()) / f"cs-{os.getuid()}" / "eg"
-            runtime_root.mkdir(parents=True, exist_ok=True)
-            os.chmod(runtime_root, 0o700)
+            ensure_private_dir(runtime_root.parent)
+            ensure_private_dir(runtime_root)
             candidate = runtime_root / scope.execution_id[:16] / "e.sock"
         self._socket_path = candidate
         self._dialer = dialer or _default_pinned_dialer
@@ -175,6 +176,7 @@ class ExecutionEgressProxy:
         ).decode("ascii")
         self._server: asyncio.Server | None = None
         self._revoked = False
+        self._connections = ConnectionTracker()
 
     @property
     def socket_path(self) -> Path:
@@ -185,11 +187,12 @@ class ExecutionEgressProxy:
         return f"Basic {self._expected_auth}"
 
     def revoke(self) -> None:
-        """Immediately reject all new proxy requests for this execution."""
+        """Reject new proxy requests and sever established connections and tunnels."""
         self._revoked = True
+        self._connections.abort_all()
 
     async def start(self) -> Path:
-        self._socket_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self._socket_path.parent)
         if self._socket_path.exists():
             self._socket_path.unlink()
         self._server = await asyncio.start_unix_server(
@@ -200,7 +203,7 @@ class ExecutionEgressProxy:
         return self._socket_path
 
     async def stop(self) -> None:
-        self._revoked = True
+        self.revoke()
         if self._server is not None:
             self._server.close()
             await self._server.wait_closed()
@@ -223,6 +226,7 @@ class ExecutionEgressProxy:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
     ) -> None:
+        self._connections.register(writer)
         try:
             req_line_b = await asyncio.wait_for(reader.readline(), timeout=10.0)
             if not req_line_b:
@@ -303,6 +307,7 @@ class ExecutionEgressProxy:
             await self._send_error(client_writer, 502, "Bad Gateway", "Target dial failed.")
             return
 
+        self._connections.register(up_writer)
         try:
             client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await client_writer.drain()
@@ -374,6 +379,7 @@ class ExecutionEgressProxy:
             await self._send_error(client_writer, 502, "Bad Gateway", "Target dial failed.")
             return
 
+        self._connections.register(up_writer)
         try:
             path_q = parsed.path or "/"
             if parsed.query:

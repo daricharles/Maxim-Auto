@@ -29,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_dns_client
+from app.api.deps import get_dns_client, get_runtime_factory
 from app.core.config import Settings
 from app.core.exceptions import ValidationAppError
 from app.db.session import DatabaseManager
@@ -37,6 +37,7 @@ from app.domain.assessments import AssessmentRecord, AssessmentStatus
 from app.domain.dns_policy import DNSFamilyQueryStatus, DNSRecordType, RawAddressAnswer
 from app.domain.engagements import EngagementStatus, TargetType
 from app.domain.executions import CleanupStatus, ExecutionStatus
+from app.domain.runtime import RuntimeBinding
 from app.domain.scanners import (
     MOCK_SCANNER_ID,
     MOCK_SCANNER_VERSION,
@@ -72,6 +73,7 @@ from app.services.engagement_policy.dns_resolver import RawDNSResolution
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
 from app.services.execution_worker import LocalExecutionWorker
+from tests.conftest import StubRuntimeFactory
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 BASE_NOW = datetime(2026, 12, 18, 12, 0, 0, tzinfo=UTC)
@@ -163,6 +165,10 @@ class _FakeContainerRuntime:
         self.on_run = on_run
         self.run_requests: list[ContainerExecutionRequest] = []
         self.stopped_containers: list[str] = []
+        self.live: set[str] = set()
+
+    async def verify_daemon(self) -> str:
+        return "test-daemon-id"
 
     async def run_scanner(
         self,
@@ -173,6 +179,7 @@ class _FakeContainerRuntime:
         self.run_requests.append(request)
         if self.unavailable:
             raise RuntimeUnavailableError("Docker daemon not running (simulated).")
+        self.live.add(request.container_name)
         if self.on_run is not None:
             res = self.on_run(request, cancel_event)
             if asyncio.iscoroutine(res):
@@ -206,10 +213,15 @@ class _FakeContainerRuntime:
 
     async def stop_and_remove_container(self, container_id: str) -> None:
         self.stopped_containers.append(container_id)
+        self.live.discard(container_id)
+
+    async def inspect_container_labels(self, container_id: str) -> dict[str, str] | None:
+        if not (await self.inspect_container(container_id)).exists:
+            return None
+        return {"cybersentinel.execution_id": container_id.removeprefix("cs-exec-")}
 
     async def inspect_container(self, container_id: str) -> ContainerInspectState:
-        _ = container_id
-        if self.cleanup_still_exists:
+        if self.cleanup_still_exists or container_id in self.live:
             return ContainerInspectState(exists=True, running=True, status="running")
         return ContainerInspectState(exists=False, running=False, status="removed")
 
@@ -219,6 +231,7 @@ async def _seed_and_queue(
     dns_client: _FakeDNSClient,
     *,
     tool_config: dict[str, Any] | None = None,
+    runtime_binding: RuntimeBinding | None = None,
 ) -> tuple[AssessmentRecord, str, str, str]:
     eng_repo = SQLAlchemyEngagementRepository(session)
     tgt_repo = SQLAlchemyTargetRepository(session)
@@ -284,6 +297,7 @@ async def _seed_and_queue(
         tool_id=MOCK_SCANNER_ID,
         tool_version=MOCK_SCANNER_VERSION,
         tool_config=tool_config or {"scenario": "baseline", "finding_count": 2},
+        runtime_binding=runtime_binding,
     )
     assert prep.execution is not None and prep.queued_for_future_worker is True
     return assessment, eng.id, auth.id, prep.execution.id
@@ -570,13 +584,14 @@ async def test_authenticated_execution_rest_api_endpoints(tmp_path: Path) -> Non
     settings = Settings(
         env="testing",
         database_url=db_url,
-        api_token=SecretStr("test-secret-token-3d"),
+        api_token=SecretStr("test-secret-token-3d-0123456789abcdef"),
     )
     app = create_app(settings=settings, db_manager=db)
     real_now = datetime.now(UTC)
     fake_dns = _FakeDNSClient(monotonic_fn=time.monotonic, now_fn=lambda: datetime.now(UTC))
     app.dependency_overrides[get_dns_client] = lambda: fake_dns
-    headers = {"Authorization": "Bearer test-secret-token-3d"}
+    app.dependency_overrides[get_runtime_factory] = StubRuntimeFactory
+    headers = {"Authorization": "Bearer test-secret-token-3d-0123456789abcdef"}
 
     try:
         async with db.session_factory() as s:

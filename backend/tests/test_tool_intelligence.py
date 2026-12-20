@@ -578,7 +578,7 @@ async def test_authenticated_tools_rest_api(tmp_path: Path) -> None:
     async with db_manager.engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    token = "test-secret-token-milestone1"
+    token = "test-secret-token-milestone1-0123456789"
     settings = Settings(
         env="testing",
         database_url=f"sqlite+aiosqlite:///{db_path}",

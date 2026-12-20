@@ -10,6 +10,7 @@
 use crate::backend::client::{
     AuditEventsQuery, AuditOutcome, BackendApiClient, BackendClientError, ThemePreference,
 };
+use crate::backend::transport::SocketProblem;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -49,6 +50,17 @@ pub enum IpcErrorCode {
     ResponseTooLarge,
     Unauthorized,
     UnexpectedStatus,
+    ServiceNotInstalled,
+    ServicePermissionDenied,
+    ServiceNotListening,
+    ServiceSocketInsecure,
+    BackendIncompatible,
+    EmergencyStopActive,
+    StopNotComplete,
+    SessionHeld,
+    SessionNotHeld,
+    RequestExpired,
+    OutcomeUnknown,
 }
 
 /// Sanitized IPC error payload (never contains tokens, raw env, or stack traces).
@@ -57,6 +69,15 @@ pub enum IpcErrorCode {
 pub struct IpcError {
     pub code: IpcErrorCode,
     pub message: String,
+}
+
+impl IpcError {
+    fn new(code: IpcErrorCode, message: &str) -> Self {
+        Self {
+            code,
+            message: message.to_string(),
+        }
+    }
 }
 
 impl From<BackendClientError> for IpcError {
@@ -114,6 +135,57 @@ impl From<BackendClientError> for IpcError {
                 code: IpcErrorCode::UnexpectedStatus,
                 message: format!("Local backend returned unexpected HTTP status {status}."),
             },
+            BackendClientError::Socket(problem) => {
+                let (code, message) = match problem {
+                    SocketProblem::NotInstalled => (
+                        IpcErrorCode::ServiceNotInstalled,
+                        "The backend service is not installed or its socket is not enabled.",
+                    ),
+                    SocketProblem::PermissionDenied => (
+                        IpcErrorCode::ServicePermissionDenied,
+                        "This user is not allowed to use the backend service.",
+                    ),
+                    SocketProblem::NotListening => (
+                        IpcErrorCode::ServiceNotListening,
+                        "The backend service socket is not accepting connections.",
+                    ),
+                    SocketProblem::Insecure => (
+                        IpcErrorCode::ServiceSocketInsecure,
+                        "The backend socket has unsafe ownership or permissions and was not used.",
+                    ),
+                };
+                Self::new(code, message)
+            }
+            BackendClientError::Incompatible => Self::new(
+                IpcErrorCode::BackendIncompatible,
+                "The backend service version does not match this application.",
+            ),
+            BackendClientError::EmergencyStopActive => Self::new(
+                IpcErrorCode::EmergencyStopActive,
+                "Emergency stop is active. Reset it before starting new work.",
+            ),
+            BackendClientError::StopNotComplete => Self::new(
+                IpcErrorCode::StopNotComplete,
+                "Emergency stop can only be reset after everything is confirmed stopped.",
+            ),
+            BackendClientError::SessionHeld => Self::new(
+                IpcErrorCode::SessionHeld,
+                "Another instance controls the backend.",
+            ),
+            BackendClientError::SessionNotHeld => Self::new(
+                IpcErrorCode::SessionNotHeld,
+                "This window does not control the backend yet.",
+            ),
+            BackendClientError::RequestExpired => Self::new(
+                IpcErrorCode::RequestExpired,
+                "The request expired and was not performed.",
+            ),
+            BackendClientError::OutcomeUnknown { request_id } => Self::new(
+                IpcErrorCode::OutcomeUnknown,
+                &format!(
+                    "No answer arrived. The change may or may not have happened; check before retrying. Request {request_id}."
+                ),
+            ),
         }
     }
 }

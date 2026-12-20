@@ -327,7 +327,7 @@ class EngagementPolicyEvaluator:
         failure_reasons: list[PolicyReasonCode] = []
 
         for auth in owned_auths:
-            reason = _evaluate_single_authorization(auth, now_utc)
+            reason = evaluate_single_authorization(auth, now_utc)
             if reason is None:
                 matched_ids.append(auth.id)
             else:
@@ -558,7 +558,7 @@ class EngagementPolicyEvaluator:
         )
 
 
-def _evaluate_single_authorization(
+def evaluate_single_authorization(
     auth: AuthorizationRecord,
     now_utc: datetime,
 ) -> PolicyReasonCode | None:

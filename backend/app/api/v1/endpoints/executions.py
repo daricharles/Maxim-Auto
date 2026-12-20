@@ -13,6 +13,7 @@ from app.api.deps import (
     get_finding_repository,
     get_scanner_registry,
     require_api_token,
+    require_work_allowed,
 )
 from app.core.exceptions import NotFoundError
 from app.domain.scanners import ClosedScannerRegistry
@@ -41,6 +42,7 @@ router = APIRouter(
 
 @router.post(
     "/assessments/{assessment_id}/executions",
+    dependencies=[Depends(require_work_allowed)],
     response_model=ExecutionPrepareResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Prepare an approved scanner execution via Checkpoint B",

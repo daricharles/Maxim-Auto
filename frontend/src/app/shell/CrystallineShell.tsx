@@ -2,6 +2,8 @@ import { Box, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useCallback, useState, type ReactNode } from 'react';
 import { useAppTheme } from '../../theme/ThemeProvider';
+import { ExecutionControlBanner } from '../../components/ExecutionControl';
+import { useExecutionControl } from '../../hooks/useExecutionControl';
 import type { NavRouteKey, NavSection } from '../../types/navigation';
 import { Footer } from './Footer';
 import { Header } from './Header';
@@ -25,6 +27,7 @@ export function CrystallineShell({
   const { mode, toggleMode } = useAppTheme();
   const isDesktop = useMediaQuery(theme.breakpoints.up('md'), { noSsr: true });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const control = useExecutionControl();
 
   const handleCloseMobile = useCallback(() => {
     setMobileOpen(false);
@@ -60,7 +63,9 @@ export function CrystallineShell({
           mobileOpen={mobileOpen}
           onMenuToggle={handleToggleMobile}
           onThemeToggle={toggleMode}
+          control={control}
         />
+        <ExecutionControlBanner control={control} />
         <MainContent>{children}</MainContent>
         <Footer />
       </Box>

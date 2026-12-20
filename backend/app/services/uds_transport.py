@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
@@ -98,9 +99,12 @@ class ExecutionUdsTransportManager:
         *,
         work_dir: Path,
         shim_template_path: Path = SHIM_TEMPLATE_PATH,
+        socket_ownership: Callable[[Path], Awaitable[None]] | None = None,
     ) -> None:
         self._work_dir = work_dir.resolve()
         self._shim_template = shim_template_path.resolve()
+        # Rootless Docker passes `RootlessUdsChowner.chown_for_container` here.
+        self._socket_ownership = socket_ownership
         self._broker_servers: dict[str, ExecutionBrokerUdsServer] = {}
         self._egress_proxies: dict[str, ExecutionEgressProxy] = {}
 
@@ -126,13 +130,15 @@ class ExecutionUdsTransportManager:
                     socket_dir=self._work_dir / "broker_sockets",
                 )
                 broker_sock = await broker_srv.start()
-                validate_host_uds_socket_for_execution(broker_sock, execution_id=execution_id)
                 self._broker_servers[execution_id] = broker_srv
+                validate_host_uds_socket_for_execution(broker_sock, execution_id=execution_id)
+                if self._socket_ownership is not None:
+                    await self._socket_ownership(broker_sock)
                 mounts.append(
                     AdapterMountSpec(
                         host_path=str(broker_sock),
                         container_path=CONTAINER_BROKER_SOCKET_PATH,
-                        read_only=False,
+                        read_only=True,
                     )
                 )
 
@@ -145,14 +151,16 @@ class ExecutionUdsTransportManager:
                     dialer=egress_dialer,
                 )
                 egress_sock = await proxy.start()
-                validate_host_uds_socket_for_execution(egress_sock, execution_id=execution_id)
                 self._egress_proxies[execution_id] = proxy
+                validate_host_uds_socket_for_execution(egress_sock, execution_id=execution_id)
+                if self._socket_ownership is not None:
+                    await self._socket_ownership(egress_sock)
                 egress_auth = proxy.proxy_auth_header_value
                 mounts.append(
                     AdapterMountSpec(
                         host_path=str(egress_sock),
                         container_path=CONTAINER_EGRESS_SOCKET_PATH,
-                        read_only=False,
+                        read_only=True,
                     )
                 )
 
@@ -193,7 +201,7 @@ class ExecutionUdsTransportManager:
             proxy.revoke()
         broker_srv = self._broker_servers.get(execution_id)
         if broker_srv is not None:
-            broker_srv._service.revoke_execution(execution_id)
+            broker_srv.revoke()
 
     async def stop_for_execution(self, execution_id: str) -> None:
         """Stop UDS servers, revoke credentials, and unlink sockets for `execution_id`."""

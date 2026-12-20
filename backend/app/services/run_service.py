@@ -12,7 +12,7 @@ Security invariants:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -37,6 +37,7 @@ from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
 from app.services.audit_service import AuditService
 from app.services.execution_service import ExecutionService
 from app.services.llm_manager.tool_broker import ToolLLMBroker
+from app.services.work_guard import assert_work_allowed
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +62,7 @@ class AssessmentRunService:
         audit_service: AuditService | None = None,
         broker: ToolLLMBroker | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        rootless_available: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         self._run_repo = run_repository
         self._assessment_repo = assessment_repository
@@ -70,6 +72,7 @@ class AssessmentRunService:
         self._audit = audit_service
         self._broker = broker
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
+        self._rootless_available = rootless_available
 
     async def create_run(
         self,
@@ -118,7 +121,9 @@ class AssessmentRunService:
             if not adapter.capabilities.is_simulated:
                 readiness = adapter.verify_readiness(
                     image_present=False,
-                    rootless_available=False,
+                    rootless_available=(
+                        self._rootless_available is not None and await self._rootless_available()
+                    ),
                 )
                 if not readiness.ready:
                     raise ConflictError(
@@ -146,6 +151,13 @@ class AssessmentRunService:
             )
         validated_slots.sort(key=lambda s: s.slot_index)
 
+        # One binding for the whole run, checked before any row is written.
+        binding = await self._execution_service.resolve_runtime_binding()
+        self._execution_service.require_daemon_identity(binding)
+
+        session = getattr(self._run_repo, "_session", None)
+        if session is not None:
+            await assert_work_allowed(session)
         now = self._now_fn().astimezone(UTC)
         run_id = str(uuid4())
         run = await self._run_repo.create(
@@ -178,6 +190,7 @@ class AssessmentRunService:
                 tool_commit_sha=slot.tool_commit_sha,
                 llm_provider_id=slot.llm_provider_id,
                 llm_model_id=slot.llm_model_id,
+                runtime_binding=binding,
                 actor=actor,
                 source=source,
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -15,9 +16,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, clear_settings_cache
 from app.db.session import DatabaseManager
+from app.domain.runtime import RuntimeBinding, RuntimeKind
 from app.main import create_app
+from tests import sandbox_guard
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
+
+# There is no unauthenticated mode, so test apps use a real token.
+TEST_API_TOKEN = "test-suite-token-0123456789abcdef0123456789"
+AUTH_HEADERS = {"Authorization": f"Bearer {TEST_API_TOKEN}"}
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Stop before collection unless the real databases are out of reach."""
+    directories = sandbox_guard.protected_directories(os.environ)
+    reason = sandbox_guard.refusal_reason(os.environ, directories)
+    if reason is not None:
+        pytest.exit(reason, returncode=4)
+    sandbox_guard.record_access(directories)
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    if sandbox_guard.attempts:
+        print(f"\nERROR: tests tried to open protected databases: {sandbox_guard.attempts}")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 def _build_alembic_config(database_url: str) -> Config:
@@ -63,6 +85,14 @@ async def run_alembic_downgrade(database_url: str, revision: str = "base") -> No
 
 
 @pytest.fixture(autouse=True)
+def _isolate_local_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may reach the developer's database or work directory by default."""
+    url = f"sqlite+aiosqlite:///{tmp_path / 'default.db'}"
+    monkeypatch.setenv("CYBERSENTINEL_DATABASE_URL", url)
+    monkeypatch.setenv("CYBERSENTINEL_WORK_DIR", str(tmp_path / "default-work"))
+
+
+@pytest.fixture(autouse=True)
 def _reset_settings_cache() -> None:
     clear_settings_cache()
 
@@ -88,7 +118,7 @@ def test_settings(temp_db_url: str, tmp_path: Path) -> Settings:
         log_level="INFO",
         database_url=temp_db_url,
         work_dir=tmp_path / "work",
-        api_token=None,
+        api_token=TEST_API_TOKEN,
     )
 
 
@@ -119,5 +149,19 @@ async def api_client(
     application = create_app(settings=test_settings, db_manager=migrated_db_manager)
     async with application.router.lifespan_context(application):
         transport = ASGITransport(app=application)
-        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+        async with AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000", headers=AUTH_HEADERS
+        ) as client:
             yield client
+
+
+class StubRuntimeFactory:
+    """Stands in for the runtime factory so API tests need no Docker daemon."""
+
+    selected = RuntimeKind.ROOTFUL
+
+    async def binding(self) -> RuntimeBinding:
+        return RuntimeBinding(self.selected, "test-daemon-id")
+
+    async def availability(self) -> tuple[bool, str]:
+        return True, "stub"

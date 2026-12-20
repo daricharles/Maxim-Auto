@@ -46,6 +46,7 @@ class LoopbackToUdsForwarder:
         self._uds_path = validate_uds_socket(uds_path)
         self._server: asyncio.Server | None = None
         self._bound_port: int | None = None
+        self._connections: set[asyncio.Task[object]] = set()
 
     @property
     def bound_port(self) -> int:
@@ -69,6 +70,9 @@ class LoopbackToUdsForwarder:
     async def stop(self) -> None:
         if self._server is not None:
             self._server.close()
+            # wait_closed() blocks on open connections, so cancel their handlers first.
+            for task in tuple(self._connections):
+                task.cancel()
             await self._server.wait_closed()
             self._server = None
             self._bound_port = None
@@ -79,6 +83,10 @@ class LoopbackToUdsForwarder:
         client_writer: asyncio.StreamWriter,
     ) -> None:
         uds_writer: asyncio.StreamWriter | None = None
+        task = asyncio.current_task()
+        if task is not None:
+            self._connections.add(task)
+            task.add_done_callback(self._connections.discard)
         try:
             validate_uds_socket(self._uds_path)
             uds_reader, uds_writer = await asyncio.wait_for(
@@ -103,6 +111,12 @@ class LoopbackToUdsForwarder:
             )
         except Exception:
             pass
+        except asyncio.CancelledError:
+            # Drop unflushed data so a peer that stopped reading cannot stall shutdown.
+            client_writer.transport.abort()
+            if uds_writer is not None:
+                uds_writer.transport.abort()
+            raise
         finally:
             if uds_writer is not None:
                 uds_writer.close()

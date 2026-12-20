@@ -266,7 +266,7 @@ async def test_audit_api_enforces_bearer_token_authentication(
     migrated_db_manager: DatabaseManager,
     tmp_path: Path,
 ) -> None:
-    token = "audit-test-token-256bit-value"
+    token = "audit-test-token-256bit-value-0123456789"
     settings = Settings(
         _env_file=None,
         env="testing",

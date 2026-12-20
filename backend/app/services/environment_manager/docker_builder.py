@@ -27,6 +27,11 @@ from pathlib import Path
 from typing import Protocol
 
 from app.domain.environments import BuilderIsolationMode
+from app.services.docker_endpoint import (
+    DockerEndpoint,
+    RuntimeUnavailableError,
+    rootful_endpoint,
+)
 from app.services.llm_manager.secret_store import redact_secrets
 
 _FROM_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)", re.I)
@@ -138,6 +143,8 @@ class DockerBuildOutcome:
     logs_excerpt: str
     error_message: str | None = None
     cancelled: bool = False
+    # A killed build may continue inside the daemon.
+    daemon_build_unverified: bool = False
 
 
 class EnvironmentBuilderProtocol(Protocol):
@@ -162,23 +169,25 @@ class IsolatedDockerBuilder:
     def __init__(
         self,
         *,
-        docker_binary: str = "docker",
+        endpoint: DockerEndpoint | None = None,
         allow_rootful_constrained_build: bool = False,
         memory_limit: str = "1024m",
         cpu_limit: str = "2.0",
     ) -> None:
-        self._docker = docker_binary
+        self._endpoint = endpoint or rootful_endpoint()
         self._allow_rootful = allow_rootful_constrained_build
         self._memory_limit = memory_limit
         self._cpu_limit = cpu_limit
 
     async def detect_isolation_mode(self) -> tuple[BuilderIsolationMode, str]:
         try:
+            await self._endpoint.verify()
+        except RuntimeUnavailableError as exc:
+            return BuilderIsolationMode.UNAVAILABLE, str(exc)
+        try:
             proc = await asyncio.create_subprocess_exec(
-                self._docker,
-                "info",
-                "--format",
-                "{{json .SecurityOptions}}",
+                *self._endpoint.command("info", "--format", "{{json .SecurityOptions}}"),
+                env=self._endpoint.env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -272,7 +281,6 @@ class IsolatedDockerBuilder:
         dockerfile_full = await asyncio.to_thread((resolved_repo / dockerfile_relpath).resolve)
 
         build_argv = [
-            self._docker,
             "build",
             "--no-cache",
             "--network",
@@ -290,6 +298,7 @@ class IsolatedDockerBuilder:
             str(resolved_repo),
         ]
 
+        cancelled_before_start = cancel_event is not None and cancel_event.is_set()
         rc, out, err, cancelled, timed_out = await self._run_bounded(
             build_argv,
             timeout_seconds=timeout_seconds,
@@ -319,6 +328,7 @@ class IsolatedDockerBuilder:
                 logs_excerpt=logs,
                 error_message=reason,
                 cancelled=cancelled,
+                daemon_build_unverified=cancelled and not cancelled_before_start,
             )
 
         # Inspect immutable image digest and validate image config metadata
@@ -339,10 +349,12 @@ class IsolatedDockerBuilder:
 
         # Non-network, read-only, cap-dropped startup validation probe (never scans any target!)
         probe_argv = [
-            self._docker,
             "run",
+            "--pull=never",
             "--name",
             probe_container,
+            "--label",
+            f"cybersentinel.env_id={env_id}",
             "--network=none",
             "--read-only",
             "--cap-drop=ALL",
@@ -406,7 +418,7 @@ class IsolatedDockerBuilder:
 
     async def _inspect_image_metadata(self, image_tag: str) -> tuple[str | None, str | None]:
         rc, out, _, _, _ = await self._run_bounded(
-            [self._docker, "image", "inspect", image_tag],
+            ["image", "inspect", image_tag],
             timeout_seconds=10.0,
             cancel_event=None,
         )
@@ -435,12 +447,12 @@ class IsolatedDockerBuilder:
 
     async def _remove_container_and_verify(self, container_name: str) -> bool:
         await self._run_bounded(
-            [self._docker, "rm", "-f", container_name],
+            ["rm", "-f", container_name],
             timeout_seconds=10.0,
             cancel_event=None,
         )
         rc, _, _, _, _ = await self._run_bounded(
-            [self._docker, "inspect", container_name],
+            ["inspect", container_name],
             timeout_seconds=5.0,
             cancel_event=None,
         )
@@ -449,7 +461,7 @@ class IsolatedDockerBuilder:
     async def _cleanup_probe_and_image(self, container_name: str, image_tag: str) -> bool:
         c_ok = await self._remove_container_and_verify(container_name)
         await self._run_bounded(
-            [self._docker, "rmi", "-f", image_tag],
+            ["rmi", "-f", image_tag],
             timeout_seconds=10.0,
             cancel_event=None,
         )
@@ -466,7 +478,8 @@ class IsolatedDockerBuilder:
             return -1, "", "", True, False
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv,
+                *self._endpoint.command(*argv),
+                env=self._endpoint.env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
@@ -474,43 +487,49 @@ class IsolatedDockerBuilder:
             return -1, "", str(exc), False, False
 
         comm_task = asyncio.create_task(proc.communicate())
-        if cancel_event is not None:
-            cancel_task = asyncio.create_task(cancel_event.wait())
-            done, pending = await asyncio.wait(
-                {comm_task, cancel_task},
-                timeout=timeout_seconds,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            for p in pending:
-                p.cancel()
-            if cancel_task in done and not comm_task.done():
-                proc.kill()
-                comm_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await comm_task
-                with contextlib.suppress(BaseException):
-                    await proc.wait()
-                return -1, "", "", True, False
-            if not comm_task.done():
-                proc.kill()
-                comm_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await comm_task
-                with contextlib.suppress(BaseException):
-                    await proc.wait()
-                return -1, "", "", False, True
-            stdout_b, stderr_b = await comm_task
-        else:
-            try:
-                stdout_b, stderr_b = await asyncio.wait_for(comm_task, timeout=timeout_seconds)
-            except TimeoutError:
-                proc.kill()
-                comm_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await comm_task
-                with contextlib.suppress(BaseException):
-                    await proc.wait()
-                return -1, "", "", False, True
+        try:
+            if cancel_event is not None:
+                cancel_task = asyncio.create_task(cancel_event.wait())
+                done, pending = await asyncio.wait(
+                    {comm_task, cancel_task},
+                    timeout=timeout_seconds,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                if cancel_task in done and not comm_task.done():
+                    proc.kill()
+                    comm_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await comm_task
+                    with contextlib.suppress(BaseException):
+                        await proc.wait()
+                    return -1, "", "", True, False
+                if not comm_task.done():
+                    proc.kill()
+                    comm_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await comm_task
+                    with contextlib.suppress(BaseException):
+                        await proc.wait()
+                    return -1, "", "", False, True
+                stdout_b, stderr_b = await comm_task
+            else:
+                try:
+                    stdout_b, stderr_b = await asyncio.wait_for(comm_task, timeout=timeout_seconds)
+                except TimeoutError:
+                    proc.kill()
+                    comm_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await comm_task
+                    with contextlib.suppress(BaseException):
+                        await proc.wait()
+                    return -1, "", "", False, True
+        finally:
+            # Reached with a live process only if this task itself was cancelled.
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
 
         return (
             int(proc.returncode or 0),

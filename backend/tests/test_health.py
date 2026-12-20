@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from app.core.config import Settings
 from app.db.session import DatabaseManager
 from app.main import create_app
+from tests.conftest import AUTH_HEADERS
 
 
 @pytest.mark.asyncio
@@ -60,7 +61,9 @@ async def test_readiness_returns_503_when_database_check_fails(
 
     async with application.router.lifespan_context(application):
         transport = ASGITransport(app=application)
-        async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+        async with AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000", headers=AUTH_HEADERS
+        ) as client:
             response = await client.get("/api/v1/ready")
 
     assert response.status_code == 503
@@ -94,7 +97,9 @@ async def test_unhandled_exception_does_not_leak_stack_trace(
         raise RuntimeError("sensitive internal detail sk-secret1234567890")
 
     transport = ASGITransport(app=application, raise_app_exceptions=False)
-    async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+    async with AsyncClient(
+        transport=transport, base_url="http://127.0.0.1:8000", headers=AUTH_HEADERS
+    ) as client:
         response = await client.get("/api/v1/_test_boom")
 
     assert response.status_code == 500
@@ -124,7 +129,7 @@ async def test_restrictive_cors_allows_configured_origin_and_blocks_unknown(
 
 
 @pytest.mark.asyncio
-async def test_api_token_protects_non_health_endpoints_when_configured(
+async def test_api_token_protects_every_endpoint_including_health(
     temp_db_url: str,
     migrated_db_manager: DatabaseManager,
 ) -> None:
@@ -132,7 +137,7 @@ async def test_api_token_protects_non_health_endpoints_when_configured(
         _env_file=None,
         env="testing",
         database_url=temp_db_url,
-        api_token=SecretStr("local-session-test-token"),
+        api_token=SecretStr("local-session-test-token-0123456789abcdef"),
     )
     application = create_app(settings=protected_settings, db_manager=migrated_db_manager)
 
@@ -140,11 +145,11 @@ async def test_api_token_protects_non_health_endpoints_when_configured(
         transport = ASGITransport(app=application)
         async with AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
             health = await client.get("/api/v1/health")
-            assert health.status_code == 200
+            assert health.status_code == 401
 
             missing_auth = await client.get("/api/v1/audit/events")
             assert missing_auth.status_code == 401
-            assert "local-session-test-token" not in missing_auth.text
+            assert "local-session-test-token-0123456789abcdef" not in missing_auth.text
 
             wrong_auth = await client.get(
                 "/api/v1/audit/events",
@@ -154,6 +159,6 @@ async def test_api_token_protects_non_health_endpoints_when_configured(
 
             valid_auth = await client.get(
                 "/api/v1/audit/events",
-                headers={"Authorization": "Bearer local-session-test-token"},
+                headers={"Authorization": "Bearer local-session-test-token-0123456789abcdef"},
             )
             assert valid_auth.status_code == 200

@@ -3,6 +3,7 @@ import type {
   BackendInfoResponse,
   BackendStatusResponse,
   IpcError,
+  IpcErrorCode,
 } from '../types/ipc';
 
 /**
@@ -76,6 +77,27 @@ export function resolveFrontendBackendState(
     return 'notReady';
   }
   return 'unavailable';
+}
+
+/** Name the specific problem with the installed service, when there is one. */
+function serviceProblemLabels(code: IpcErrorCode | undefined): {
+  label: string;
+  compactLabel: string;
+} {
+  switch (code) {
+    case 'service_not_installed':
+      return { label: 'Backend Service Not Installed', compactLabel: 'Not Installed' };
+    case 'service_permission_denied':
+      return { label: 'Backend Service Permission Denied', compactLabel: 'Permission Denied' };
+    case 'service_not_listening':
+      return { label: 'Backend Socket Not Listening', compactLabel: 'Not Listening' };
+    case 'service_socket_insecure':
+      return { label: 'Backend Socket Not Trusted', compactLabel: 'Socket Not Trusted' };
+    case 'backend_incompatible':
+      return { label: 'Incompatible Backend Version', compactLabel: 'Incompatible' };
+    default:
+      return { label: 'Backend Unavailable', compactLabel: 'Unavailable' };
+  }
 }
 
 export function buildBackendHealthPresentation(
@@ -195,8 +217,7 @@ export function buildBackendHealthPresentation(
     case 'unavailable':
       return {
         state,
-        label: 'Backend Unavailable',
-        compactLabel: 'Unavailable',
+        ...serviceProblemLabels(status?.error?.code),
         tint: 'red',
         summary:
           status?.error?.message ??

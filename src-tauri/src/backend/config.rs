@@ -1,6 +1,7 @@
 //! Configuration, token generation, executable resolution, and environment
 //! preparation for the Tauri-managed FastAPI backend.
 
+use crate::backend::transport::{TransportMode, ENV_TRANSPORT};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -84,7 +85,6 @@ pub enum BackendError {
     PackagedSidecarNotImplemented(String),
     DataDirectoryFailed(String),
     PortAllocationFailed(String),
-    MigrationFailed(String),
     SpawnFailed(String),
     ReadinessTimeout(String),
     ReadinessFailed(String),
@@ -106,7 +106,6 @@ impl fmt::Display for BackendError {
                 write!(f, "application data directory error: {msg}")
             }
             Self::PortAllocationFailed(msg) => write!(f, "loopback port allocation failed: {msg}"),
-            Self::MigrationFailed(msg) => write!(f, "database migration failed: {msg}"),
             Self::SpawnFailed(msg) => write!(f, "backend process spawn failed: {msg}"),
             Self::ReadinessTimeout(msg) => write!(f, "backend readiness timed out: {msg}"),
             Self::ReadinessFailed(msg) => write!(f, "backend readiness check failed: {msg}"),
@@ -250,7 +249,6 @@ pub struct BackendRuntimeConfig {
     pub cors_origins: String,
     pub sqlite_busy_timeout_ms: u32,
     pub startup_timeout: Duration,
-    pub migration_timeout: Duration,
     pub poll_interval: Duration,
     pub graceful_shutdown_timeout: Duration,
     pub max_port_attempts: usize,
@@ -269,8 +267,8 @@ impl BackendRuntimeConfig {
             log_level: "INFO".to_string(),
             cors_origins: DEFAULT_CORS_ORIGINS.to_string(),
             sqlite_busy_timeout_ms: 5000,
-            startup_timeout: Duration::from_secs(30),
-            migration_timeout: Duration::from_secs(30),
+            // Includes the backup and migration the backend performs before serving.
+            startup_timeout: Duration::from_secs(60),
             poll_interval: Duration::from_millis(200),
             graceful_shutdown_timeout: Duration::from_secs(5),
             max_port_attempts: 3,
@@ -354,7 +352,7 @@ pub fn allocate_ephemeral_loopback_port() -> Result<u16, BackendError> {
     Ok(port)
 }
 
-/// Complete, shell-free specification for running either Alembic migrations or the FastAPI server.
+/// Complete, shell-free specification for running the backend.
 #[derive(Clone)]
 pub struct ChildLaunchSpec {
     pub program: PathBuf,
@@ -404,38 +402,7 @@ fn base_child_env(config: &BackendRuntimeConfig) -> Result<BTreeMap<String, Stri
     Ok(env)
 }
 
-/// Construct the shell-free Alembic migration launch specification.
-///
-/// Uses the exact same database URL and configuration environment as the FastAPI server,
-/// without injecting the runtime API token (least privilege).
-pub fn build_migration_spec(
-    config: &BackendRuntimeConfig,
-) -> Result<ChildLaunchSpec, BackendError> {
-    let alembic_ini = config.executable.alembic_ini.as_ref().ok_or_else(|| {
-        BackendError::MigrationFailed(
-            "Alembic configuration path is unavailable for this backend execution mode".to_string(),
-        )
-    })?;
-
-    let env = base_child_env(config)?;
-    let args = vec![
-        "-m".to_string(),
-        "alembic".to_string(),
-        "-c".to_string(),
-        alembic_ini.to_string_lossy().to_string(),
-        "upgrade".to_string(),
-        "head".to_string(),
-    ];
-
-    Ok(ChildLaunchSpec {
-        program: config.executable.program.clone(),
-        args,
-        working_dir: config.executable.working_dir.clone(),
-        env,
-    })
-}
-
-/// Construct the shell-free FastAPI Uvicorn launch specification.
+/// Construct the shell-free backend launch specification (`python -m app.serve`).
 ///
 /// Guarantees:
 /// - Always binds to `127.0.0.1` (loopback only).
@@ -456,15 +423,11 @@ pub fn build_backend_launch_spec(
     env.insert(ENV_BACKEND_PORT.to_string(), port.to_string());
     env.insert(ENV_API_TOKEN.to_string(), token.expose_secret().to_string());
 
-    let args = vec![
-        "-m".to_string(),
-        "uvicorn".to_string(),
-        "app.main:app".to_string(),
-        "--host".to_string(),
-        LOOPBACK_HOST.to_string(),
-        "--port".to_string(),
-        port.to_string(),
-    ];
+    env.insert(
+        ENV_TRANSPORT.to_string(),
+        TransportMode::DevelopmentTcp.as_str().to_string(),
+    );
+    let args = vec!["-m".to_string(), "app.serve".to_string()];
 
     Ok(ChildLaunchSpec {
         program: config.executable.program.clone(),

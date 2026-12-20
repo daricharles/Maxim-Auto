@@ -12,15 +12,18 @@ Security and transaction boundaries:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Protocol
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ValidationAppError
+from app.db.base import UTCDateTime
+from app.db.models.cleanup import ExecutionCleanupTaskModel
 from app.db.models.execution import AssessmentExecutionModel
 from app.domain.executions import (
     ACTIVE_EXECUTION_STATUSES,
@@ -32,8 +35,18 @@ from app.domain.executions import (
     validate_execution_transition,
 )
 from app.domain.policy import PolicyOutcome, PolicyReasonCode
+from app.domain.runtime import CleanupOutcome
 
 _ACTIVE_STATUS_VALUES: tuple[str, ...] = tuple(status.value for status in ACTIVE_EXECUTION_STATUSES)
+
+
+# `ownership_unknown` needs operator attention, so records report it as failed.
+_PRESENTED_CLEANUP: dict[str, CleanupStatus] = {
+    CleanupOutcome.VERIFIED.value: CleanupStatus.VERIFIED,
+    CleanupOutcome.PENDING.value: CleanupStatus.PENDING,
+    CleanupOutcome.FAILED.value: CleanupStatus.FAILED,
+    CleanupOutcome.OWNERSHIP_UNKNOWN.value: CleanupStatus.FAILED,
+}
 
 
 def _normalize_utc(timestamp: datetime) -> datetime:
@@ -81,6 +94,8 @@ def _to_domain(model: AssessmentExecutionModel) -> AssessmentExecutionRecord:
         tool_commit_sha=model.tool_commit_sha,
         llm_provider_id=model.llm_provider_id,
         llm_model_id=model.llm_model_id,
+        runtime_kind=model.runtime_kind,
+        daemon_id=model.daemon_id,
     )
 
 
@@ -117,6 +132,8 @@ class ExecutionRepository(Protocol):
         tool_commit_sha: str | None = None,
         llm_provider_id: str | None = None,
         llm_model_id: str | None = None,
+        runtime_kind: str | None = None,
+        daemon_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord: ...
 
@@ -176,6 +193,8 @@ class ExecutionRepository(Protocol):
         heartbeat_at: datetime | None = None,
         cancellation_requested_at: datetime | None = None,
         cancellation_reason: str | None = None,
+        runtime_kind: str | None = None,
+        daemon_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord | None: ...
 
@@ -244,6 +263,8 @@ class SQLAlchemyExecutionRepository:
         tool_commit_sha: str | None = None,
         llm_provider_id: str | None = None,
         llm_model_id: str | None = None,
+        runtime_kind: str | None = None,
+        daemon_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord:
         utc_now = _normalize_utc(now)
@@ -275,6 +296,8 @@ class SQLAlchemyExecutionRepository:
             tool_commit_sha=tool_commit_sha,
             llm_provider_id=llm_provider_id,
             llm_model_id=llm_model_id,
+            runtime_kind=runtime_kind,
+            daemon_id=daemon_id,
         )
 
         row = AssessmentExecutionModel(
@@ -315,6 +338,8 @@ class SQLAlchemyExecutionRepository:
             tool_commit_sha=validated.tool_commit_sha,
             llm_provider_id=validated.llm_provider_id,
             llm_model_id=validated.llm_model_id,
+            runtime_kind=validated.runtime_kind,
+            daemon_id=validated.daemon_id,
         )
         self._session.add(row)
         try:
@@ -332,10 +357,28 @@ class SQLAlchemyExecutionRepository:
             ) from exc
         return _to_domain(row)
 
+    async def _current(self, row: AssessmentExecutionModel) -> AssessmentExecutionRecord:
+        """Domain record carrying the current cleanup status.
+
+        A terminal row is immutable and keeps what was known when it finished. Later
+        progress lives only on its cleanup task, which therefore wins when present.
+        """
+        record = _to_domain(row)
+        if record.status not in TERMINAL_EXECUTION_STATUSES:
+            return record
+        state = await self._session.scalar(
+            select(ExecutionCleanupTaskModel.state).where(
+                ExecutionCleanupTaskModel.execution_id == record.id
+            )
+        )
+        return (
+            record if state is None else replace(record, cleanup_status=_PRESENTED_CLEANUP[state])
+        )
+
     async def get_by_id(self, execution_id: str) -> AssessmentExecutionRecord | None:
         stmt = select(AssessmentExecutionModel).where(AssessmentExecutionModel.id == execution_id)
         row = (await self._session.execute(stmt)).scalar_one_or_none()
-        return _to_domain(row) if row is not None else None
+        return await self._current(row) if row is not None else None
 
     async def get_by_id_for_assessment(
         self,
@@ -347,7 +390,7 @@ class SQLAlchemyExecutionRepository:
             AssessmentExecutionModel.assessment_id == assessment_id,
         )
         row = (await self._session.execute(stmt)).scalar_one_or_none()
-        return _to_domain(row) if row is not None else None
+        return await self._current(row) if row is not None else None
 
     async def list_by_assessment(
         self,
@@ -371,7 +414,7 @@ class SQLAlchemyExecutionRepository:
             .offset(offset)
         )
         rows = (await self._session.execute(rows_stmt)).scalars().all()
-        return ([_to_domain(row) for row in rows], total)
+        return ([await self._current(row) for row in rows], total)
 
     async def get_latest_for_assessment(
         self,
@@ -384,7 +427,7 @@ class SQLAlchemyExecutionRepository:
             .limit(1)
         )
         row = (await self._session.execute(stmt)).scalar_one_or_none()
-        return _to_domain(row) if row is not None else None
+        return await self._current(row) if row is not None else None
 
     async def get_active_for_assessment(
         self,
@@ -431,7 +474,7 @@ class SQLAlchemyExecutionRepository:
             )
         )
         rows = (await self._session.execute(stmt)).scalars().all()
-        return [_to_domain(row) for row in rows]
+        return [await self._current(row) for row in rows]
 
     async def list_active(self, *, limit: int = 100) -> list[AssessmentExecutionRecord]:
         stmt = (
@@ -460,6 +503,8 @@ class SQLAlchemyExecutionRepository:
         heartbeat_at: datetime | None = None,
         cancellation_requested_at: datetime | None = None,
         cancellation_reason: str | None = None,
+        runtime_kind: str | None = None,
+        daemon_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord | None:
         """Conditionally transition an execution from `expected_status` to `target_status`.
@@ -515,13 +560,25 @@ class SQLAlchemyExecutionRepository:
         if started_at is not None:
             values["started_at"] = _normalize_utc(started_at)
         if finished_at is not None:
-            values["finished_at"] = _normalize_utc(finished_at)
+            # A wall clock moved backwards must not make finishing (or stopping) impossible.
+            finished = literal(_normalize_utc(finished_at), UTCDateTime())
+            values["finished_at"] = case(
+                (
+                    AssessmentExecutionModel.started_at > finished,
+                    AssessmentExecutionModel.started_at,
+                ),
+                else_=finished,
+            )
         if heartbeat_at is not None:
             values["heartbeat_at"] = _normalize_utc(heartbeat_at)
         if cancellation_requested_at is not None:
             values["cancellation_requested_at"] = _normalize_utc(cancellation_requested_at)
         if cancellation_reason is not None:
             values["cancellation_reason"] = cancellation_reason
+        if runtime_kind is not None:
+            values["runtime_kind"] = runtime_kind
+        if daemon_id is not None:
+            values["daemon_id"] = daemon_id
 
         stmt = (
             update(AssessmentExecutionModel)

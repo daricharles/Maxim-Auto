@@ -543,7 +543,6 @@ pub async fn update_authorization(
     resolve_update_authorization(client.inner(), request).await
 }
 
-
 // ---------------------------------------------------------------------------
 // Engagement Policy Settings IPC DTOs, Resolvers & Commands
 // ---------------------------------------------------------------------------
@@ -669,13 +668,6 @@ mod policy_settings_tests {
         token: Arc<Mutex<Option<String>>>,
     }
     impl ProcessLauncher for StubLauncher {
-        fn run_migrations(
-            &self,
-            _spec: &ChildLaunchSpec,
-            _timeout: Duration,
-        ) -> Result<(), BackendError> {
-            Ok(())
-        }
         fn spawn_backend(
             &self,
             spec: &ChildLaunchSpec,

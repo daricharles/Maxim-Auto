@@ -98,6 +98,7 @@ from app.services.temporal_sidecar import (
     TemporalSidecarManager,
     build_temporal_sidecar_argv,
 )
+from tests.conftest import StubRuntimeFactory
 
 # ---------------------------------------------------------------------------
 # Deterministic Test Doubles
@@ -133,6 +134,9 @@ class _DeterministicMockRuntime:
     def __init__(self) -> None:
         self.launched_execution_ids: list[str] = []
         self.active_containers: set[str] = set()
+
+    async def verify_daemon(self) -> str:
+        return "test-daemon-id"
 
     async def run_scanner(
         self,
@@ -186,6 +190,11 @@ class _DeterministicMockRuntime:
 
     async def stop_and_remove_container(self, container_id: str) -> None:
         self.active_containers.discard(container_id)
+
+    async def inspect_container_labels(self, container_id: str) -> dict[str, str] | None:
+        if not (await self.inspect_container(container_id)).exists:
+            return None
+        return {"cybersentinel.execution_id": container_id.removeprefix("cs-exec-")}
 
     async def inspect_container(self, container_id: str) -> ContainerInspectState:
         exists = container_id in self.active_containers
@@ -616,13 +625,14 @@ async def test_runs_api_requires_bearer_token_and_creates_run(tmp_path: Path) ->
         env="testing",
         database_url=db_url,
         work_dir=tmp_path,
-        api_token="test-m3-secret-token",
+        api_token="test-m3-secret-token-0123456789abcdef",
     )
     app = create_app(settings=settings, db_manager=db_mgr, enable_execution_worker=False)
 
-    from app.api.deps import get_dns_client
+    from app.api.deps import get_dns_client, get_runtime_factory
 
     app.dependency_overrides[get_dns_client] = lambda: dns
+    app.dependency_overrides[get_runtime_factory] = StubRuntimeFactory
 
     try:
         transport = httpx.ASGITransport(app=app)
@@ -631,7 +641,7 @@ async def test_runs_api_requires_bearer_token_and_creates_run(tmp_path: Path) ->
             unauth = await client.get(f"/api/v1/assessments/{ctx['assessment_id']}/runs")
             assert unauth.status_code == 401
 
-            headers = {"Authorization": "Bearer test-m3-secret-token"}
+            headers = {"Authorization": "Bearer test-m3-secret-token-0123456789abcdef"}
             create_resp = await client.post(
                 f"/api/v1/assessments/{ctx['assessment_id']}/runs",
                 headers=headers,

@@ -36,7 +36,9 @@ def test_environment_variable_overrides_work(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("CYBERSENTINEL_ENV", "production")
     monkeypatch.setenv("CYBERSENTINEL_LOG_LEVEL", "warning")
     monkeypatch.setenv("CYBERSENTINEL_BACKEND_PORT", "8123")
-    monkeypatch.setenv("CYBERSENTINEL_DATABASE_URL", "sqlite+aiosqlite:///./data/custom.db")
+    monkeypatch.setenv(
+        "CYBERSENTINEL_DATABASE_URL", "sqlite+aiosqlite:////srv/cybersentinel/custom.db"
+    )
     monkeypatch.setenv("CYBERSENTINEL_API_TOKEN", "ephemeral-secret-token")
     monkeypatch.setenv(
         "CYBERSENTINEL_CORS_ORIGINS",
@@ -48,7 +50,7 @@ def test_environment_variable_overrides_work(monkeypatch: pytest.MonkeyPatch) ->
     assert settings.env == "production"
     assert settings.log_level == "WARNING"
     assert settings.backend_port == 8123
-    assert settings.database_url == "sqlite+aiosqlite:///./data/custom.db"
+    assert settings.database_url == "sqlite+aiosqlite:////srv/cybersentinel/custom.db"
     assert settings.api_token is not None
     assert settings.api_token.get_secret_value() == "ephemeral-secret-token"
     assert settings.cors_origins == ["http://127.0.0.1:4173", "tauri://localhost"]
