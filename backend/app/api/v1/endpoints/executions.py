@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 
 from app.api.deps import (
+    get_app_settings,
     get_evidence_repository,
     get_execution_repository,
     get_execution_service,
@@ -15,7 +16,15 @@ from app.api.deps import (
     require_api_token,
     require_work_allowed,
 )
+from app.core.config import Settings
 from app.core.exceptions import NotFoundError
+from app.domain.environments import BuilderIsolationMode
+from app.domain.execution_adapters import (
+    SHANNON_DEFAULT_IMAGE,
+    ExecutionAdapterRegistry,
+    MockExecutionAdapter,
+    ShannonExecutionAdapter,
+)
 from app.domain.scanners import ClosedScannerRegistry
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
 from app.repositories.finding_repository import (
@@ -25,6 +34,8 @@ from app.repositories.finding_repository import (
 from app.schemas.executions import (
     EvidenceListResponse,
     EvidenceRead,
+    ExecutionAdapterListResponse,
+    ExecutionAdapterReadinessRead,
     ExecutionCancelRequest,
     ExecutionCreateRequest,
     ExecutionPrepareResponse,
@@ -32,6 +43,8 @@ from app.schemas.executions import (
     FindingListResponse,
     FindingRead,
 )
+from app.services.docker_runtime import DockerCliRuntime
+from app.services.environment_manager.docker_builder import IsolatedDockerBuilder
 from app.services.execution_service import ExecutionService
 
 router = APIRouter(
@@ -69,6 +82,65 @@ async def prepare_execution(
         source="desktop_api",
     )
     return ExecutionPrepareResponse.from_domain(result)
+
+
+@router.get(
+    "/executions/adapters",
+    response_model=ExecutionAdapterListResponse,
+    summary="List registered execution adapters with live readiness verification",
+)
+async def list_execution_adapters(
+    settings: Settings = Depends(get_app_settings),
+) -> ExecutionAdapterListResponse:
+    registry = ExecutionAdapterRegistry()
+    builder = IsolatedDockerBuilder(
+        allow_rootful_constrained_build=settings.allow_rootful_constrained_build,
+    )
+    isolation_mode, isolation_note = await builder.detect_isolation_mode()
+    rootless_available = isolation_mode is BuilderIsolationMode.ROOTLESS_DOCKER
+    docker_runtime = DockerCliRuntime()
+
+    items: list[ExecutionAdapterReadinessRead] = []
+    for cap in registry.list_capabilities():
+        adapter = registry.resolve(tool_id=cap.tool_id, tool_version=cap.tool_version)
+        if isinstance(adapter, MockExecutionAdapter):
+            image_ref = adapter.inner_scanner.profile.image_ref
+        elif isinstance(adapter, ShannonExecutionAdapter):
+            image_ref = SHANNON_DEFAULT_IMAGE
+        else:
+            image_ref = cap.tool_id
+        image_present = await docker_runtime.image_exists(image_ref)
+        readiness = adapter.verify_readiness(
+            image_ref=image_ref,
+            image_present=image_present,
+            rootless_available=rootless_available,
+        )
+        items.append(
+            ExecutionAdapterReadinessRead(
+                tool_id=cap.tool_id,
+                tool_version=cap.tool_version,
+                display_name=cap.display_name,
+                pinned_commit_sha=cap.pinned_commit_sha,
+                supported_target_types=list(cap.supported_target_types),
+                requires_llm_broker=cap.requires_llm_broker,
+                requires_temporal_sidecar=cap.requires_temporal_sidecar,
+                requires_source_mount_ro=cap.requires_source_mount_ro,
+                network_mode=cap.network_mode.value,
+                output_formats=list(cap.output_formats),
+                is_simulated=cap.is_simulated,
+                default_timeout_seconds=cap.resource_limits.default_timeout_seconds,
+                max_timeout_seconds=cap.resource_limits.max_timeout_seconds,
+                ready=readiness.ready,
+                readiness_reason_code=readiness.reason_code,
+                readiness_detail=readiness.detail,
+            )
+        )
+
+    return ExecutionAdapterListResponse(
+        items=items,
+        builder_isolation_mode=isolation_mode.value,
+        builder_isolation_note=isolation_note,
+    )
 
 
 @router.get(
