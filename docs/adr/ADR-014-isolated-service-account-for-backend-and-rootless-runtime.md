@@ -53,3 +53,72 @@ user's.
 Implemented: dynamic ID mapping (item 4) and the backend transports of ADR-015.  
 Not implemented: the account, subordinate ranges, service and socket units, rootless daemon,
 desktop connect mode, secret store and data migration. No host configuration has been changed.
+
+## Amendment (2026-12-21, scoped)
+
+This amendment adds conditions and does not change the decision above.
+
+- Enabling linger, creating the account and ranges, and installing units are installer steps that
+  are **gated** by [SYSTEM_MODE_ROADMAP.md](../SYSTEM_MODE_ROADMAP.md); they must not be done by hand
+  on a workstation holding real data.
+- Data migration is preceded by the cutover preflight in
+  [REAPER_ENGINEERING_DESIGN.md](../REAPER_ENGINEERING_DESIGN.md) §10. Old rootful cleanup state that
+  is `pending`, `failed` or `ownership_unknown` blocks cutover; ownership is never transferred to
+  the rootless daemon and no override exists.
+- The independent reaper runs as a separate account (`cybersentinel-reaper`) and reaches the rootless
+  daemon **only through a restricted Docker API forwarder that runs under its own dedicated account
+  (`cybersentinel-forwarder`)**; it never holds the raw Docker socket
+  ([ADR-017](ADR-017-independent-execution-reaper-and-recovery-watchdog.md) §2).
+- **Superseded by Amendment 2 below:** that the `cybersentinel` account owns the rootless daemon
+  (items 1 and 2 of the Decision) and the earlier statement that blocker B-1 awaited a decision.
+- Rootless is not AppArmor confinement; see [ADR-018](ADR-018-apparmor-confinement-for-rootless-execution.md).
+- The secret store is specified in [ADR-019](ADR-019-service-account-key-management.md).
+
+## Amendment 2 (2026-12-21): separate daemon ownership (Q-12, Option B)
+
+**Status of this amendment: Proposed, like this ADR's sibling decisions. User decision recorded; design only.**
+
+**Decision.** The rootless Docker daemon runs under a **dedicated daemon-owner account**,
+`cybersentinel-runtime`, separate from the backend account (`cybersentinel`), the reaper
+(`cybersentinel-reaper`), the forwarder (`cybersentinel-forwarder`) and the creation broker
+(`cybersentinel-creator`). This **supersedes** items 1 and 2 of the Decision for the daemon only:
+
+- `cybersentinel` owns the **backend** only. It has **no** subordinate UID/GID ranges, **no** user manager or
+  linger for a daemon, no daemon socket access and no `docker` membership. The backend unit drops its
+  `Wants=`/`After=` dependency on `user@<its UID>.service`.
+- `cybersentinel-runtime` (nologin, locked, no `docker`/`sudo`/`lxd`/`adm`, own subordinate UID/GID ranges
+  disjoint from all others) owns the rootless daemon, runs as its lingering user service with
+  `Restart=always`, and owns the daemon socket and data-root. No other account may start, stop,
+  reconfigure or replace it.
+- **Item 4 (ID mapping read, never assumed)** and its fail-closed rules still hold, now evaluated for the
+  runtime account's ranges and performed by the creation broker or an owner-side helper, not by the backend.
+- **Item 5 (data preserved; no ownership transfer)** is unchanged and reinforced: the new daemon has a new
+  engine ID; old executions and rootful resources are never reassigned to it (cutover preflight, ADR-017 §15).
+- **Item 6 (AppArmor)** is unchanged; the create-inspect-canary gate is performed by the creation broker
+  ([ADR-018](ADR-018-apparmor-confinement-for-rootless-execution.md)).
+- The backend reaches Docker **only** through the **creation broker**: a closed set of typed operations, no Docker
+  API passthrough, policy-fixed security options, approved images, labels set by the broker, **intent registered
+  with the reaper before any Docker operation** and a signed ack required. The broker does **not** remove
+  containers or networks (reaper-only, via the forwarder). Full design:
+  [REAPER_ENGINEERING_DESIGN.md](../REAPER_ENGINEERING_DESIGN.md) §15; decision text in
+  [ADR-017](ADR-017-independent-execution-reaper-and-recovery-watchdog.md) §2A.
+
+**Reconciliation of B-1 and R-1.** R-1 (shared-UID forwarder) is resolved by the dedicated forwarder account.
+B-1 (the backend owned the daemon) is **resolved in design** by this amendment and is **not closed** until the
+disposable-host feasibility spike (roadmap WP-0S) and the trust-separation tests (WP-5) pass.
+
+**Feasibility is not assumed.** Whether a dedicated lingering account can run a working rootless daemon with
+correct subuid/subgid, cgroup delegation, networking and AppArmor on the target host; whether two other
+accounts can be granted access to the daemon socket without groups; and whether per-execution UDS transport,
+output extraction and source mounts work across four UIDs are **open qualification items** (design §15.10,
+F-1 to F-9). If any is infeasible this ADR is amended again and the decision returns to the user; no group,
+shared-UID, world-readable or temporary workaround is permitted.
+
+**Consequences.** Five service accounts; the backend's direct Docker use must be replaced by a creation-broker
+client (not done here); the deploy templates under `deploy/systemd/` (which currently give the backend a
+`user@UID` dependency and a single account) must later be revised (not touched now); new residual risks R-5 to
+R-8 in ADR-017.
+
+**Dependency note.** Ed25519 authorization and AES-256-GCM remain the preferred mechanisms and the `cryptography`
+dependency is still **pending explicit user approval**. There is **no unsigned fallback**; any alternative needs
+a separate security review.

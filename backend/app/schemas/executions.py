@@ -230,3 +230,36 @@ class EvidenceListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class ExecutionAdapterReadinessRead(BaseModel):
+    """Server-verified capability and readiness profile for a registered execution adapter."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_id: str
+    tool_version: str
+    display_name: str
+    pinned_commit_sha: str | None
+    supported_target_types: list[str]
+    requires_llm_broker: bool
+    requires_temporal_sidecar: bool
+    requires_source_mount_ro: bool
+    network_mode: str
+    output_formats: list[str]
+    is_simulated: bool
+    default_timeout_seconds: int
+    max_timeout_seconds: int
+    ready: bool
+    readiness_reason_code: str
+    readiness_detail: str
+
+
+class ExecutionAdapterListResponse(BaseModel):
+    """List of registered execution adapters with live builder/image readiness."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ExecutionAdapterReadinessRead]
+    builder_isolation_mode: str
+    builder_isolation_note: str

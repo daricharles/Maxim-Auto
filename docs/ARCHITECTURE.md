@@ -281,10 +281,12 @@ Aligned with [ADR-001](adr/ADR-001-local-first-hybrid-ready-architecture.md) and
 
 - **Transports:** exactly one of `development_tcp` (mandatory bearer token) or `system_unix` (production, systemd socket activation). No unauthenticated mode and no fallback.
 - **Lifecycle and control (ADR-016):** one backend per database, backup before migration, latched emergency stop, runtime authorization expiry, a single controlling desktop session, and idempotent, expiring change requests.
-- **Release gate:** an independent container reaper is required before any real third-party tool is run.
-- **Target deployment (not yet installed):** the backend and its rootless Docker daemon run as a dedicated `cybersentinel` account, separate from the desktop user.
+- **Release gate:** an independent container reaper is required before any real third-party tool is run. It reaches the daemon only through a restricted forwarder running under its **own dedicated UID**, and signs attestations and cleanup authorizations asymmetrically (Ed25519; the `cryptography` dependency is pending approval, with **no unsigned fallback**). Designed (not implemented) in [ADR-017](adr/ADR-017-independent-execution-reaper-and-recovery-watchdog.md) and [REAPER_ENGINEERING_DESIGN.md](REAPER_ENGINEERING_DESIGN.md); sequencing in [SYSTEM_MODE_ROADMAP.md](SYSTEM_MODE_ROADMAP.md).
+- **Target deployment (not yet installed; feasibility unproven):** the **rootless Docker daemon runs under its own `cybersentinel-runtime` account**, separate from the backend (`cybersentinel`), reaper, forwarder and creation broker (five service accounts in all). The backend has **no daemon socket access**; it reaches Docker only through a **creation broker**: a closed set of typed operations, policy-fixed security options, approved images, labels set by the broker, and an **intent registered with the reaper before any Docker operation**, never a general Docker API proxy (decision Q-12 = Option B; [ADR-014](adr/ADR-014-isolated-service-account-for-backend-and-rootless-runtime.md) Amendment 2, [design §15](REAPER_ENGINEERING_DESIGN.md)). Blocker B-1 is resolved in design and **not closed** until the disposable-host feasibility spike (WP-0S) and trust-separation tests pass. Residual: the broker holds the whole daemon socket (R-5), the daemon-owner account is the remaining evidence trust anchor (R-6).
 - **Trust limitation:** processes running as the desktop user retain control of the desktop application.
-- **Open gate:** AppArmor is not enforced on rootless containers.
+- **Open gate:** AppArmor is not enforced on rootless containers; rootless mode is not evidence of AppArmor confinement. Designed (not implemented) in [ADR-018](adr/ADR-018-apparmor-confinement-for-rootless-execution.md): no execution unless confinement is verified.
+- **Service-account secrets:** the desktop keyring is unsuitable for the `cybersentinel` account; the design in [ADR-019](adr/ADR-019-service-account-key-management.md) (not implemented) narrows ADR-011 to the desktop-user backend.
+- **Cutover:** system-mode cutover is refused while any old rootful cleanup row is pending, failed or ownership-unknown; there is no override and no ownership transfer to the rootless daemon.
 
 ---
 
@@ -370,9 +372,12 @@ The first usable release (Milestones 1–5, hardened in Milestone 6) must delive
 | [ADR-008](adr/ADR-008-hybrid-automatic-and-manual-tool-management.md) | Hybrid Automatic and Manual Tool Management | Accepted |
 | [ADR-009](adr/ADR-009-backend-owned-tool-llm-broker.md) | Backend-Owned Tool LLM Broker | Accepted |
 | [ADR-010](adr/ADR-010-generic-declarative-and-dedicated-tool-adapters.md) | Generic Declarative Adapters and Dedicated Adapters | Accepted |
-| [ADR-011](adr/ADR-011-os-keyring-credential-storage-with-dev-overrides.md) | OS Keyring Credential Storage with Development Overrides | Accepted |
+| [ADR-011](adr/ADR-011-os-keyring-credential-storage-with-dev-overrides.md) | OS Keyring Credential Storage with Development Overrides | Accepted (amended by ADR-019 for `system_unix`) |
 | [ADR-012](adr/ADR-012-separate-source-code-target-model.md) | Separate Source-Code Target Model Under the Engagement Framework | Accepted |
 | [ADR-013](adr/ADR-013-multi-tool-orchestration-architecture.md) | Multi-Tool Orchestration Architecture | Accepted |
 | [ADR-014](adr/ADR-014-isolated-service-account-for-backend-and-rootless-runtime.md) | Isolated Service Account for the Backend and Rootless Runtime | Accepted |
 | [ADR-015](adr/ADR-015-backend-transport-and-authentication-modes.md) | Explicit Backend Transport and Authentication Modes | Accepted |
 | [ADR-016](adr/ADR-016-backend-lifecycle-and-execution-control.md) | Backend Lifecycle and Execution Control | Accepted |
+| [ADR-017](adr/ADR-017-independent-execution-reaper-and-recovery-watchdog.md) | Independent Execution Reaper and Recovery Watchdog | Proposed |
+| [ADR-018](adr/ADR-018-apparmor-confinement-for-rootless-execution.md) | AppArmor Confinement for Rootless Execution | Proposed |
+| [ADR-019](adr/ADR-019-service-account-key-management.md) | Service-account Secret Management | Proposed |

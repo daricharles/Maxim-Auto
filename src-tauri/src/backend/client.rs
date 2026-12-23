@@ -22,14 +22,16 @@ use crate::backend::control::{BackendStopStatus, SessionCredentials, SharedSessi
 use crate::backend::engagements::{
     validate_authorization_list_payload, validate_authorization_payload,
     validate_engagement_list_payload, validate_engagement_payload,
-    validate_policy_settings_payload, validate_target_list_payload, validate_target_payload,
+    validate_policy_decision_payload, validate_policy_settings_payload,
+    validate_scope_exclusion_list_payload, validate_target_list_payload, validate_target_payload,
     BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
     BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
     BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementPolicySettingsPayload,
     BackendEngagementPolicySettingsUpdatePayload, BackendEngagementUpdatePayload,
-    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
-    BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery, ValidatedUuid,
-    MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+    BackendPolicyDecisionPayload, BackendPolicyEvaluationRequestPayload,
+    BackendScopeExclusionListPayload, BackendTargetCreatePayload, BackendTargetListPayload,
+    BackendTargetPayload, BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery,
+    ValidatedUuid, MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
 };
 use crate::backend::environments::{
     BackendLLMHealthCheckPayload, BackendLLMProviderCreatePayload, BackendLLMProviderListPayload,
@@ -40,8 +42,9 @@ use crate::backend::environments::{
 };
 use crate::backend::executions::{
     validate_execution_payload, validate_execution_prepare_payload, BackendEvidenceListPayload,
-    BackendExecutionCancelPayload, BackendExecutionCreatePayload, BackendExecutionPayload,
-    BackendExecutionPreparePayload, BackendFindingListPayload,
+    BackendExecutionAdapterListPayload, BackendExecutionCancelPayload,
+    BackendExecutionCreatePayload, BackendExecutionPayload, BackendExecutionPreparePayload,
+    BackendFindingListPayload,
 };
 use crate::backend::log_lifecycle;
 use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
@@ -216,6 +219,13 @@ enum BackendEndpoint {
     RunFindings {
         run_id: ValidatedUuid,
     },
+    EngagementExclusions {
+        engagement_id: ValidatedUuid,
+    },
+    EngagementPolicyEvaluate {
+        engagement_id: ValidatedUuid,
+    },
+    ExecutionAdapters,
 }
 
 impl BackendEndpoint {
@@ -320,6 +330,13 @@ impl BackendEndpoint {
                 "/api/v1/runs/{run_id}/executions/{execution_id}/cancel"
             )),
             Self::RunFindings { run_id } => Cow::Owned(format!("/api/v1/runs/{run_id}/findings")),
+            Self::EngagementExclusions { engagement_id } => {
+                Cow::Owned(format!("/api/v1/engagements/{engagement_id}/exclusions"))
+            }
+            Self::EngagementPolicyEvaluate { engagement_id } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/policy/evaluate"
+            )),
+            Self::ExecutionAdapters => Cow::Borrowed("/api/v1/executions/adapters"),
         }
     }
 
@@ -378,6 +395,11 @@ impl BackendEndpoint {
             Self::RunCancel { .. } => "/api/v1/runs/{run_id}/cancel",
             Self::RunChildCancel { .. } => "/api/v1/runs/{run_id}/executions/{execution_id}/cancel",
             Self::RunFindings { .. } => "/api/v1/runs/{run_id}/findings",
+            Self::EngagementExclusions { .. } => "/api/v1/engagements/{engagement_id}/exclusions",
+            Self::EngagementPolicyEvaluate { .. } => {
+                "/api/v1/engagements/{engagement_id}/policy/evaluate"
+            }
+            Self::ExecutionAdapters => "/api/v1/executions/adapters",
         }
     }
 
@@ -410,7 +432,8 @@ impl BackendEndpoint {
             | Self::ToolPrepare { .. }
             | Self::AssessmentRuns { .. }
             | Self::RunCancel { .. }
-            | Self::RunChildCancel { .. } => MAX_MUTATION_REQUEST_BYTES,
+            | Self::RunChildCancel { .. }
+            | Self::EngagementPolicyEvaluate { .. } => MAX_MUTATION_REQUEST_BYTES,
             Self::Health
             | Self::Ready
             | Self::ControlStatus
@@ -426,7 +449,9 @@ impl BackendEndpoint {
             | Self::ToolPreparationPlan { .. }
             | Self::ToolEnvironments { .. }
             | Self::RunById { .. }
-            | Self::RunFindings { .. } => 0,
+            | Self::RunFindings { .. }
+            | Self::EngagementExclusions { .. }
+            | Self::ExecutionAdapters => 0,
         }
     }
 
@@ -442,7 +467,9 @@ impl BackendEndpoint {
             | Self::ToolById { .. }
             | Self::LLMProviders
             | Self::ToolPreparationPlan { .. }
-            | Self::ToolEnvironments { .. } => MAX_LIST_RESPONSE_BYTES,
+            | Self::ToolEnvironments { .. }
+            | Self::EngagementExclusions { .. }
+            | Self::ExecutionAdapters => MAX_LIST_RESPONSE_BYTES,
             _ => DEFAULT_MAX_RESPONSE_BYTES,
         }
     }
@@ -1549,6 +1576,46 @@ impl BackendApiClient {
             run_id: run_id.clone(),
         };
         self.execute_get(&endpoint).await
+    }
+
+    /// List scope exclusions via `GET /api/v1/engagements/{engagement_id}/exclusions`.
+    pub async fn list_scope_exclusions(
+        &self,
+        engagement_id: ValidatedUuid,
+        query: PaginationQuery,
+    ) -> Result<BackendScopeExclusionListPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::EngagementExclusions {
+            engagement_id: engagement_id.clone(),
+        };
+        let params = [
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        let payload: BackendScopeExclusionListPayload =
+            self.execute_get_with_query(&endpoint, &params).await?;
+        validate_scope_exclusion_list_payload(payload, &engagement_id)
+    }
+
+    /// Evaluate deterministic offline policy via `POST /api/v1/engagements/{engagement_id}/policy/evaluate`.
+    pub async fn evaluate_engagement_policy(
+        &self,
+        engagement_id: ValidatedUuid,
+        body: &BackendPolicyEvaluationRequestPayload,
+    ) -> Result<BackendPolicyDecisionPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::EngagementPolicyEvaluate {
+            engagement_id: engagement_id.clone(),
+        };
+        let payload: BackendPolicyDecisionPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, body, 200)
+            .await?;
+        validate_policy_decision_payload(payload, &engagement_id)
+    }
+
+    /// List registered execution adapters with live readiness via `GET /api/v1/executions/adapters`.
+    pub async fn list_execution_adapters(
+        &self,
+    ) -> Result<BackendExecutionAdapterListPayload, BackendClientError> {
+        self.execute_get(&BackendEndpoint::ExecutionAdapters).await
     }
 
     async fn execute_get_with_query<T: DeserializeOwned>(

@@ -8,19 +8,6 @@ import {
 } from '../components/Icons';
 import { PlaceholderPage } from '../components/PlaceholderPage';
 
-export function NewAssessmentPage() {
-  return (
-    <PlaceholderPage
-      eyebrow="Guided Assessment Workflow"
-      title="New Assessment"
-      description="Configure target, scope, authorization, ready pentesting tools, and launch an authorized multi-tool assessment in one continuous workflow."
-      plannedPhase="Milestone 4"
-      icon={<IconTargetScope />}
-      details="The 6-stage guided New Assessment wizard will connect engagements, targets, authorization, and ready tools from the Tool Library once environment preparation and generalized execution are completed."
-    />
-  );
-}
-
 export function AssessmentsPage() {
   return (
     <PlaceholderPage

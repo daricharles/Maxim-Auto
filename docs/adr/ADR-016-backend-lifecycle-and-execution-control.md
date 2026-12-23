@@ -111,3 +111,17 @@ unreadable. `pytest` refuses to start unless that is true; a marker variable alo
 - Unit templates in `deploy/systemd/` have never run under systemd.
 - An independent reaper for containers is **required before any real third-party tool is run**. It is
   not part of this decision.
+
+## Amendment (2026-12-21, scoped)
+
+The reaper is specified in [ADR-017](ADR-017-independent-execution-reaper-and-recovery-watchdog.md).
+
+- **Holder check:** the reaper uses its own database (`reaper.db`) and never opens the main database,
+  so the single-holder rule (flock plus `/proc` holder check) is unchanged and not relaxed.
+- **Stop latch:** the backend and the reaper each persist a latch; if either is set both behave as
+  latched. Reset needs both `stopped`; the no-override rule of this ADR applies to both.
+- **Cleanup authority:** the reaper's ledger is authoritative for container, network and ephemeral
+  runtime-file cleanup verdicts; `execution_cleanup_tasks` becomes a projection updated only from
+  signature-verified (Ed25519) reaper attestations, and `verified` stays final in both. The backend
+  also stores the highest accepted reaper checkpoint (rollback detection) and secret version marks
+  ([ADR-019](ADR-019-service-account-key-management.md)); these are added by later migrations, not here.

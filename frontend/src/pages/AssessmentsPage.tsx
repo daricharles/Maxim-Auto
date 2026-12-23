@@ -53,6 +53,13 @@ import type {
 
 export const DEFAULT_ASSESSMENTS_UI_PAGE_SIZE = 20;
 
+const DEEP_LINK_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function readUuidParam(params: URLSearchParams, key: string): string | null {
+  const value = params.get(key)?.trim();
+  return value && DEEP_LINK_UUID_PATTERN.test(value) ? value.toLowerCase() : null;
+}
+
 export interface AssessmentsPageProps {
   engagementsClient?: EngagementsIpcClient;
   pageSize?: number;
@@ -89,7 +96,12 @@ export function AssessmentsPage({
 
   // Dialog & feedback state.
   const [createOpen, setCreateOpen] = useState(() => searchParams.get('create') === '1');
-  const [detailAssessmentId, setDetailAssessmentId] = useState<string | null>(null);
+  const [pendingDeepLinkEngagementId] = useState<string | null>(() =>
+    readUuidParam(searchParams, 'engagementId'),
+  );
+  const [detailAssessmentId, setDetailAssessmentId] = useState<string | null>(() =>
+    readUuidParam(searchParams, 'assessmentId'),
+  );
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [cancelTarget, setCancelTarget] = useState<AssessmentDto | null>(null);
   const [feedback, setFeedback] = useState<AssessmentCreationFeedback | null>(null);
@@ -97,11 +109,16 @@ export function AssessmentsPage({
   const listSeqRef = useRef(0);
   const hasLoadedListRef = useRef(false);
 
-  // Strip ?create=1 from URL once consumed.
+  // Strip ?create=1 and deep-link params from URL once consumed.
   useEffect(() => {
-    if (searchParams.get('create') === '1') {
+    const hasCreate = searchParams.get('create') === '1';
+    const hasEngagement = searchParams.has('engagementId');
+    const hasAssessment = searchParams.has('assessmentId');
+    if (hasCreate || hasEngagement || hasAssessment) {
       const next = new URLSearchParams(searchParams);
       next.delete('create');
+      next.delete('engagementId');
+      next.delete('assessmentId');
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, setSearchParams]);
@@ -122,7 +139,12 @@ export function AssessmentsPage({
         setEngagementsError(null);
         setSelectedEngagementId((prev) => {
           const nextId =
-            prev && res.items.some((e) => e.id === prev) ? prev : (res.items[0]?.id ?? '');
+            prev && res.items.some((e) => e.id === prev)
+              ? prev
+              : pendingDeepLinkEngagementId &&
+                  res.items.some((e) => e.id === pendingDeepLinkEngagementId)
+                ? pendingDeepLinkEngagementId
+                : (res.items[0]?.id ?? '');
           if (nextId && !hasLoadedListRef.current) {
             setIsInitialLoading(true);
           }
@@ -139,7 +161,7 @@ export function AssessmentsPage({
     return () => {
       active = false;
     };
-  }, [engagementsClient, engagementsReloadNonce]);
+  }, [engagementsClient, engagementsReloadNonce, pendingDeepLinkEngagementId]);
 
   // Load targets for the selected engagement (bounded pagination) to resolve names in table/details.
   useEffect(() => {

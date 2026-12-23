@@ -1,6 +1,6 @@
 # ADR-011: OS Keyring Credential Storage with Development Overrides
 
-**Status:** Accepted  
+**Status:** Accepted. Amended by [ADR-019](ADR-019-service-account-key-management.md) (proposed): this decision remains in force for the desktop-user backend; for the `system_unix` service-account backend the keyring and environment overrides are superseded by ADR-019.  
 **Date:** 2026-12-18  
 
 ## Context

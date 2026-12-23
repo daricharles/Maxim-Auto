@@ -65,3 +65,12 @@ peer-credential check: the socket permissions are the control.
 - Loopback TCP with a provisioned token in production: any local user can connect, and another
   process can take the port while the service is down and collect the token.
 - A custom uvicorn protocol for peer checks: it adds little over `SocketMode=0600`.
+
+## Amendment (2026-12-21, scoped, pending)
+
+Socket permissions remain the control for ordinary routes. For routes that write secrets
+([ADR-019](ADR-019-service-account-key-management.md)) and for emergency stop/reset, a real
+`SO_PEERCRED` check **and** the ADR-016 controlling-session authorization are **both required**
+(a peer UID alone does not prove the request came from the controlling session) before those routes are
+enabled in `system_unix` (roadmap WP-1). Behaviour under real systemd and across different UIDs
+remains unconfirmed until qualified on a disposable host.

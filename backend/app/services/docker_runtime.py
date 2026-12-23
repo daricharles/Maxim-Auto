@@ -322,6 +322,15 @@ class DockerCliRuntime:
         except Exception:
             return
 
+    async def image_exists(self, image_ref: str) -> bool:
+        """Return True iff the approved Docker image is present locally (never pulls)."""
+        try:
+            proc = await self._spawn("image", "inspect", image_ref)
+            await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        except (FileNotFoundError, OSError, TimeoutError):
+            return False
+        return proc.returncode == 0
+
     async def inspect_container(self, container_id: str) -> ContainerInspectState:
         try:
             proc = await self._spawn("inspect", "--format", "{{json .State}}", container_id)

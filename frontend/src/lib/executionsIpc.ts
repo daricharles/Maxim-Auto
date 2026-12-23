@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   CancelExecutionRequest,
   EvidenceListResponse,
+  ExecutionAdapterListResponse,
   ExecutionDto,
   FindingListResponse,
   IpcErrorCode,
@@ -128,6 +129,26 @@ export async function cancelExecution(request: CancelExecutionRequest): Promise<
         ...(request.reason !== undefined ? { reason: request.reason } : {}),
       },
     });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function listExecutionAdapters(): Promise<ExecutionAdapterListResponse> {
+  try {
+    const raw = await invoke<ExecutionAdapterListResponse>('list_execution_adapters');
+    if (
+      typeof raw !== 'object' ||
+      raw === null ||
+      !Array.isArray(raw.items) ||
+      typeof raw.builderIsolationMode !== 'string'
+    ) {
+      throw new ExecutionIpcError(
+        'invalid_backend_response',
+        'Received malformed execution adapter readiness list from backend.',
+      );
+    }
+    return raw;
   } catch (err) {
     throw normalizeError(err);
   }

@@ -4,8 +4,9 @@ import { BackendHealthProvider, useBackendHealth } from '../hooks/useBackendHeal
 import { ActivityLogPage } from '../pages/ActivityLogPage';
 import { AssessmentsPage } from '../pages/AssessmentsPage';
 import { EngagementsTargetsPage } from '../pages/EngagementsTargetsPage';
+import { NewAssessmentPage } from '../pages/NewAssessmentPage';
 import { OverviewPage } from '../pages/OverviewPage';
-import { FindingsPage, NewAssessmentPage, ReportsPage } from '../pages/SectionPlaceholderPages';
+import { FindingsPage, ReportsPage } from '../pages/SectionPlaceholderPages';
 import { SettingsPage } from '../pages/SettingsPage';
 import { ToolLibraryPage } from '../pages/ToolLibraryPage';
 import { AppThemeProvider, useAppTheme } from '../theme/ThemeProvider';

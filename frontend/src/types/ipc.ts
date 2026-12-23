@@ -438,6 +438,87 @@ export interface EngagementPolicySettingsDto {
   updatedAt: string;
 }
 
+export interface ScopeExclusionDto {
+  id: string;
+  engagementId: string;
+  exclusionType: TargetType;
+  submittedValue: string;
+  canonicalValue: string;
+  includeSubdomains: boolean;
+  description: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScopeExclusionListResponse {
+  items: ScopeExclusionDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListScopeExclusionsRequest {
+  engagementId: string;
+  limit?: number;
+  offset?: number;
+}
+
+export type PolicyCheckpoint = 'assessment_create' | 'pre_execution';
+
+export interface EvaluateEngagementPolicyRequest {
+  engagementId: string;
+  targetId?: string | null;
+  checkpoint?: PolicyCheckpoint;
+  requireTarget?: boolean;
+}
+
+export interface PolicyDecisionDto {
+  decisionId: string;
+  outcome: PolicyOutcome;
+  allowsExecution: boolean;
+  engagementId: string;
+  targetId: string | null;
+  assessmentId: string | null;
+  checkpoint: PolicyCheckpoint;
+  evaluatedAt: string;
+  policyVersion: string;
+  reasonCodes: string[];
+  explanation: string;
+  matchedAuthorizationIds: string[];
+  retryable: boolean;
+  scopeStatus: string | null;
+  addressTier: string | null;
+  addressCategory: string | null;
+  dnsVerified: boolean;
+  matcherVersion: string | null;
+  classifierVersion: string | null;
+}
+
+export interface ExecutionAdapterReadinessDto {
+  toolId: string;
+  toolVersion: string;
+  displayName: string;
+  pinnedCommitSha: string | null;
+  supportedTargetTypes: string[];
+  requiresLlmBroker: boolean;
+  requiresTemporalSidecar: boolean;
+  requiresSourceMountRo: boolean;
+  networkMode: string;
+  outputFormats: string[];
+  isSimulated: boolean;
+  defaultTimeoutSeconds: number;
+  maxTimeoutSeconds: number;
+  ready: boolean;
+  readinessReasonCode: string;
+  readinessDetail: string;
+}
+
+export interface ExecutionAdapterListResponse {
+  items: ExecutionAdapterReadinessDto[];
+  builderIsolationMode: string;
+  builderIsolationNote: string;
+}
+
 // ---------------------------------------------------------------------------
 // Tool Library & Repository Management IPC Contracts (Milestone 1)
 // ---------------------------------------------------------------------------

@@ -225,6 +225,35 @@ pub struct BackendEvidenceListPayload {
     pub offset: u32,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendExecutionAdapterReadinessPayload {
+    pub tool_id: String,
+    pub tool_version: String,
+    pub display_name: String,
+    pub pinned_commit_sha: Option<String>,
+    pub supported_target_types: Vec<String>,
+    pub requires_llm_broker: bool,
+    pub requires_temporal_sidecar: bool,
+    pub requires_source_mount_ro: bool,
+    pub network_mode: String,
+    pub output_formats: Vec<String>,
+    pub is_simulated: bool,
+    pub default_timeout_seconds: u32,
+    pub max_timeout_seconds: u32,
+    pub ready: bool,
+    pub readiness_reason_code: String,
+    pub readiness_detail: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendExecutionAdapterListPayload {
+    pub items: Vec<BackendExecutionAdapterReadinessPayload>,
+    pub builder_isolation_mode: String,
+    pub builder_isolation_note: String,
+}
+
 pub fn validate_execution_payload(
     payload: BackendExecutionPayload,
 ) -> Result<BackendExecutionPayload, BackendClientError> {

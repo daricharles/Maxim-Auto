@@ -1,0 +1,273 @@
+# ADR-018: AppArmor Confinement for Rootless Execution
+
+**Status:** Proposed (design only; nothing in this ADR is implemented or configured; revised 2026-12-21 after review, WP-0)
+**Date:** 2026-12-21
+**Related:** ADR-014, ADR-017; AGENTS.md "Environment and Container Security"
+
+## Context
+
+Rootless Docker isolates the daemon and containers from real root, but it **does not by itself
+confine a container with AppArmor**. Observations from the repository:
+
+- `docs/ARCHITECTURE.md` §7.9 already lists "AppArmor is not enforced on rootless containers" as
+  an open gate.
+- The `docker run` arguments in the execution runtime set `--cap-drop=ALL`,
+  `--security-opt no-new-privileges`, `--read-only`, `--ipc=private`, `--network none`, a
+  non-root user and resource limits. They set **no** `apparmor=` and no explicit seccomp option.
+- `backend/app/services/environment_manager/docker_builder.py` (~line 209) reports, for any
+  rootless daemon, "Host Docker daemon runs in rootless mode with seccomp/AppArmor." That
+  statement is derived only from the string `rootless` in `docker info` and is **not evidence of
+  AppArmor**. It must be corrected (see "Required correction" below).
+
+Whether Docker applies its default `docker-default` profile under rootless depends on host
+specifics (AppArmor enabled in the kernel and loaded profile present, Docker's detection,
+Ubuntu's `kernel.apparmor_restrict_unprivileged_userns`, who loads the profile) and **has not
+been measured on this host or any target host**. This ADR therefore assumes nothing and requires
+positive verification.
+
+## Decision
+
+### 1. Principle: fail closed
+
+No execution, no tool build, and no health probe of imported code runs unless AppArmor
+confinement for that container is **verified** to be in force with a CyberSentinel-approved
+profile. "Rootless", "default", "probably applied" and "profile not reported" are all treated as
+**unconfined**. There is no environment variable, setting or operator flag that downgrades this
+for system mode. (`development_tcp` developer workflows keep the existing explicit
+`allow_unconfined_dev` style exception, shown as a blocking-grade warning in the UI and refused
+in `system_unix`.)
+
+### 2. Profiles and ownership
+
+- Profiles are **approved templates stored in the repository** (`execution/policies/apparmor/`,
+  versioned), not generated at runtime from tool metadata and not authored by the LLM, the
+  tool, or the user.
+  - `cybersentinel-tool-vN`: assessment containers (read-only root, no mount, no ptrace of
+    others, no raw network sockets, no access to `/proc/sys`, `/sys`, host paths, denied
+    `userns_create`-style operations as the AppArmor ABI supports).
+  - `cybersentinel-build-vN`: constrained build/probe containers (build-time needs differ:
+    write to build context, network per policy).
+- Installation and loading is performed by root via a package/installer step and
+  `apparmor_parser`, files owned `root:root 0644` under `/etc/apparmor.d/`. The `cybersentinel`
+  and `cybersentinel-reaper` accounts cannot modify, replace, or unload them.
+- The backend selects a profile **by name from a closed registry** compiled from the template
+  manifest. A tool profile, adapter, or LLM output cannot name a profile.
+- Profiles are versioned by name suffix and carry a manifest hash (`sha256` of the source) that
+  the attestation unit compares to the loaded policy.
+
+### 3. Enforcement verification: what each check proves
+
+Verification is layered; no layer is sufficient alone, and each claim below is limited to what the
+check can actually establish.
+
+**3.1 Host attestation (root oneshot, at boot and on demand)**
+`cybersentinel-apparmor-attest.service` runs as root and writes a root-owned, world-readable
+status file with timestamp and boot id. It establishes **only**:
+
+1. The profile **source files** installed under `/etc/apparmor.d/` hash (`sha256`) to the values in
+   the packaged, versioned manifest.
+2. The **expected profile name** appears in the kernel's loaded-profile list
+   (`/sys/kernel/security/apparmor/profiles`).
+3. That entry is reported in **enforce** mode (not `complain`, not `unconfined`).
+
+It does **not** prove that the policy loaded in the kernel is byte-for-byte the installed source:
+a source hash matching the manifest shows the *file* is the approved one, not that the kernel
+holds a compilation of it. (Where the AppArmor tooling can report a loaded-policy hash or the
+parser's compiled output can be compared, that is recorded as an additional signal, and it is
+described as such; it is not assumed to exist.) The attestation also does not prove anything about a
+running container. Absent, stale (older than the current boot), unparseable, `complain` or
+`unconfined` status is **not attested**.
+
+**3.2 Pre-start container check**
+The **creation broker** (ADR-017 §2A; the backend no longer has Docker access) runs the create with
+`--security-opt apparmor=<approved profile>`, **inspects** the container, and requires `HostConfig.SecurityOpt` and `AppArmorProfile` to equal exactly the approved
+name, before `docker start`. A mismatch removes the container (by full ID, owned by the ADR-017
+intent) and fails the execution before any tool code ran. This proves what the daemon was **asked**
+to do, not what the kernel enforces.
+
+**3.3 In-container canary: required evidence**
+A write that fails with `EACCES` is **not** evidence of AppArmor enforcement: ordinary Unix
+permissions, a read-only filesystem, a missing capability or `no-new-privileges` produce the same
+error. The canary therefore establishes **all** of the following, and any gap is a failure:
+
+1. **Attachment:** `/proc/self/attr/current` reports exactly the expected profile name and
+   `(enforce)`. This is read by the canary process itself, and again for the entrypoint process
+   (profiles transition at exec; the canary is run through the same exec path as the tool).
+2. **Mode:** the reported mode is `enforce`, never `complain` or `unconfined`.
+3. **Control (the operation is otherwise permitted):** the same operation is first shown to
+   **succeed** in an identical container started under a canary-only *permissive-by-AppArmor*
+   test profile that differs from the real one only by the test rule, or, where that is impractical,
+   it is shown that Unix mode bits, ownership, mount flags and capabilities would allow it (e.g.
+   a path writable by the container UID on a writable mount that the profile, and only the
+   profile, denies). Without this control the result is inconclusive and treated as failure.
+4. **Denial evidence:** the operation fails **and** a corresponding AppArmor audit record
+   (`apparmor="DENIED"`, `profile=<expected>`, the tested operation and path) is found by the
+   root-owned denial collector (§8) within a bounded wait. Identification is by profile name and
+   canary token, never by message text alone.
+5. **Negative count:** exactly the expected number of denials for the canary token; extra or
+   missing records fail the canary.
+
+The tool command is not released (entrypoint gated) until all five hold. Any failure stops the
+execution, records `confinement_unverified`, and is a block, not a warning.
+
+**3.4 Qualification, not a runtime proof**
+"Positive and negative enforcement tests pass" (§10) is a **qualification** result established once
+per (kernel, AppArmor, Docker/containerd/runc, profile version) on the disposable host. At runtime
+the checks in 3.1 to 3.3 are *gates*, not a proof of kernel policy contents.
+
+### 3A. Separate security surfaces and separate qualification results
+
+Each surface is qualified and reported **separately**. A pass on one is never evidence for another.
+
+| Surface | What is confined | Qualification record |
+|---|---|---|
+| S1 Rootless daemon and supporting processes | `dockerd`, containerd, runc invocations, `rootlesskit`, `newuidmap`/`newgidmap`, slirp/pasta, the forwarder and any helper in the service account's user namespace | AppArmor state of **each** process (`/proc/<pid>/attr/current`), the host's rootless/user-namespace restriction policy (Q-AA-2), any profile for rootlesskit, and the explicit result "not confined" where that is the case |
+| S2 Assessment containers | tool containers | profile `cybersentinel-tool-vN`, canary evidence of §3.3 |
+| S3 Build/probe containers | `cs-env-probe-*`, build steps | profile `cybersentinel-build-vN`, canary, and the BuildKit result of §7 |
+| S4 Egress and other sidecars | egress proxy, temporal sidecar | its own named profile and its own canary |
+
+The attestation file and the execution record carry one result **per surface**. A daemon (S1) that is
+unconfined does not block S2 by itself, but is reported prominently and recorded as a risk; whether
+an unconfined S1 is acceptable for system mode is a **WP-0/WP-7 decision (Q-AA-6)**, defaulting to
+**not acceptable** until the disposable-host measurement says what is achievable.
+
+### 4. Unavailable or `unconfined`
+
+| Condition | Result |
+|---|---|
+| AppArmor disabled or not mounted | `confinement_unavailable`; all executions and builds refused; UI states "AppArmor unavailable". |
+| Profile not loaded / not enforce | Refused. |
+| `docker inspect` shows `unconfined` or empty profile | Container removed, execution refused. |
+| Canary evidence incomplete (§3.3 items 1 to 5) | Refused; treated as a possible profile defect, flagged for review. A bare `EACCES` is never accepted. |
+| Attestation stale or older than boot | Refused until re-attested. |
+
+A tool that cannot run under the profile is **unsupported** (AGENTS.md: "mark it unsupported
+rather than weakening the host's security"). There is no per-tool relaxation by the user.
+
+### 5. Compatibility to be proven on a disposable host (not assumed)
+
+Q-AA-1. How rootless Docker (containerd/runc as a child of `dockerd-rootless.sh` inside the
+service account's user namespace) applies `apparmor=<name>`; whether runc running unprivileged
+can call `aa_change_onexec` under an unprivileged user namespace on the target kernel.
+Q-AA-2. Whether `kernel.apparmor_restrict_unprivileged_userns` (Ubuntu 24.04+) forces a
+profile for the rootless daemon itself (`rootlesskit`/`newuidmap` profiles) and whether
+that profile exists and is enforcing; this concerns the **daemon**, a separate surface from
+container confinement, and must be covered separately.
+Q-AA-3. Whether profiles attach by the path of the executable inside the container (they do for
+path-based profiles) and what the container's attach point is for our images.
+Q-AA-4. Interaction of the `no-new-privileges` flag with `aa_change_onexec` transitions.
+Q-AA-5. BuildKit worker confinement. Container `--security-opt` is **not** assumed to apply to it. Whether the worker's own AppArmor setting, or building inside a constrained container, is feasible is open per supported build path; each path is tested (§7), assigned to WP-7.
+Q-AA-6. Whether an unconfined or partially confined rootless daemon (surface S1) is acceptable for system mode. Default: no. WP-0 records the default; WP-7 provides the measurement.
+
+Each is a test in the disposable-host work package; none is resolved here.
+
+### 6. Interaction with other controls (defence in depth, none substitutes)
+
+- **seccomp:** Docker's default seccomp profile is applied unless disabled; we additionally
+  record it in the attestation and refuse `seccomp=unconfined`. A tighter custom seccomp
+  profile may follow but is out of scope.
+- **Capabilities:** `--cap-drop=ALL` stays; AppArmor `deny capability` rules redundantly deny.
+- **Read-only rootfs and tmpfs:** unchanged; profile denies writes outside the tmpfs/work
+  directory.
+- **Namespaces:** the container's own namespaces are unchanged (private IPC, no host PID/net);
+  the profile denies mount and `userns` creation where supported.
+- **User namespace of the daemon:** rootless puts container "root" in a subordinate-ID
+  mapping; AppArmor confines what that process can do to the **daemon's** user namespace
+  resources too. Neither replaces the other.
+
+### 7. Imported tools, their build processes, and the BuildKit gate
+
+Coverage is required at three points: (1) **build/probe** containers use `cybersentinel-build-vN`
+(S3), (2) **assessment** containers use `cybersentinel-tool-vN` (S2), (3) **sidecars** use their own
+named profile (S4). The repository analyzer never executes untrusted code on the host.
+
+**Do not assume that container `--security-opt` confines BuildKit.** `docker build` executes
+`RUN` steps in BuildKit workers whose confinement is configured on the worker (or not at all);
+`--security-opt` on the client or on a normal container says nothing about it. Each supported build
+path is therefore **tested individually** (roadmap WP-7): the classic builder, BuildKit with the
+daemon-embedded worker, and any supported "build inside a confined container" arrangement. For
+each, the qualification must show the step process's profile (`/proc/<pid>/attr/current` from
+inside a `RUN`), enforcement of the canary evidence in §3.3, and the process-level ownership of
+the worker. **If build confinement cannot be demonstrated for a path, that path is refused in
+system mode**; builds of imported tools are refused entirely if no path qualifies. Building does not
+get an exception because it "only builds".
+
+### 8. Logging and denial diagnostics
+
+- AppArmor denials arrive as `audit`/`kern` messages (`apparmor="DENIED"`) readable by root
+  and `adm`/journal groups. The service account has neither. A root-owned collector (part of
+  the attestation unit) copies **only** denial records whose `profile=` is one of ours into
+  `/var/log/cybersentinel/apparmor-denials.jsonl` (readable by the backend, rotated), with
+  redaction of path arguments beyond a prefix allow-list.
+- The backend correlates by container ID / PID namespace start time and adds a bounded summary
+  to the execution's audit trail. Denials never silently alter results, and a denial on the
+  canary path is a defect signal, not a finding about the target.
+- Operators diagnose with `aa-status` and the denial log; profile edits are never done on the
+  live host by editing in place.
+
+### 9. Profile updates and versioning
+
+- A change creates `...-v(N+1)`. The attestation manifest lists accepted versions; the
+  backend's closed registry lists the active version. Running executions keep the profile
+  version they started with and record it in the report's environment metadata.
+- Rollout: install new profile (enforce) → attest → deploy backend that selects it → retire
+  old after no execution references it. Rollback is selecting the previous accepted version.
+- Profiles are tested before approval with the actual rootless runtime (below); changes need
+  the positive and negative test sets to pass.
+
+### 10. Testing against the real runtime
+
+Required on a disposable Linux host/VM running the target kernel, the rootless daemon under the
+dedicated `cybersentinel-runtime` account (ADR-014 Amendment 2) and the real runc, never on the developer's primary rootful Docker. Results are recorded
+**per surface** (S1 to S4, §3A):
+
+1. Positive: tool container starts, full canary evidence (§3.3 items 1 to 5) passes, mock scanner completes (S2); the same for the probe/build container (S3) and each sidecar (S4).
+2. Negative: profile absent, in complain mode, `unconfined` requested, stale attestation, profile name mismatch in inspect: each refused.
+3. **Denial-evidence tests:** for each deny test (ptrace, mount, `/proc/sys` write, host path read, raw socket, userns creation) show the **control** (the operation is otherwise permitted) and the **AppArmor audit record naming the expected profile and operation**. A test that only observes `EACCES` is a failed test.
+4. **Daemon surface (S1):** record the AppArmor state of each daemon/helper process and the user-namespace restriction policy; the result may legitimately be "not confined".
+5. **Build confinement per supported build path** (§7), including the profile of the process running a `RUN` step.
+6. Denial logging path reaches the audit trail without secrets.
+7. Drift: the installed source hash differs from the manifest (detected); the kernel-loaded profile missing or in complain mode (detected). The attestation's documented limits (§3.1) are asserted by a test that confirms it does not claim byte-identity of the kernel policy.
+
+Unit tests (mocked `docker inspect`, attestation file parsing) can be written without Docker and
+run through `scripts/run_tests.sh` with `CYBERSENTINEL_TEST_NO_DOCKER=1`.
+
+## Required correction (recorded, not performed)
+
+`docker_builder.py` (~line 209) must stop asserting "seccomp/AppArmor" for rootless. Required
+wording and behaviour when the correction is implemented: report only the facts observed
+(`rootless` in security options; AppArmor/seccomp status taken from `docker info` and the
+ADR-018 attestation), and report `AppArmor: not verified` unless the attestation proves
+otherwise. The `ROOTLESS_DOCKER` isolation mode must not be treated as a confinement guarantee
+by callers. No application code was changed by this ADR.
+
+## Consequences
+
+- System-mode executions depend on a root-installed policy set the project must package and
+  version, and on a host where AppArmor is available; hosts without it are unsupported.
+- Extra start-up latency (create, inspect, canary) per execution.
+- Profile maintenance burden; profiles must track image layouts.
+- Build confinement may be the hardest part; the fallback is to refuse system-mode builds.
+
+## Alternatives rejected
+
+- **Assume rootless implies confinement.** Unproven and contradicted by the open gate.
+- **Generate profiles per tool at runtime (or by LLM).** Policy authority must be fixed
+  and reviewed, not tool-derived.
+- **Let the `cybersentinel` account load profiles.** Loading needs `CAP_MAC_ADMIN`; delegating
+  it would defeat the purpose.
+- **Warn-only mode.** Violates fail-closed.
+- **SELinux or other LSM.** Not the platform target; may be a future ADR.
+
+## Amendment (2026-12-21, consistency only)
+
+Following the Q-12 decision (separate daemon-owner account and creation broker, ADR-014 Amendment 2 and
+ADR-017 §2A): the create-inspect-canary gate of §3.2 and §3.3 is performed by the **creation broker**, which
+refuses to start (and tells the reaper to clean up) when any check fails; the broker does **not** remove
+objects, removal remains the reaper's. Surface S1 (the rootless daemon and its helpers) now belongs to the
+`cybersentinel-runtime` account and is qualified separately. Nothing else in this ADR changes.
+
+## Implementation status
+
+Not implemented. No profile exists, no host configuration was touched, and application code
+still uses no `apparmor=` option. See roadmap WP-6 and WP-7.

@@ -9,11 +9,12 @@ use crate::backend::assessments::PolicyOutcome;
 use crate::backend::client::BackendApiClient;
 use crate::backend::engagements::ValidatedUuid;
 use crate::backend::executions::{
-    BackendEvidencePayload, BackendExecutionCancelPayload, BackendExecutionCreatePayload,
-    BackendExecutionPayload, BackendExecutionPreparePayload, BackendFindingPayload, CleanupStatus,
-    ExecutionStatus, FindingSeverity, RuntimeKind, DEFAULT_EXECUTION_EVIDENCE_LIMIT,
-    DEFAULT_EXECUTION_FINDINGS_LIMIT, MAX_EXECUTION_EVIDENCE_LIMIT, MAX_EXECUTION_FINDINGS_LIMIT,
-    MAX_EXECUTION_PAGE_OFFSET,
+    BackendEvidencePayload, BackendExecutionAdapterListPayload,
+    BackendExecutionAdapterReadinessPayload, BackendExecutionCancelPayload,
+    BackendExecutionCreatePayload, BackendExecutionPayload, BackendExecutionPreparePayload,
+    BackendFindingPayload, CleanupStatus, ExecutionStatus, FindingSeverity, RuntimeKind,
+    DEFAULT_EXECUTION_EVIDENCE_LIMIT, DEFAULT_EXECUTION_FINDINGS_LIMIT,
+    MAX_EXECUTION_EVIDENCE_LIMIT, MAX_EXECUTION_FINDINGS_LIMIT, MAX_EXECUTION_PAGE_OFFSET,
 };
 use crate::ipc::commands::{IpcError, IpcErrorCode};
 use serde::{Deserialize, Serialize};
@@ -392,4 +393,81 @@ pub async fn cancel_execution(
     request: CancelExecutionRequest,
 ) -> Result<ExecutionDto, IpcError> {
     resolve_cancel_execution(client.inner(), request).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionAdapterReadinessDto {
+    pub tool_id: String,
+    pub tool_version: String,
+    pub display_name: String,
+    pub pinned_commit_sha: Option<String>,
+    pub supported_target_types: Vec<String>,
+    pub requires_llm_broker: bool,
+    pub requires_temporal_sidecar: bool,
+    pub requires_source_mount_ro: bool,
+    pub network_mode: String,
+    pub output_formats: Vec<String>,
+    pub is_simulated: bool,
+    pub default_timeout_seconds: u32,
+    pub max_timeout_seconds: u32,
+    pub ready: bool,
+    pub readiness_reason_code: String,
+    pub readiness_detail: String,
+}
+
+impl From<BackendExecutionAdapterReadinessPayload> for ExecutionAdapterReadinessDto {
+    fn from(v: BackendExecutionAdapterReadinessPayload) -> Self {
+        Self {
+            tool_id: v.tool_id,
+            tool_version: v.tool_version,
+            display_name: v.display_name,
+            pinned_commit_sha: v.pinned_commit_sha,
+            supported_target_types: v.supported_target_types,
+            requires_llm_broker: v.requires_llm_broker,
+            requires_temporal_sidecar: v.requires_temporal_sidecar,
+            requires_source_mount_ro: v.requires_source_mount_ro,
+            network_mode: v.network_mode,
+            output_formats: v.output_formats,
+            is_simulated: v.is_simulated,
+            default_timeout_seconds: v.default_timeout_seconds,
+            max_timeout_seconds: v.max_timeout_seconds,
+            ready: v.ready,
+            readiness_reason_code: v.readiness_reason_code,
+            readiness_detail: v.readiness_detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionAdapterListResponse {
+    pub items: Vec<ExecutionAdapterReadinessDto>,
+    pub builder_isolation_mode: String,
+    pub builder_isolation_note: String,
+}
+
+impl From<BackendExecutionAdapterListPayload> for ExecutionAdapterListResponse {
+    fn from(v: BackendExecutionAdapterListPayload) -> Self {
+        Self {
+            items: v
+                .items
+                .into_iter()
+                .map(ExecutionAdapterReadinessDto::from)
+                .collect(),
+            builder_isolation_mode: v.builder_isolation_mode,
+            builder_isolation_note: v.builder_isolation_note,
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_execution_adapters(
+    client: State<'_, BackendApiClient>,
+) -> Result<ExecutionAdapterListResponse, IpcError> {
+    let resp = client
+        .list_execution_adapters()
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
 }

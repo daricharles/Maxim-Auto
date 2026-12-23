@@ -585,6 +585,7 @@ pub fn validate_engagement_payload(
     Ok(payload)
 }
 
+
 pub fn validate_engagement_list_payload(
     payload: BackendEngagementListPayload,
 ) -> Result<BackendEngagementListPayload, BackendClientError> {
@@ -603,6 +604,7 @@ pub fn validate_engagement_list_payload(
     }
     Ok(payload)
 }
+
 
 pub fn validate_target_payload(
     payload: BackendTargetPayload,
@@ -624,6 +626,7 @@ pub fn validate_target_payload(
     validate_non_empty(&payload.updated_at, "updated_at")?;
     Ok(payload)
 }
+
 
 pub fn validate_target_list_payload(
     payload: BackendTargetListPayload,
@@ -655,6 +658,7 @@ pub fn validate_target_list_payload(
     Ok(payload)
 }
 
+
 pub fn validate_authorization_payload(
     payload: BackendAuthorizationPayload,
     expected_engagement_id: &ValidatedUuid,
@@ -673,6 +677,7 @@ pub fn validate_authorization_payload(
     validate_non_empty(&payload.updated_at, "updated_at")?;
     Ok(payload)
 }
+
 
 pub fn validate_authorization_list_payload(
     payload: BackendAuthorizationListPayload,
@@ -701,6 +706,7 @@ pub fn validate_authorization_list_payload(
     }
     Ok(payload)
 }
+
 
 
 // ---------------------------------------------------------------------------
@@ -767,3 +773,142 @@ pub fn validate_policy_settings_payload(
     }
     Ok(payload)
 }
+
+// ---------------------------------------------------------------------------
+// Scope Exclusions & Deterministic Policy Evaluation (Read / Pre-check IPC)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendScopeExclusionPayload {
+    pub id: String,
+    pub engagement_id: String,
+    pub exclusion_type: TargetType,
+    pub submitted_value: String,
+    pub canonical_value: String,
+    pub include_subdomains: bool,
+    pub description: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendScopeExclusionListPayload {
+    pub items: Vec<BackendScopeExclusionPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+pub fn validate_scope_exclusion_list_payload(
+    payload: BackendScopeExclusionListPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendScopeExclusionListPayload, BackendClientError> {
+    if payload.limit == 0 || payload.limit > MAX_PAGE_LIMIT {
+        return Err(BackendClientError::InvalidResponse(
+            "scope exclusion list limit out of bounds".to_string(),
+        ));
+    }
+    if payload.items.len() as u32 > payload.limit {
+        return Err(BackendClientError::InvalidResponse(
+            "scope exclusion list returned more items than requested limit".to_string(),
+        ));
+    }
+    for item in &payload.items {
+        validate_uuid_field(&item.id, "id")?;
+        validate_uuid_field(&item.engagement_id, "engagement_id")?;
+        if !item
+            .engagement_id
+            .eq_ignore_ascii_case(expected_engagement_id.as_str())
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "scope exclusion engagement_id did not match requested engagement".to_string(),
+            ));
+        }
+        validate_non_empty(&item.canonical_value, "canonical_value")?;
+        validate_non_empty(&item.created_at, "created_at")?;
+        validate_non_empty(&item.updated_at, "updated_at")?;
+    }
+    Ok(payload)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyCheckpointKind {
+    AssessmentCreate,
+    PreExecution,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackendPolicyEvaluationRequestPayload {
+    pub target_id: Option<String>,
+    pub checkpoint: PolicyCheckpointKind,
+    pub require_target: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendPolicyDecisionPayload {
+    pub decision_id: String,
+    pub outcome: String,
+    pub allows_execution: bool,
+    pub engagement_id: String,
+    pub target_id: Option<String>,
+    pub assessment_id: Option<String>,
+    pub checkpoint: PolicyCheckpointKind,
+    pub evaluated_at: String,
+    pub policy_version: String,
+    pub reason_codes: Vec<String>,
+    pub explanation: String,
+    pub matched_authorization_ids: Vec<String>,
+    pub retryable: bool,
+    pub scope_status: Option<String>,
+    pub address_tier: Option<String>,
+    pub address_category: Option<String>,
+    pub dns_verified: bool,
+    pub matcher_version: Option<String>,
+    pub classifier_version: Option<String>,
+}
+
+pub fn validate_policy_decision_payload(
+    payload: BackendPolicyDecisionPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendPolicyDecisionPayload, BackendClientError> {
+    if payload.allows_execution {
+        return Err(BackendClientError::InvalidResponse(
+            "Backend policy decision violated allows_execution=false invariant.".to_string(),
+        ));
+    }
+    if !matches!(
+        payload.outcome.as_str(),
+        "allow" | "deny" | "indeterminate"
+    ) {
+        return Err(BackendClientError::InvalidResponse(
+            "policy decision contained invalid outcome".to_string(),
+        ));
+    }
+    validate_uuid_field(&payload.decision_id, "decision_id")?;
+    validate_uuid_field(&payload.engagement_id, "engagement_id")?;
+    if !payload
+        .engagement_id
+        .eq_ignore_ascii_case(expected_engagement_id.as_str())
+    {
+        return Err(BackendClientError::InvalidResponse(
+            "policy decision engagement_id did not match requested engagement".to_string(),
+        ));
+    }
+    if let Some(ref tid) = payload.target_id {
+        validate_uuid_field(tid, "target_id")?;
+    }
+    if let Some(ref aid) = payload.assessment_id {
+        validate_uuid_field(aid, "assessment_id")?;
+    }
+    for auth_id in &payload.matched_authorization_ids {
+        validate_uuid_field(auth_id, "matched_authorization_id")?;
+    }
+    validate_non_empty(&payload.evaluated_at, "evaluated_at")?;
+    validate_non_empty(&payload.policy_version, "policy_version")?;
+    Ok(payload)
+}
+

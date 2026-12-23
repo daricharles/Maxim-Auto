@@ -13,9 +13,11 @@ use crate::backend::engagements::{
     deserialize_double_option, BackendAuthorizationCreatePayload, BackendAuthorizationPayload,
     BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload, BackendEngagementPayload,
     BackendEngagementPolicySettingsPayload, BackendEngagementPolicySettingsUpdatePayload,
-    BackendEngagementUpdatePayload, BackendTargetCreatePayload, BackendTargetPayload,
+    BackendEngagementUpdatePayload, BackendPolicyDecisionPayload,
+    BackendPolicyEvaluationRequestPayload, BackendScopeExclusionListPayload,
+    BackendScopeExclusionPayload, BackendTargetCreatePayload, BackendTargetPayload,
     BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery, PaginationQuery,
-    RedirectPolicy, TargetType, ValidatedUuid,
+    PolicyCheckpointKind, RedirectPolicy, TargetType, ValidatedUuid,
 };
 use crate::ipc::commands::IpcError;
 use serde::{Deserialize, Serialize};
@@ -628,6 +630,189 @@ pub async fn update_engagement_policy_settings(
     resolve_update_engagement_policy_settings(client.inner(), request).await
 }
 
+// ---------------------------------------------------------------------------
+// Scope Exclusions & Deterministic Policy Pre-check IPC
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListScopeExclusionsRequest {
+    pub engagement_id: String,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeExclusionDto {
+    pub id: String,
+    pub engagement_id: String,
+    pub exclusion_type: TargetType,
+    pub submitted_value: String,
+    pub canonical_value: String,
+    pub include_subdomains: bool,
+    pub description: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<BackendScopeExclusionPayload> for ScopeExclusionDto {
+    fn from(v: BackendScopeExclusionPayload) -> Self {
+        Self {
+            id: v.id,
+            engagement_id: v.engagement_id,
+            exclusion_type: v.exclusion_type,
+            submitted_value: v.submitted_value,
+            canonical_value: v.canonical_value,
+            include_subdomains: v.include_subdomains,
+            description: v.description,
+            created_at: v.created_at,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeExclusionListResponse {
+    pub items: Vec<ScopeExclusionDto>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl From<BackendScopeExclusionListPayload> for ScopeExclusionListResponse {
+    fn from(v: BackendScopeExclusionListPayload) -> Self {
+        Self {
+            items: v.items.into_iter().map(ScopeExclusionDto::from).collect(),
+            total: v.total,
+            limit: v.limit,
+            offset: v.offset,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EvaluateEngagementPolicyRequest {
+    pub engagement_id: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub checkpoint: Option<PolicyCheckpointKind>,
+    #[serde(default)]
+    pub require_target: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyDecisionDto {
+    pub decision_id: String,
+    pub outcome: String,
+    pub allows_execution: bool,
+    pub engagement_id: String,
+    pub target_id: Option<String>,
+    pub assessment_id: Option<String>,
+    pub checkpoint: PolicyCheckpointKind,
+    pub evaluated_at: String,
+    pub policy_version: String,
+    pub reason_codes: Vec<String>,
+    pub explanation: String,
+    pub matched_authorization_ids: Vec<String>,
+    pub retryable: bool,
+    pub scope_status: Option<String>,
+    pub address_tier: Option<String>,
+    pub address_category: Option<String>,
+    pub dns_verified: bool,
+    pub matcher_version: Option<String>,
+    pub classifier_version: Option<String>,
+}
+
+impl From<BackendPolicyDecisionPayload> for PolicyDecisionDto {
+    fn from(v: BackendPolicyDecisionPayload) -> Self {
+        Self {
+            decision_id: v.decision_id,
+            outcome: v.outcome,
+            allows_execution: v.allows_execution,
+            engagement_id: v.engagement_id,
+            target_id: v.target_id,
+            assessment_id: v.assessment_id,
+            checkpoint: v.checkpoint,
+            evaluated_at: v.evaluated_at,
+            policy_version: v.policy_version,
+            reason_codes: v.reason_codes,
+            explanation: v.explanation,
+            matched_authorization_ids: v.matched_authorization_ids,
+            retryable: v.retryable,
+            scope_status: v.scope_status,
+            address_tier: v.address_tier,
+            address_category: v.address_category,
+            dns_verified: v.dns_verified,
+            matcher_version: v.matcher_version,
+            classifier_version: v.classifier_version,
+        }
+    }
+}
+
+pub async fn resolve_list_scope_exclusions(
+    client: &BackendApiClient,
+    request: ListScopeExclusionsRequest,
+) -> Result<ScopeExclusionListResponse, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let query = PaginationQuery::validate(request.limit, request.offset).map_err(IpcError::from)?;
+    let resp = client
+        .list_scope_exclusions(engagement_id, query)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_evaluate_engagement_policy(
+    client: &BackendApiClient,
+    request: EvaluateEngagementPolicyRequest,
+) -> Result<PolicyDecisionDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let target_id = match request.target_id {
+        Some(ref raw) => Some(
+            ValidatedUuid::parse(raw)
+                .map_err(IpcError::from)?
+                .as_str()
+                .to_string(),
+        ),
+        None => None,
+    };
+    let payload = BackendPolicyEvaluationRequestPayload {
+        target_id,
+        checkpoint: request
+            .checkpoint
+            .unwrap_or(PolicyCheckpointKind::AssessmentCreate),
+        require_target: request.require_target.unwrap_or(true),
+    };
+    let resp = client
+        .evaluate_engagement_policy(engagement_id, &payload)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+#[tauri::command]
+pub async fn list_scope_exclusions(
+    client: State<'_, BackendApiClient>,
+    request: ListScopeExclusionsRequest,
+) -> Result<ScopeExclusionListResponse, IpcError> {
+    resolve_list_scope_exclusions(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn evaluate_engagement_policy(
+    client: State<'_, BackendApiClient>,
+    request: EvaluateEngagementPolicyRequest,
+) -> Result<PolicyDecisionDto, IpcError> {
+    resolve_evaluate_engagement_policy(client.inner(), request).await
+}
+
 #[cfg(test)]
 mod policy_settings_tests {
     use super::*;
@@ -852,5 +1037,63 @@ mod policy_settings_tests {
 
         server.await.expect("server join");
         let _ = mgr.shutdown();
+    }
+
+    #[test]
+    fn policy_and_exclusion_requests_reject_unknown_fields() {
+        let bad_excl: Result<ListScopeExclusionsRequest, _> = serde_json::from_str(
+            r#"{"engagementId":"11111111-1111-4111-8111-111111111111","extra":1}"#,
+        );
+        assert!(bad_excl.is_err());
+
+        let bad_eval: Result<EvaluateEngagementPolicyRequest, _> = serde_json::from_str(
+            r#"{"engagementId":"11111111-1111-4111-8111-111111111111","allowsExecution":true}"#,
+        );
+        assert!(bad_eval.is_err());
+    }
+
+    #[tokio::test]
+    async fn policy_evaluate_rejects_invalid_target_uuid_before_http() {
+        let (mgr, client, _tok) = running_client(1);
+        let err = resolve_evaluate_engagement_policy(
+            &client,
+            EvaluateEngagementPolicyRequest {
+                engagement_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                target_id: Some("not-a-uuid".to_string()),
+                checkpoint: Some(PolicyCheckpointKind::AssessmentCreate),
+                require_target: Some(true),
+            },
+        )
+        .await
+        .expect_err("invalid target uuid must fail");
+        assert_eq!(err.code, IpcErrorCode::InvalidRequest);
+        let _ = mgr.shutdown();
+    }
+
+    #[test]
+    fn policy_decision_validator_rejects_allows_execution_true() {
+        let eng_id = ValidatedUuid::parse("11111111-1111-4111-8111-111111111111").unwrap();
+        let bad = BackendPolicyDecisionPayload {
+            decision_id: "22222222-2222-4222-8222-222222222222".to_string(),
+            outcome: "allow".to_string(),
+            allows_execution: true,
+            engagement_id: eng_id.as_str().to_string(),
+            target_id: None,
+            assessment_id: None,
+            checkpoint: PolicyCheckpointKind::AssessmentCreate,
+            evaluated_at: "2026-12-23T14:00:00Z".to_string(),
+            policy_version: "1.0".to_string(),
+            reason_codes: vec!["SCOPE_MATCHED_OFFLINE".to_string()],
+            explanation: "test".to_string(),
+            matched_authorization_ids: vec![],
+            retryable: false,
+            scope_status: None,
+            address_tier: None,
+            address_category: None,
+            dns_verified: false,
+            matcher_version: None,
+            classifier_version: None,
+        };
+        assert!(crate::backend::engagements::validate_policy_decision_payload(bad, &eng_id).is_err());
     }
 }
