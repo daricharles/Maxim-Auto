@@ -12,6 +12,7 @@ from app.api.deps import (
     get_execution_repository,
     get_execution_service,
     get_finding_repository,
+    get_runtime_factory,
     get_scanner_registry,
     require_api_token,
     require_work_allowed,
@@ -25,6 +26,7 @@ from app.domain.execution_adapters import (
     MockExecutionAdapter,
     ShannonExecutionAdapter,
 )
+from app.domain.runtime import RuntimeKind
 from app.domain.scanners import ClosedScannerRegistry
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
 from app.repositories.finding_repository import (
@@ -43,9 +45,8 @@ from app.schemas.executions import (
     FindingListResponse,
     FindingRead,
 )
-from app.services.docker_runtime import DockerCliRuntime
-from app.services.environment_manager.docker_builder import IsolatedDockerBuilder
 from app.services.execution_service import ExecutionService
+from app.services.runtime_factory import ContainerRuntimeFactory
 
 router = APIRouter(
     tags=["executions"],
@@ -91,30 +92,49 @@ async def prepare_execution(
 )
 async def list_execution_adapters(
     settings: Settings = Depends(get_app_settings),
+    runtime_factory: ContainerRuntimeFactory = Depends(get_runtime_factory),
 ) -> ExecutionAdapterListResponse:
     registry = ExecutionAdapterRegistry()
-    builder = IsolatedDockerBuilder(
+    builder = runtime_factory.builder(
         allow_rootful_constrained_build=settings.allow_rootful_constrained_build,
     )
     isolation_mode, isolation_note = await builder.detect_isolation_mode()
-    rootless_available = isolation_mode is BuilderIsolationMode.ROOTLESS_DOCKER
-    docker_runtime = DockerCliRuntime()
+    rootless_available = (
+        runtime_factory.selected is RuntimeKind.ROOTLESS
+        and isolation_mode is BuilderIsolationMode.ROOTLESS_DOCKER
+    )
+    docker_runtime = runtime_factory.runtime()
 
     items: list[ExecutionAdapterReadinessRead] = []
     for cap in registry.list_capabilities():
         adapter = registry.resolve(tool_id=cap.tool_id, tool_version=cap.tool_version)
-        if isinstance(adapter, MockExecutionAdapter):
-            image_ref = adapter.inner_scanner.profile.image_ref
-        elif isinstance(adapter, ShannonExecutionAdapter):
-            image_ref = SHANNON_DEFAULT_IMAGE
+        if isolation_mode is BuilderIsolationMode.UNAVAILABLE:
+            ready = False
+            reason_code = "RUNTIME_UNAVAILABLE"
+            detail = isolation_note
         else:
-            image_ref = cap.tool_id
-        image_present = await docker_runtime.image_exists(image_ref)
-        readiness = adapter.verify_readiness(
-            image_ref=image_ref,
-            image_present=image_present,
-            rootless_available=rootless_available,
-        )
+            if isinstance(adapter, MockExecutionAdapter):
+                image_ref = adapter.inner_scanner.profile.image_ref
+            elif isinstance(adapter, ShannonExecutionAdapter):
+                image_ref = SHANNON_DEFAULT_IMAGE
+            else:
+                image_ref = cap.tool_id
+            image_present = await docker_runtime.image_exists(image_ref)
+            readiness = adapter.verify_readiness(
+                image_ref=image_ref,
+                image_present=image_present,
+                rootless_available=rootless_available,
+            )
+            ready = readiness.ready
+            reason_code = readiness.reason_code
+            detail = readiness.detail
+            if not cap.is_simulated and ready:
+                ready = False
+                reason_code = "RUNTIME_NOT_IMPLEMENTED"
+                detail = (
+                    f"Adapter '{cap.tool_id}' runtime execution is not yet enabled "
+                    "in the execution worker."
+                )
         items.append(
             ExecutionAdapterReadinessRead(
                 tool_id=cap.tool_id,
@@ -130,9 +150,9 @@ async def list_execution_adapters(
                 is_simulated=cap.is_simulated,
                 default_timeout_seconds=cap.resource_limits.default_timeout_seconds,
                 max_timeout_seconds=cap.resource_limits.max_timeout_seconds,
-                ready=readiness.ready,
-                readiness_reason_code=readiness.reason_code,
-                readiness_detail=readiness.detail,
+                ready=ready,
+                readiness_reason_code=reason_code,
+                readiness_detail=detail,
             )
         )
 
@@ -152,7 +172,7 @@ async def get_execution(
     execution_id: UUID,
     repo: SQLAlchemyExecutionRepository = Depends(get_execution_repository),
 ) -> ExecutionRead:
-    record = await repo.get_by_id(str(execution_id))
+    record = await repo.get_visible_by_id(str(execution_id))
     if record is None:
         raise NotFoundError("Execution not found.")
     return ExecutionRead.from_domain(record)
@@ -170,7 +190,8 @@ async def list_execution_findings(
     exec_repo: SQLAlchemyExecutionRepository = Depends(get_execution_repository),
     finding_repo: SQLAlchemyFindingRepository = Depends(get_finding_repository),
 ) -> FindingListResponse:
-    if await exec_repo.get_by_id(str(execution_id)) is None:
+    execution = await exec_repo.get_visible_by_id(str(execution_id))
+    if execution is None:
         raise NotFoundError("Execution not found.")
     items, total = await finding_repo.list_by_execution(
         str(execution_id), limit=limit, offset=offset
@@ -195,7 +216,7 @@ async def list_execution_evidence(
     exec_repo: SQLAlchemyExecutionRepository = Depends(get_execution_repository),
     evidence_repo: SQLAlchemyEvidenceRepository = Depends(get_evidence_repository),
 ) -> EvidenceListResponse:
-    if await exec_repo.get_by_id(str(execution_id)) is None:
+    if await exec_repo.get_visible_by_id(str(execution_id)) is None:
         raise NotFoundError("Execution not found.")
     items, total = await evidence_repo.list_by_execution(
         str(execution_id), limit=limit, offset=offset
@@ -222,5 +243,6 @@ async def cancel_execution(
         execution_id=str(execution_id),
         reason=payload.reason,
         source="desktop_api",
+        require_visible_assessment=True,
     )
     return ExecutionRead.from_domain(record)

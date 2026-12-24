@@ -7,10 +7,45 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import type { ExecutionDto, FindingDto } from '../types/ipc';
+import { IPC_ERROR_CODES } from './ipcErrorCodes';
+import type { ExecutionDto, FindingDto, IpcErrorCode } from '../types/ipc';
+
+const VALID_IPC_ERROR_CODES: ReadonlySet<string> = new Set<IpcErrorCode>(IPC_ERROR_CODES);
 
 function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export class RunsIpcError extends Error {
+  readonly code: IpcErrorCode;
+
+  constructor(code: IpcErrorCode, message: string) {
+    super(message);
+    this.name = 'RunsIpcError';
+    this.code = code;
+  }
+}
+
+function normalizeRunsError(err: unknown, fallback: string): RunsIpcError {
+  if (err instanceof RunsIpcError) {
+    return err;
+  }
+  if (typeof err === 'object' && err !== null) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.code === 'string' && typeof rec.message === 'string' && rec.message.trim()) {
+      const code = VALID_IPC_ERROR_CODES.has(rec.code)
+        ? (rec.code as IpcErrorCode)
+        : 'unexpected_status';
+      return new RunsIpcError(code, rec.message);
+    }
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return new RunsIpcError('unexpected_status', rec.message);
+    }
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return new RunsIpcError('unexpected_status', err);
+  }
+  return new RunsIpcError('backend_unavailable', fallback);
 }
 
 export type RunExecutionMode = 'sequential' | 'controlled_parallel';
@@ -84,16 +119,23 @@ export async function createAssessmentRun(params: {
   maxConcurrency?: number;
 }): Promise<AssessmentRunDetailDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Multi-tool runs require the CyberSentinelAI desktop runtime.');
+    throw new RunsIpcError(
+      'backend_unavailable',
+      'Multi-tool runs require the CyberSentinelAI desktop runtime.',
+    );
   }
-  return invoke<AssessmentRunDetailDto>('create_assessment_run', {
-    request: {
-      assessmentId: params.assessmentId,
-      toolSlots: params.toolSlots,
-      executionMode: params.executionMode ?? 'sequential',
-      maxConcurrency: params.maxConcurrency ?? 1,
-    },
-  });
+  try {
+    return await invoke<AssessmentRunDetailDto>('create_assessment_run', {
+      request: {
+        assessmentId: params.assessmentId,
+        toolSlots: params.toolSlots,
+        executionMode: params.executionMode ?? 'sequential',
+        maxConcurrency: params.maxConcurrency ?? 1,
+      },
+    });
+  } catch (err) {
+    throw normalizeRunsError(err, 'Unable to queue multi-tool run (Checkpoint B).');
+  }
 }
 
 export async function listAssessmentRuns(
@@ -104,18 +146,29 @@ export async function listAssessmentRuns(
   if (!isTauriRuntime()) {
     return { items: [], total: 0, limit, offset };
   }
-  return invoke<AssessmentRunListDto>('list_assessment_runs', {
-    request: { assessmentId, limit, offset },
-  });
+  try {
+    return await invoke<AssessmentRunListDto>('list_assessment_runs', {
+      request: { assessmentId, limit, offset },
+    });
+  } catch (err) {
+    throw normalizeRunsError(err, 'Unable to load multi-tool runs.');
+  }
 }
 
 export async function getAssessmentRun(runId: string): Promise<AssessmentRunDetailDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Multi-tool runs require the CyberSentinelAI desktop runtime.');
+    throw new RunsIpcError(
+      'backend_unavailable',
+      'Multi-tool runs require the CyberSentinelAI desktop runtime.',
+    );
   }
-  return invoke<AssessmentRunDetailDto>('get_assessment_run', {
-    request: { runId },
-  });
+  try {
+    return await invoke<AssessmentRunDetailDto>('get_assessment_run', {
+      request: { runId },
+    });
+  } catch (err) {
+    throw normalizeRunsError(err, 'Unable to load multi-tool run details.');
+  }
 }
 
 export async function cancelAssessmentRun(
@@ -123,11 +176,18 @@ export async function cancelAssessmentRun(
   reason: string,
 ): Promise<AssessmentRunDetailDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Multi-tool runs require the CyberSentinelAI desktop runtime.');
+    throw new RunsIpcError(
+      'backend_unavailable',
+      'Multi-tool runs require the CyberSentinelAI desktop runtime.',
+    );
   }
-  return invoke<AssessmentRunDetailDto>('cancel_assessment_run', {
-    request: { runId, reason },
-  });
+  try {
+    return await invoke<AssessmentRunDetailDto>('cancel_assessment_run', {
+      request: { runId, reason },
+    });
+  } catch (err) {
+    throw normalizeRunsError(err, 'Unable to cancel multi-tool run.');
+  }
 }
 
 export async function cancelRunChildExecution(
@@ -136,18 +196,29 @@ export async function cancelRunChildExecution(
   reason: string,
 ): Promise<AssessmentRunDetailDto> {
   if (!isTauriRuntime()) {
-    throw new Error('Multi-tool runs require the CyberSentinelAI desktop runtime.');
+    throw new RunsIpcError(
+      'backend_unavailable',
+      'Multi-tool runs require the CyberSentinelAI desktop runtime.',
+    );
   }
-  return invoke<AssessmentRunDetailDto>('cancel_run_child_execution', {
-    request: { runId, executionId, reason },
-  });
+  try {
+    return await invoke<AssessmentRunDetailDto>('cancel_run_child_execution', {
+      request: { runId, executionId, reason },
+    });
+  } catch (err) {
+    throw normalizeRunsError(err, 'Unable to cancel child execution.');
+  }
 }
 
 export async function listRunFindings(runId: string): Promise<RunFindingsDto> {
   if (!isTauriRuntime()) {
     return { runId, items: [], total: 0, overlapGroups: {} };
   }
-  return invoke<RunFindingsDto>('list_run_findings', {
-    request: { runId },
-  });
+  try {
+    return await invoke<RunFindingsDto>('list_run_findings', {
+      request: { runId },
+    });
+  } catch (err) {
+    throw normalizeRunsError(err, 'Unable to load run findings.');
+  }
 }

@@ -585,7 +585,6 @@ pub fn validate_engagement_payload(
     Ok(payload)
 }
 
-
 pub fn validate_engagement_list_payload(
     payload: BackendEngagementListPayload,
 ) -> Result<BackendEngagementListPayload, BackendClientError> {
@@ -604,7 +603,6 @@ pub fn validate_engagement_list_payload(
     }
     Ok(payload)
 }
-
 
 pub fn validate_target_payload(
     payload: BackendTargetPayload,
@@ -626,7 +624,6 @@ pub fn validate_target_payload(
     validate_non_empty(&payload.updated_at, "updated_at")?;
     Ok(payload)
 }
-
 
 pub fn validate_target_list_payload(
     payload: BackendTargetListPayload,
@@ -658,7 +655,6 @@ pub fn validate_target_list_payload(
     Ok(payload)
 }
 
-
 pub fn validate_authorization_payload(
     payload: BackendAuthorizationPayload,
     expected_engagement_id: &ValidatedUuid,
@@ -677,7 +673,6 @@ pub fn validate_authorization_payload(
     validate_non_empty(&payload.updated_at, "updated_at")?;
     Ok(payload)
 }
-
 
 pub fn validate_authorization_list_payload(
     payload: BackendAuthorizationListPayload,
@@ -706,8 +701,6 @@ pub fn validate_authorization_list_payload(
     }
     Ok(payload)
 }
-
-
 
 // ---------------------------------------------------------------------------
 // Engagement Policy Settings (allow_private_targets & redirect_policy)
@@ -874,19 +867,31 @@ pub struct BackendPolicyDecisionPayload {
 pub fn validate_policy_decision_payload(
     payload: BackendPolicyDecisionPayload,
     expected_engagement_id: &ValidatedUuid,
+    expected_target_id: Option<&ValidatedUuid>,
+    expected_checkpoint: PolicyCheckpointKind,
 ) -> Result<BackendPolicyDecisionPayload, BackendClientError> {
     if payload.allows_execution {
         return Err(BackendClientError::InvalidResponse(
             "Backend policy decision violated allows_execution=false invariant.".to_string(),
         ));
     }
-    if !matches!(
-        payload.outcome.as_str(),
-        "allow" | "deny" | "indeterminate"
-    ) {
+    if !matches!(payload.outcome.as_str(), "allow" | "deny" | "indeterminate") {
         return Err(BackendClientError::InvalidResponse(
             "policy decision contained invalid outcome".to_string(),
         ));
+    }
+    if payload.checkpoint != expected_checkpoint {
+        return Err(BackendClientError::InvalidResponse(
+            "policy decision checkpoint did not match requested checkpoint".to_string(),
+        ));
+    }
+    if payload.reason_codes.is_empty() {
+        return Err(BackendClientError::InvalidResponse(
+            "policy decision must include at least one reason code".to_string(),
+        ));
+    }
+    for code in &payload.reason_codes {
+        validate_non_empty(code, "reason_code")?;
     }
     validate_uuid_field(&payload.decision_id, "decision_id")?;
     validate_uuid_field(&payload.engagement_id, "engagement_id")?;
@@ -901,6 +906,23 @@ pub fn validate_policy_decision_payload(
     if let Some(ref tid) = payload.target_id {
         validate_uuid_field(tid, "target_id")?;
     }
+    if let Some(expected_tid) = expected_target_id {
+        match payload.target_id {
+            Some(ref actual_tid) => {
+                if !actual_tid.eq_ignore_ascii_case(expected_tid.as_str()) {
+                    return Err(BackendClientError::InvalidResponse(
+                        "policy decision target_id did not match requested target".to_string(),
+                    ));
+                }
+            }
+            None if payload.outcome == "allow" => {
+                return Err(BackendClientError::InvalidResponse(
+                    "allow policy decision omitted requested target_id".to_string(),
+                ));
+            }
+            None => {}
+        }
+    }
     if let Some(ref aid) = payload.assessment_id {
         validate_uuid_field(aid, "assessment_id")?;
     }
@@ -911,4 +933,3 @@ pub fn validate_policy_decision_payload(
     validate_non_empty(&payload.policy_version, "policy_version")?;
     Ok(payload)
 }
-

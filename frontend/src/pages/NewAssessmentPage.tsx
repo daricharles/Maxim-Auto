@@ -125,13 +125,18 @@ export function NewAssessmentPage({
   const [engagementsReloadNonce, setEngagementsReloadNonce] = useState(0);
   const [selectedEngagementId, setSelectedEngagementId] = useState('');
 
-  const [targets, setTargets] = useState<TargetDto[]>([]);
-  const [targetsTotal, setTargetsTotal] = useState(0);
-  const [targetsTruncated, setTargetsTruncated] = useState(false);
-  const [targetsLoading, setTargetsLoading] = useState(false);
-  const [targetsError, setTargetsError] = useState<IpcError | null>(null);
+  const [targetsState, setTargetsState] = useState<{
+    engagementId: string;
+    items: TargetDto[];
+    total: number;
+    truncated: boolean;
+    error: IpcError | null;
+  }>({ engagementId: '', items: [], total: 0, truncated: false, error: null });
   const [targetsReloadNonce, setTargetsReloadNonce] = useState(0);
-  const [selectedTargetId, setSelectedTargetId] = useState('');
+  const [selectedTargetState, setSelectedTargetState] = useState<{
+    engagementId: string;
+    targetId: string;
+  }>({ engagementId: '', targetId: '' });
 
   const [createEngagementOpen, setCreateEngagementOpen] = useState(false);
   const [isCreatingEngagement, setIsCreatingEngagement] = useState(false);
@@ -142,22 +147,28 @@ export function NewAssessmentPage({
   const [isCreatingTarget, setIsCreatingTarget] = useState(false);
 
   // Step 2: Authorizations, Scope Exclusions & Offline Policy Pre-check
-  const [authorizations, setAuthorizations] = useState<AuthorizationDto[]>([]);
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authState, setAuthState] = useState<{
+    engagementId: string;
+    items: AuthorizationDto[];
+    error: string | null;
+  }>({ engagementId: '', items: [], error: null });
   const [authReloadNonce, setAuthReloadNonce] = useState(0);
   const [createAuthOpen, setCreateAuthOpen] = useState(false);
   const [isCreatingAuth, setIsCreatingAuth] = useState(false);
 
-  const [exclusions, setExclusions] = useState<ScopeExclusionDto[]>([]);
-  const [exclusionsTotal, setExclusionsTotal] = useState(0);
-  const [exclusionsLoading, setExclusionsLoading] = useState(false);
-  const [exclusionsError, setExclusionsError] = useState<string | null>(null);
+  const [exclusionsState, setExclusionsState] = useState<{
+    engagementId: string;
+    items: ScopeExclusionDto[];
+    total: number;
+    error: string | null;
+  }>({ engagementId: '', items: [], total: 0, error: null });
   const [exclusionsReloadNonce, setExclusionsReloadNonce] = useState(0);
 
-  const [policyDecision, setPolicyDecision] = useState<PolicyDecisionDto | null>(null);
-  const [policyLoading, setPolicyLoading] = useState(false);
-  const [policyError, setPolicyError] = useState<string | null>(null);
+  const [policyState, setPolicyState] = useState<{
+    key: string;
+    decision: PolicyDecisionDto | null;
+    error: string | null;
+  }>({ key: '', decision: null, error: null });
   const [policyReloadNonce, setPolicyReloadNonce] = useState(0);
 
   // Step 3: Execution Adapters & Tool Library
@@ -193,15 +204,20 @@ export function NewAssessmentPage({
     () => engagements.find((e) => e.id === selectedEngagementId) ?? null,
     [engagements, selectedEngagementId],
   );
+  const targetsMatchEngagement =
+    Boolean(selectedEngagementId) && targetsState.engagementId === selectedEngagementId;
   const activeTargets = useMemo(
-    () => (selectedEngagementId ? targets : []),
-    [selectedEngagementId, targets],
+    () => (targetsMatchEngagement ? targetsState.items : []),
+    [targetsMatchEngagement, targetsState.items],
   );
-  const activeTargetsTotal = selectedEngagementId ? targetsTotal : 0;
-  const activeTargetsTruncated = selectedEngagementId ? targetsTruncated : false;
-  const activeTargetsError = selectedEngagementId ? targetsError : null;
-  const activeTargetsLoading = selectedEngagementId ? targetsLoading : false;
-  const activeSelectedTargetId = selectedEngagementId ? selectedTargetId : '';
+  const activeTargetsTotal = targetsMatchEngagement ? targetsState.total : 0;
+  const activeTargetsTruncated = targetsMatchEngagement ? targetsState.truncated : false;
+  const activeTargetsError = targetsMatchEngagement ? targetsState.error : null;
+  const activeTargetsLoading = Boolean(selectedEngagementId) && !targetsMatchEngagement;
+  const activeSelectedTargetId =
+    selectedEngagementId && selectedTargetState.engagementId === selectedEngagementId
+      ? selectedTargetState.targetId
+      : '';
   const selectedTarget = useMemo(
     () => activeTargets.find((t) => t.id === activeSelectedTargetId) ?? null,
     [activeTargets, activeSelectedTargetId],
@@ -209,22 +225,34 @@ export function NewAssessmentPage({
   const assessmentName = nameTouched
     ? customAssessmentName
     : suggestAssessmentName(selectedEngagement, selectedTarget);
+
+  const authMatchEngagement =
+    Boolean(selectedEngagementId) && authState.engagementId === selectedEngagementId;
   const activeAuthorizations = useMemo(
-    () => (selectedEngagementId ? authorizations : []),
-    [selectedEngagementId, authorizations],
+    () => (authMatchEngagement ? authState.items : []),
+    [authMatchEngagement, authState.items],
   );
-  const activeAuthLoading = selectedEngagementId ? authLoading : false;
-  const activeAuthError = selectedEngagementId ? authError : null;
-  const activeExclusions = selectedEngagementId ? exclusions : [];
-  const activeExclusionsTotal = selectedEngagementId ? exclusionsTotal : 0;
-  const activeExclusionsLoading = selectedEngagementId ? exclusionsLoading : false;
-  const activeExclusionsError = selectedEngagementId ? exclusionsError : null;
-  const activePolicyDecision =
-    selectedEngagementId && activeSelectedTargetId ? policyDecision : null;
-  const activePolicyLoading =
-    selectedEngagementId && activeSelectedTargetId ? policyLoading : false;
-  const activePolicyError =
-    selectedEngagementId && activeSelectedTargetId ? policyError : null;
+  const activeAuthLoading = Boolean(selectedEngagementId) && !authMatchEngagement;
+  const activeAuthError = authMatchEngagement ? authState.error : null;
+
+  const exclusionsMatchEngagement =
+    Boolean(selectedEngagementId) && exclusionsState.engagementId === selectedEngagementId;
+  const activeExclusions = useMemo(
+    () => (exclusionsMatchEngagement ? exclusionsState.items : []),
+    [exclusionsMatchEngagement, exclusionsState.items],
+  );
+  const activeExclusionsTotal = exclusionsMatchEngagement ? exclusionsState.total : 0;
+  const activeExclusionsLoading = Boolean(selectedEngagementId) && !exclusionsMatchEngagement;
+  const activeExclusionsError = exclusionsMatchEngagement ? exclusionsState.error : null;
+
+  const currentPolicyKey =
+    selectedEngagementId && activeSelectedTargetId
+      ? `${selectedEngagementId}:${activeSelectedTargetId}`
+      : '';
+  const policyMatchCurrent = Boolean(currentPolicyKey) && policyState.key === currentPolicyKey;
+  const activePolicyDecision = policyMatchCurrent ? policyState.decision : null;
+  const activePolicyLoading = Boolean(currentPolicyKey) && !policyMatchCurrent;
+  const activePolicyError = policyMatchCurrent ? policyState.error : null;
 
   // Load all engagements
   useEffect(() => {
@@ -263,21 +291,32 @@ export function NewAssessmentPage({
       (res) => {
         if (!active || seq !== targetsSeqRef.current) return;
         if (res.ok) {
-          setTargets(res.items);
-          setTargetsTotal(res.total);
-          setTargetsTruncated(res.truncated);
-          setTargetsError(null);
-          setSelectedTargetId((prev) =>
-            prev && res.items.some((t) => t.id === prev) ? prev : (res.items[0]?.id ?? ''),
-          );
+          setTargetsState({
+            engagementId: selectedEngagementId,
+            items: res.items,
+            total: res.total,
+            truncated: res.truncated,
+            error: null,
+          });
+          setSelectedTargetState((prev) => {
+            const preserved =
+              prev.engagementId === selectedEngagementId &&
+              prev.targetId &&
+              res.items.some((t) => t.id === prev.targetId)
+                ? prev.targetId
+                : (res.items[0]?.id ?? '');
+            return { engagementId: selectedEngagementId, targetId: preserved };
+          });
         } else {
-          setTargets([]);
-          setTargetsTotal(0);
-          setTargetsTruncated(false);
-          setTargetsError(res.error);
-          setSelectedTargetId('');
+          setTargetsState({
+            engagementId: selectedEngagementId,
+            items: [],
+            total: 0,
+            truncated: false,
+            error: res.error,
+          });
+          setSelectedTargetState({ engagementId: selectedEngagementId, targetId: '' });
         }
-        setTargetsLoading(false);
       },
     );
     return () => {
@@ -296,13 +335,18 @@ export function NewAssessmentPage({
       .then((res) => {
         if (!active) return;
         if (res.ok) {
-          setAuthorizations(res.data.items);
-          setAuthError(null);
+          setAuthState({
+            engagementId: selectedEngagementId,
+            items: res.data.items,
+            error: null,
+          });
         } else {
-          setAuthorizations([]);
-          setAuthError(res.error.message);
+          setAuthState({
+            engagementId: selectedEngagementId,
+            items: [],
+            error: res.error.message,
+          });
         }
-        setAuthLoading(false);
       });
     return () => {
       active = false;
@@ -318,21 +362,24 @@ export function NewAssessmentPage({
     void listScopeExclusions({ engagementId: selectedEngagementId, limit: 100, offset: 0 })
       .then((res) => {
         if (!active) return;
-        setExclusions(res.items);
-        setExclusionsTotal(res.total);
-        setExclusionsError(null);
-        setExclusionsLoading(false);
+        setExclusionsState({
+          engagementId: selectedEngagementId,
+          items: res.items,
+          total: res.total,
+          error: null,
+        });
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setExclusions([]);
-        setExclusionsTotal(0);
-        setExclusionsError(
-          err instanceof PolicySettingsIpcError
-            ? err.message
-            : 'Unable to load scope exclusions.',
-        );
-        setExclusionsLoading(false);
+        setExclusionsState({
+          engagementId: selectedEngagementId,
+          items: [],
+          total: 0,
+          error:
+            err instanceof PolicySettingsIpcError
+              ? err.message
+              : 'Unable to load scope exclusions.',
+        });
       });
     return () => {
       active = false;
@@ -341,10 +388,11 @@ export function NewAssessmentPage({
 
   // Live deterministic offline policy pre-check
   useEffect(() => {
-    if (!selectedEngagementId || !activeSelectedTargetId) {
+    if (!selectedEngagementId || !activeSelectedTargetId || !currentPolicyKey) {
       return;
     }
     const seq = ++policySeqRef.current;
+    const requestKey = currentPolicyKey;
     let active = true;
     void evaluateEngagementPolicy({
       engagementId: selectedEngagementId,
@@ -354,24 +402,23 @@ export function NewAssessmentPage({
     })
       .then((decision) => {
         if (!active || seq !== policySeqRef.current) return;
-        setPolicyDecision(decision);
-        setPolicyError(null);
-        setPolicyLoading(false);
+        setPolicyState({ key: requestKey, decision, error: null });
       })
       .catch((err: unknown) => {
         if (!active || seq !== policySeqRef.current) return;
-        setPolicyDecision(null);
-        setPolicyError(
-          err instanceof PolicySettingsIpcError
-            ? err.message
-            : 'Unable to evaluate offline policy pre-check.',
-        );
-        setPolicyLoading(false);
+        setPolicyState({
+          key: requestKey,
+          decision: null,
+          error:
+            err instanceof PolicySettingsIpcError
+              ? err.message
+              : 'Unable to evaluate offline policy pre-check.',
+        });
       });
     return () => {
       active = false;
     };
-  }, [selectedEngagementId, activeSelectedTargetId, authReloadNonce, policyReloadNonce]);
+  }, [selectedEngagementId, activeSelectedTargetId, currentPolicyKey, authReloadNonce, policyReloadNonce]);
 
   // Load execution adapters and Tool Library profiles
   useEffect(() => {
@@ -453,7 +500,8 @@ export function NewAssessmentPage({
           setEngagements((prev) => [res.data, ...prev]);
           setEngagementsTotal((t) => t + 1);
           setSelectedEngagementId(res.data.id);
-          setSelectedTargetId('');
+          setSelectedTargetState({ engagementId: res.data.id, targetId: '' });
+          setPolicyState({ key: '', decision: null, error: null });
           setActivateError(null);
           setPolicyReloadNonce((n) => n + 1);
         }
@@ -475,6 +523,7 @@ export function NewAssessmentPage({
     });
     if (res.ok) {
       setEngagements((prev) => prev.map((e) => (e.id === res.data.id ? res.data : e)));
+      setPolicyState({ key: '', decision: null, error: null });
       setPolicyReloadNonce((n) => n + 1);
     } else {
       setActivateError(res.error.message);
@@ -491,9 +540,20 @@ export function NewAssessmentPage({
           ...request,
         });
         if (res.ok) {
-          setTargets((prev) => [...prev, res.data]);
-          setTargetsTotal((t) => t + 1);
-          setSelectedTargetId(res.data.id);
+          setTargetsState((prev) => {
+            const base =
+              prev.engagementId === selectedEngagementId
+                ? prev
+                : { engagementId: selectedEngagementId, items: [], total: 0, truncated: false, error: null };
+            return {
+              ...base,
+              items: [...base.items, res.data],
+              total: base.total + 1,
+              error: null,
+            };
+          });
+          setSelectedTargetState({ engagementId: selectedEngagementId, targetId: res.data.id });
+          setPolicyState({ key: '', decision: null, error: null });
           setPolicyReloadNonce((n) => n + 1);
         }
         return res;
@@ -513,7 +573,15 @@ export function NewAssessmentPage({
           ...request,
         });
         if (res.ok) {
-          setAuthorizations((prev) => [res.data, ...prev]);
+          setAuthState((prev) => {
+            const items = prev.engagementId === selectedEngagementId ? prev.items : [];
+            return {
+              engagementId: selectedEngagementId,
+              items: [res.data, ...items],
+              error: null,
+            };
+          });
+          setPolicyState({ key: '', decision: null, error: null });
           setAuthReloadNonce((n) => n + 1);
         }
         return res;
@@ -561,7 +629,7 @@ export function NewAssessmentPage({
   };
 
   const handleCreateAssessment = async () => {
-    if (!selectedEngagementId || !selectedTargetId) {
+    if (!selectedEngagementId || !activeSelectedTargetId) {
       setSubmitError('Select an engagement and target before submitting.');
       return;
     }
@@ -587,7 +655,7 @@ export function NewAssessmentPage({
     try {
       const created = await createAssessment({
         engagementId: selectedEngagementId,
-        targetId: selectedTargetId,
+        targetId: activeSelectedTargetId,
         name: trimmedName,
         description: trimmedDesc || null,
       });
@@ -622,9 +690,16 @@ export function NewAssessmentPage({
       });
       setCreatedRun(detail);
     } catch (err) {
-      setQueueError(
-        err instanceof Error ? err.message : 'Unable to queue multi-tool run (Checkpoint B).',
-      );
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' &&
+              err !== null &&
+              'message' in err &&
+              typeof (err as { message: unknown }).message === 'string'
+            ? (err as { message: string }).message
+            : 'Unable to queue multi-tool run (Checkpoint B).';
+      setQueueError(message);
     } finally {
       setIsQueueingRun(false);
     }
@@ -1059,8 +1134,10 @@ export function NewAssessmentPage({
                       label="Engagement"
                       value={selectedEngagementId}
                       onChange={(e) => {
-                        setSelectedEngagementId(e.target.value);
-                        setSelectedTargetId('');
+                        const nextId = e.target.value;
+                        setSelectedEngagementId(nextId);
+                        setSelectedTargetState({ engagementId: nextId, targetId: '' });
+                        setPolicyState({ key: '', decision: null, error: null });
                         setActivateError(null);
                       }}
                       data-testid="wizard-engagement-select"
@@ -1148,8 +1225,13 @@ export function NewAssessmentPage({
                         size="small"
                         variant="outlined"
                         onClick={() => {
-                          setTargetsLoading(true);
-                          setTargetsError(null);
+                          setTargetsState({
+                            engagementId: '',
+                            items: [],
+                            total: 0,
+                            truncated: false,
+                            error: null,
+                          });
                           setTargetsReloadNonce((n) => n + 1);
                         }}
                       >
@@ -1187,7 +1269,13 @@ export function NewAssessmentPage({
                       labelId="wizard-target-label"
                       label="Target"
                       value={activeSelectedTargetId}
-                      onChange={(e) => setSelectedTargetId(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedTargetState({
+                          engagementId: selectedEngagementId,
+                          targetId: e.target.value,
+                        });
+                        setPolicyState({ key: '', decision: null, error: null });
+                      }}
                       data-testid="wizard-target-select"
                     >
                       {activeTargets.map((tgt) => (
@@ -1203,7 +1291,7 @@ export function NewAssessmentPage({
                   <Button
                     variant="contained"
                     color="primary"
-                    disabled={!selectedEngagementId || !selectedTargetId}
+                    disabled={!selectedEngagementId || !activeSelectedTargetId}
                     onClick={() => setActiveStep(1)}
                   >
                     Continue to Authorization & Scope
@@ -1250,50 +1338,81 @@ export function NewAssessmentPage({
                       authorization before submitting Checkpoint A.
                     </Alert>
                   ) : (
-                    activeAuthorizations.map((auth) => {
-                      const validity = classifyAuthorizationValidity(
-                        auth.validFrom,
-                        auth.validUntil,
-                      );
-                      return (
-                        <Box
-                          key={auth.id}
-                          sx={(theme) => ({
-                            p: '12px 14px',
-                            borderRadius: '8px',
-                            border: `1px solid ${theme.palette.divider}`,
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            justifyContent: 'space-between',
-                            gap: '12px',
-                            flexWrap: 'wrap',
-                          })}
-                        >
-                          <Box>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                              {auth.authorizationReference}
-                            </Typography>
-                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                              Authorized by: {auth.authorizedBy}
-                            </Typography>
-                            <Typography
-                              variant="caption"
-                              color="text.disabled"
-                              sx={{ fontFamily: 'var(--font-mono)', display: 'block' }}
-                            >
-                              {formatUtcTimestamp(auth.validFrom)} → {formatUtcTimestamp(auth.validUntil)}
-                            </Typography>
+                    <>
+                      {readiness.authorizationRevoked ? (
+                        <Alert severity="error" icon={<IconAlertTriangle />}>
+                          The backend policy engine reported a revoked authorization record. Record
+                          a new active authorization before submitting Checkpoint A.
+                        </Alert>
+                      ) : null}
+                      {activeAuthorizations.map((auth) => {
+                        const validity = classifyAuthorizationValidity(
+                          auth.validFrom,
+                          auth.validUntil,
+                        );
+                        const notMatchedByPolicy =
+                          activePolicyDecision !== null &&
+                          validity.kind === 'within_window' &&
+                          !activePolicyDecision.matchedAuthorizationIds.includes(auth.id);
+                        return (
+                          <Box
+                            key={auth.id}
+                            sx={(theme) => ({
+                              p: '12px 14px',
+                              borderRadius: '8px',
+                              border: `1px solid ${theme.palette.divider}`,
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              justifyContent: 'space-between',
+                              gap: '12px',
+                              flexWrap: 'wrap',
+                            })}
+                          >
+                            <Box>
+                              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                                {auth.authorizationReference}
+                              </Typography>
+                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                Authorized by: {auth.authorizedBy}
+                              </Typography>
+                              <Typography
+                                variant="caption"
+                                color="text.disabled"
+                                sx={{ fontFamily: 'var(--font-mono)', display: 'block' }}
+                              >
+                                {formatUtcTimestamp(auth.validFrom)} → {formatUtcTimestamp(auth.validUntil)}
+                              </Typography>
+                            </Box>
+                            <Box sx={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              <StatusBadge label={validity.label} tint={validity.tint} size="small" />
+                              {notMatchedByPolicy ? (
+                                <StatusBadge
+                                  label={
+                                    readiness.authorizationRevoked
+                                      ? 'Revoked / Not Matched'
+                                      : 'Not Matched by Policy'
+                                  }
+                                  tint="red"
+                                  size="small"
+                                />
+                              ) : null}
+                            </Box>
                           </Box>
-                          <StatusBadge label={validity.label} tint={validity.tint} size="small" />
-                        </Box>
-                      );
-                    })
+                        );
+                      })}
+                    </>
                   )}
                 </CardContent>
               </Card>
 
               {selectedEngagementId ? (
-                <PolicySettingsSection engagementId={selectedEngagementId} />
+                <PolicySettingsSection
+                  engagementId={selectedEngagementId}
+                  onSettingsChanged={() => {
+                    setPolicyState({ key: '', decision: null, error: null });
+                    setPolicyReloadNonce((n) => n + 1);
+                  }}
+                />
               ) : null}
 
               <Card>
@@ -1307,8 +1426,12 @@ export function NewAssessmentPage({
                       startIcon={<IconRefresh />}
                       disabled={!selectedEngagementId}
                       onClick={() => {
-                        setExclusionsLoading(true);
-                        setExclusionsError(null);
+                        setExclusionsState({
+                          engagementId: '',
+                          items: [],
+                          total: 0,
+                          error: null,
+                        });
                         setExclusionsReloadNonce((n) => n + 1);
                       }}
                     >
@@ -1387,8 +1510,7 @@ export function NewAssessmentPage({
                         startIcon={<IconRefresh />}
                         disabled={!selectedEngagementId || !activeSelectedTargetId || activePolicyLoading}
                         onClick={() => {
-                          setPolicyLoading(true);
-                          setPolicyError(null);
+                          setPolicyState({ key: '', decision: null, error: null });
                           setPolicyReloadNonce((n) => n + 1);
                         }}
                         data-testid="rerun-policy-precheck-button"
@@ -1624,11 +1746,12 @@ export function NewAssessmentPage({
                     </Typography>
                   ) : (
                     libraryTools.map((tool) => {
-                      const ready = tool.status === 'ready' && tool.isExecutable;
+                      const prepared = tool.status === 'ready' && tool.isExecutable;
                       const alreadyAdded = selectedTools.some((s) => s.key === `library:${tool.id}`);
                       return (
                         <Box
                           key={tool.id}
+                          data-testid={`library-tool-${tool.id}`}
                           sx={(theme) => ({
                             p: '12px 14px',
                             borderRadius: '10px',
@@ -1646,10 +1769,22 @@ export function NewAssessmentPage({
                                 {tool.effectiveName}
                               </Typography>
                               <StatusBadge
-                                label={ready ? 'Ready' : tool.status.replaceAll('_', ' ')}
-                                tint={ready ? 'mint' : 'amber'}
+                                label={
+                                  prepared
+                                    ? 'Prepared (No Adapter)'
+                                    : tool.status.replaceAll('_', ' ')
+                                }
+                                tint="amber"
                                 size="small"
                               />
+                              {prepared ? (
+                                <Chip
+                                  label="ADAPTER_NOT_REGISTERED"
+                                  size="small"
+                                  variant="outlined"
+                                  sx={{ fontFamily: 'var(--font-mono)', fontSize: 11 }}
+                                />
+                              ) : null}
                             </Box>
                             <Typography variant="caption" color="text.secondary">
                               {tool.canonicalRepoUrl}
@@ -1661,7 +1796,7 @@ export function NewAssessmentPage({
                             disabled={alreadyAdded || selectedTools.length >= MAX_WIZARD_TOOL_SLOTS}
                             onClick={() => addLibraryToolSlot(tool)}
                           >
-                            {alreadyAdded ? 'Selected' : ready ? 'Add to Plan' : 'Add (Unready)'}
+                            {alreadyAdded ? 'Selected' : 'Add (Unready)'}
                           </Button>
                         </Box>
                       );
@@ -2075,7 +2210,11 @@ export function NewAssessmentPage({
                 Authorization
               </Typography>
               <Typography variant="caption" sx={{ fontWeight: 600 }}>
-                {readiness.hasActiveAuthorization ? 'Within Window' : 'Missing / Expired'}
+                {readiness.authorizationRevoked
+                  ? 'Revoked'
+                  : readiness.hasActiveAuthorization
+                    ? 'Within Window'
+                    : 'Missing / Expired'}
               </Typography>
             </Box>
             <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>

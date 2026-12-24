@@ -254,6 +254,174 @@ pub struct BackendExecutionAdapterListPayload {
     pub builder_isolation_note: String,
 }
 
+pub fn validate_execution_adapter_list_payload(
+    payload: BackendExecutionAdapterListPayload,
+) -> Result<BackendExecutionAdapterListPayload, BackendClientError> {
+    if !matches!(
+        payload.builder_isolation_mode.as_str(),
+        "rootless_docker" | "rootful_docker_constrained" | "unavailable"
+    ) {
+        return Err(BackendClientError::InvalidResponse(
+            "execution adapters returned invalid builder_isolation_mode".to_string(),
+        ));
+    }
+    if payload.builder_isolation_note.trim().is_empty() {
+        return Err(BackendClientError::InvalidResponse(
+            "execution adapters returned empty builder_isolation_note".to_string(),
+        ));
+    }
+    for item in &payload.items {
+        if item.tool_id.trim().is_empty()
+            || item.tool_version.trim().is_empty()
+            || item.display_name.trim().is_empty()
+            || item.network_mode.trim().is_empty()
+            || item.readiness_reason_code.trim().is_empty()
+            || item.readiness_detail.trim().is_empty()
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "execution adapter entry contained empty required field".to_string(),
+            ));
+        }
+        if item.default_timeout_seconds == 0
+            || item.max_timeout_seconds < item.default_timeout_seconds
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "execution adapter entry contained invalid timeout bounds".to_string(),
+            ));
+        }
+        if item.ready && item.readiness_reason_code != "READY" {
+            return Err(BackendClientError::InvalidResponse(
+                "ready execution adapter must report READY reason code".to_string(),
+            ));
+        }
+        if let Some(ref sha) = item.pinned_commit_sha {
+            if !(7..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(BackendClientError::InvalidResponse(
+                    "execution adapter pinned_commit_sha is invalid".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(payload)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendExecutionListPayload {
+    pub items: Vec<BackendExecutionPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendLogStreamPayload {
+    pub kind: String,
+    pub evidence_id: String,
+    pub size_bytes: u64,
+    pub sha256_digest: String,
+    pub integrity_verified: bool,
+    pub truncated: bool,
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendExecutionLogsPayload {
+    pub execution_id: String,
+    pub streams: Vec<BackendLogStreamPayload>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendEvidenceIntegrityPayload {
+    pub evidence_id: String,
+    pub execution_id: String,
+    pub sha256_digest: String,
+    pub size_bytes: u64,
+    pub verified: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendAssessmentReportPayload {
+    pub report: Value,
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn invalid(message: &str) -> BackendClientError {
+    BackendClientError::InvalidResponse(message.to_string())
+}
+
+pub fn validate_execution_list_payload(
+    payload: BackendExecutionListPayload,
+) -> Result<BackendExecutionListPayload, BackendClientError> {
+    let items = payload
+        .items
+        .into_iter()
+        .map(validate_execution_payload)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(BackendExecutionListPayload { items, ..payload })
+}
+
+pub fn validate_execution_logs_payload(
+    payload: BackendExecutionLogsPayload,
+) -> Result<BackendExecutionLogsPayload, BackendClientError> {
+    ValidatedUuid::parse(&payload.execution_id)
+        .map_err(|_| invalid("Logs payload contains invalid execution_id UUID."))?;
+    for stream in &payload.streams {
+        ValidatedUuid::parse(&stream.evidence_id)
+            .map_err(|_| invalid("Logs payload contains invalid evidence_id UUID."))?;
+        if !matches!(
+            stream.kind.as_str(),
+            "stdout_raw" | "stderr_raw" | "structured_output"
+        ) {
+            return Err(invalid("Logs payload contains unknown stream kind."));
+        }
+        if !is_sha256_hex(&stream.sha256_digest) {
+            return Err(invalid("Logs payload contains invalid sha256_digest."));
+        }
+        // Content must never be presented for evidence that failed verification.
+        if !stream.integrity_verified && stream.content.is_some() {
+            return Err(invalid(
+                "Logs payload returned content for unverified evidence.",
+            ));
+        }
+    }
+    Ok(payload)
+}
+
+pub fn validate_evidence_integrity_payload(
+    payload: BackendEvidenceIntegrityPayload,
+) -> Result<BackendEvidenceIntegrityPayload, BackendClientError> {
+    ValidatedUuid::parse(&payload.execution_id)
+        .map_err(|_| invalid("Integrity payload contains invalid execution_id UUID."))?;
+    ValidatedUuid::parse(&payload.evidence_id)
+        .map_err(|_| invalid("Integrity payload contains invalid evidence_id UUID."))?;
+    if !is_sha256_hex(&payload.sha256_digest) {
+        return Err(invalid("Integrity payload contains invalid sha256_digest."));
+    }
+    Ok(payload)
+}
+
+pub fn validate_assessment_report_payload(
+    payload: BackendAssessmentReportPayload,
+) -> Result<BackendAssessmentReportPayload, BackendClientError> {
+    let ok = payload
+        .report
+        .as_object()
+        .is_some_and(|o| o.get("schema_version").is_some_and(Value::is_string));
+    if !ok {
+        return Err(invalid("Report payload is missing a schema_version."));
+    }
+    Ok(payload)
+}
+
 pub fn validate_execution_payload(
     payload: BackendExecutionPayload,
 ) -> Result<BackendExecutionPayload, BackendClientError> {
@@ -368,5 +536,142 @@ mod tests {
         ] {
             assert!(!accepted(payload(bad.clone())), "accepted {bad}");
         }
+    }
+
+    #[test]
+    fn validates_execution_adapter_list_payload() {
+        let make = || BackendExecutionAdapterListPayload {
+            builder_isolation_mode: "rootless_docker".to_string(),
+            builder_isolation_note: "Rootless daemon active.".to_string(),
+            items: vec![BackendExecutionAdapterReadinessPayload {
+                tool_id: "mock-scanner".to_string(),
+                tool_version: "1.0.0".to_string(),
+                display_name: "Mock Scanner".to_string(),
+                pinned_commit_sha: Some("ccd96a286f635c6d1d7ccab1e353f7146ed81fc0".to_string()),
+                supported_target_types: vec!["url".to_string()],
+                requires_llm_broker: false,
+                requires_temporal_sidecar: false,
+                requires_source_mount_ro: false,
+                network_mode: "none".to_string(),
+                output_formats: vec!["json".to_string()],
+                is_simulated: true,
+                default_timeout_seconds: 30,
+                max_timeout_seconds: 120,
+                ready: true,
+                readiness_reason_code: "READY".to_string(),
+                readiness_detail: "Ready.".to_string(),
+            }],
+        };
+
+        assert!(validate_execution_adapter_list_payload(make()).is_ok());
+
+        let mut bad_mode = make();
+        bad_mode.builder_isolation_mode = "privileged_host".to_string();
+        assert!(validate_execution_adapter_list_payload(bad_mode).is_err());
+
+        let mut bad_timeout = make();
+        bad_timeout.items[0].default_timeout_seconds = 121;
+        assert!(validate_execution_adapter_list_payload(bad_timeout).is_err());
+
+        let mut bad_ready = make();
+        bad_ready.items[0].readiness_reason_code = "RUNTIME_NOT_IMPLEMENTED".to_string();
+        assert!(validate_execution_adapter_list_payload(bad_ready).is_err());
+
+        let mut bad_tool = make();
+        bad_tool.items[0].tool_id = "   ".to_string();
+        assert!(validate_execution_adapter_list_payload(bad_tool).is_err());
+
+        let mut bad_sha = make();
+        bad_sha.items[0].pinned_commit_sha = Some("not-hex!".to_string());
+        assert!(validate_execution_adapter_list_payload(bad_sha).is_err());
+    }
+
+    const UUID_A: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn logs(extra: Value) -> Value {
+        let mut v = json!({
+            "execution_id": UUID_A,
+            "streams": [{
+                "kind": "structured_output", "evidence_id": UUID_A, "size_bytes": 5,
+                "sha256_digest": "a".repeat(64), "integrity_verified": true,
+                "truncated": false, "content": "hello"
+            }]
+        });
+        for (k, val) in extra.as_object().expect("object") {
+            v[k] = val.clone();
+        }
+        v
+    }
+
+    fn logs_ok(v: Value) -> bool {
+        serde_json::from_value::<BackendExecutionLogsPayload>(v)
+            .ok()
+            .is_some_and(|p| validate_execution_logs_payload(p).is_ok())
+    }
+
+    #[test]
+    fn logs_payload_accepts_verified_and_rejects_malformed() {
+        assert!(logs_ok(logs(json!({}))));
+        assert!(!logs_ok(logs(json!({"execution_id": "nope"}))));
+        assert!(!logs_ok(logs(json!({"unexpected": 1}))));
+        for bad_stream in [
+            json!({"kind": "shell_history"}),
+            json!({"evidence_id": "nope"}),
+            json!({"sha256_digest": "xyz"}),
+            // Unverified evidence must never carry content.
+            json!({"integrity_verified": false}),
+        ] {
+            let mut v = logs(json!({}));
+            for (k, val) in bad_stream.as_object().expect("object") {
+                v["streams"][0][k] = val.clone();
+            }
+            assert!(!logs_ok(v), "accepted {bad_stream}");
+        }
+        let mut unverified = logs(json!({}));
+        unverified["streams"][0]["integrity_verified"] = json!(false);
+        unverified["streams"][0]["content"] = Value::Null;
+        assert!(logs_ok(unverified));
+    }
+
+    #[test]
+    fn integrity_and_report_payloads_are_validated() {
+        let good = json!({
+            "evidence_id": UUID_A, "execution_id": UUID_A, "sha256_digest": "b".repeat(64),
+            "size_bytes": 1, "verified": true, "detail": "ok"
+        });
+        let parse = |v: Value| {
+            serde_json::from_value::<BackendEvidenceIntegrityPayload>(v)
+                .ok()
+                .is_some_and(|p| validate_evidence_integrity_payload(p).is_ok())
+        };
+        assert!(parse(good.clone()));
+        let mut bad = good.clone();
+        bad["sha256_digest"] = json!("short");
+        assert!(!parse(bad));
+        let mut extra = good;
+        extra["host_path"] = json!("/etc/passwd");
+        assert!(!parse(extra));
+
+        let report = |v: Value| {
+            serde_json::from_value::<BackendAssessmentReportPayload>(v)
+                .ok()
+                .is_some_and(|p| validate_assessment_report_payload(p).is_ok())
+        };
+        assert!(report(json!({"report": {"schema_version": "1.0"}})));
+        assert!(!report(json!({"report": {}})));
+        assert!(!report(json!({"report": []})));
+    }
+
+    #[test]
+    fn execution_list_payload_validates_every_item() {
+        let item = payload(json!({}));
+        let ok = json!({"items": [item.clone()], "total": 1, "limit": 50, "offset": 0});
+        let parsed: BackendExecutionListPayload = serde_json::from_value(ok).expect("parse");
+        assert!(validate_execution_list_payload(parsed).is_ok());
+        let mut bad_item = item;
+        bad_item["allows_execution"] = json!(true);
+        let bad = json!({"items": [bad_item], "total": 1, "limit": 50, "offset": 0});
+        let parsed: BackendExecutionListPayload = serde_json::from_value(bad).expect("parse");
+        assert!(validate_execution_list_payload(parsed).is_err());
     }
 }

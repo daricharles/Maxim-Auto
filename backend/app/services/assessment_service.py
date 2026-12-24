@@ -23,7 +23,12 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    ServiceUnavailableError,
+    ValidationAppError,
+)
 from app.db.session import _extract_sqlalchemy_session, assert_shared_sqlalchemy_session
 from app.domain.assessments import (
     MAX_ASSESSMENT_DESCRIPTION_LEN,
@@ -37,8 +42,14 @@ from app.domain.assessments import (
 from app.domain.audit import AuditOutcome
 from app.domain.policy import PolicyOutcome, PolicyReasonCode
 from app.domain.policy_checkpoint import PolicyCheckpointResult
+from app.domain.runs import RunPreparationState
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.engagement_repository import EngagementRepository
+from app.repositories.execution_repository import (
+    ExecutionRepository,
+    SQLAlchemyExecutionRepository,
+)
+from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
 from app.repositories.target_repository import TargetRepository
 from app.services.audit_service import AuditService
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
@@ -83,6 +94,8 @@ class AssessmentService:
         checkpoint_service: PolicyCheckpointService,
         audit_service: AuditService | None = None,
         *,
+        execution_repository: ExecutionRepository | None = None,
+        run_repository: SQLAlchemyAssessmentRunRepository | None = None,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         assert_shared_sqlalchemy_session(
@@ -92,6 +105,8 @@ class AssessmentService:
             getattr(checkpoint_service, "_snapshot_repository", None),
             getattr(checkpoint_service, "_engagement_repository", None),
             getattr(checkpoint_service, "_target_repository", None),
+            execution_repository,
+            run_repository,
             audit_service,
             owner="AssessmentService",
         )
@@ -99,6 +114,8 @@ class AssessmentService:
         self._engagement_repository = engagement_repository
         self._target_repository = target_repository
         self._checkpoint_service = checkpoint_service
+        self._execution_repository = execution_repository
+        self._run_repository = run_repository
         self._audit_service = audit_service
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
 
@@ -111,6 +128,28 @@ class AssessmentService:
             await session.rollback()
         if session.get_bind().dialect.name == "sqlite":
             await session.execute(text("BEGIN IMMEDIATE"))
+
+    async def _begin_sqlite_delete_transaction(self) -> None:
+        """Acquire SQLite `BEGIN IMMEDIATE` or fail closed on unsupported dialects.
+
+        Soft-deletion concurrency serialization and database-level deletion triggers
+        are implemented and tested for SQLite only. Non-SQLite dialects (such as
+        PostgreSQL) fail closed rather than running without equivalent guarantees.
+        """
+        session = _extract_sqlalchemy_session(self._assessment_repository)
+        if session is None:
+            return
+        if session.in_transaction():
+            await session.rollback()
+        dialect_name = session.get_bind().dialect.name
+        if dialect_name != "sqlite":
+            raise ServiceUnavailableError(
+                f"Assessment soft deletion is currently supported only on SQLite "
+                f"(detected dialect '{dialect_name}'); coordinated write serialization "
+                "and database-level deletion triggers are not implemented for this dialect.",
+                code="unsupported_database_dialect",
+            )
+        await session.execute(text("BEGIN IMMEDIATE"))
 
     async def create_assessment(
         self,
@@ -460,6 +499,117 @@ class AssessmentService:
                         "new_status": updated.status.value,
                         "cancelled_at": cancelled_at.isoformat(),
                         "has_cancellation_reason": cleaned_reason is not None,
+                    },
+                    commit=False,
+                )
+
+            await self._assessment_repository.commit()
+            return updated
+        except Exception:
+            await self._assessment_repository.rollback()
+            raise
+
+    async def delete_assessment(
+        self,
+        assessment_id: str,
+        *,
+        actor: str = "local_user",
+        source: str = "assessment_service",
+    ) -> AssessmentRecord:
+        """Soft-delete an assessment atomically without removing history or evidence.
+
+        Rejects deletion with `ConflictError` if the assessment is already deleted, has
+        an active execution (`queued`, `preparing`, `running`, or `cancelling`), has an
+        active or unprepared multi-tool run, or has unresolved execution cleanup
+        (`pending`, `failed`, or `ownership_unknown`). Never cancels executions or runs,
+        and never modifies cleanup records.
+
+        Fails closed with `ServiceUnavailableError` on non-SQLite dialects where
+        coordinated locking and database triggers are not implemented.
+        """
+        try:
+            await self._begin_sqlite_delete_transaction()
+            existing = await self._assessment_repository.get_by_id(
+                assessment_id,
+                include_deleted=True,
+            )
+            if existing is None:
+                await self._assessment_repository.rollback()
+                raise NotFoundError("Assessment not found.")
+            if existing.deleted_at is not None:
+                await self._assessment_repository.rollback()
+                raise ConflictError("Assessment has already been deleted.")
+
+            session = _extract_sqlalchemy_session(self._assessment_repository)
+            exec_repo = self._execution_repository
+            if exec_repo is None and session is not None:
+                exec_repo = SQLAlchemyExecutionRepository(session)
+            run_repo = self._run_repository
+            if run_repo is None and session is not None:
+                run_repo = SQLAlchemyAssessmentRunRepository(session)
+
+            if exec_repo is not None:
+                active_exec = await exec_repo.get_active_for_assessment(existing.id)
+                if active_exec is not None:
+                    await self._assessment_repository.rollback()
+                    raise ConflictError(
+                        f"Assessment cannot be deleted while execution is "
+                        f"{active_exec.status.value}."
+                    )
+
+            if run_repo is not None:
+                active_run = await run_repo.get_active_for_assessment(existing.id)
+                if active_run is not None:
+                    await self._assessment_repository.rollback()
+                    if active_run.preparation_state is RunPreparationState.PREPARING:
+                        raise ConflictError(
+                            "Assessment cannot be deleted while a multi-tool run is "
+                            "preparing tool slots."
+                        )
+                    raise ConflictError(
+                        f"Assessment cannot be deleted while a multi-tool run is "
+                        f"{active_run.status.value}."
+                    )
+
+            if exec_repo is not None:
+                cleanup_state = await exec_repo.get_unresolved_cleanup_state_for_assessment(
+                    existing.id
+                )
+                if cleanup_state is not None:
+                    await self._assessment_repository.rollback()
+                    raise ConflictError(
+                        f"Assessment cannot be deleted while execution cleanup is "
+                        f"unresolved ({cleanup_state})."
+                    )
+
+            deleted_at = self._now_fn().astimezone(UTC)
+            updated = await self._assessment_repository.soft_delete(
+                existing.id,
+                deleted_at=deleted_at,
+                updated_at=deleted_at,
+                commit=False,
+            )
+            if updated is None:
+                await self._assessment_repository.rollback()
+                raise ConflictError(
+                    "Assessment could not be deleted because it changed concurrently."
+                )
+
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="assessment.deleted",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment",
+                    resource_id=updated.id,
+                    metadata={
+                        "assessment_id": updated.id,
+                        "engagement_id": updated.engagement_id,
+                        "target_id": updated.target_id,
+                        "status": updated.status.value,
+                        "deleted_at": deleted_at.isoformat(),
+                        "deletion_mode": "soft",
                     },
                     commit=False,
                 )

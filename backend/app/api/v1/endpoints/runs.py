@@ -120,6 +120,7 @@ async def cancel_assessment_run(
         run_id=str(run_id),
         reason=payload.reason,
         source="desktop_api",
+        require_visible_assessment=True,
     )
     return AssessmentRunDetailRead.from_domain(detail)
 
@@ -140,6 +141,7 @@ async def cancel_run_child_execution(
         execution_id=str(execution_id),
         reason=payload.reason,
         source="desktop_api",
+        require_visible_assessment=True,
     )
     return AssessmentRunDetailRead.from_domain(detail)
 

@@ -188,6 +188,8 @@ def get_assessment_service(
         target_repository=target_repo,
         checkpoint_service=checkpoint_service,
         audit_service=audit_service,
+        execution_repository=SQLAlchemyExecutionRepository(session),
+        run_repository=SQLAlchemyAssessmentRunRepository(session),
     )
 
 

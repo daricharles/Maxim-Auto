@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.api.deps import get_assessment_service, require_api_token
 from app.domain.assessments import AssessmentStatus
@@ -103,3 +103,16 @@ async def cancel_assessment(
         source="desktop_api",
     )
     return AssessmentRead.from_domain(record)
+
+
+@router.delete(
+    "/assessments/{assessment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Soft-delete an assessment while preserving audit history and evidence",
+)
+async def delete_assessment(
+    assessment_id: UUID,
+    service: AssessmentService = Depends(get_assessment_service),
+) -> Response:
+    await service.delete_assessment(str(assessment_id), source="desktop_api")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

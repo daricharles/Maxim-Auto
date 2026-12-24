@@ -81,7 +81,10 @@ describe('CyberSentinelAI desktop shell and navigation', () => {
     renderAt('/findings');
 
     expect(screen.getByRole('heading', { level: 1, name: 'Findings' })).toBeInTheDocument();
-    expect(screen.getByText(/Findings is not implemented yet/i)).toBeInTheDocument();
+    // Findings is now a real results view (no longer a placeholder).
+    expect(screen.getByTestId('findings-page')).toBeInTheDocument();
+    expect(screen.getByTestId('results-empty')).toBeInTheDocument();
+    expect(screen.queryByText(/not implemented yet/i)).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('header-backend-status')).toHaveTextContent('Backend Ready');
     });

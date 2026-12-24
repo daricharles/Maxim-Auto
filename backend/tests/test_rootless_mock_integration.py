@@ -122,6 +122,7 @@ async def _application(
     settings = Settings(
         _env_file=None,
         env="testing",
+        database_url=db.database_url,
         container_runtime=kind,
         work_dir=tmp_path / "work",
         api_token=TEST_API_TOKEN,

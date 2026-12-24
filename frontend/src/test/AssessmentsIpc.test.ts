@@ -3,6 +3,7 @@ import {
   AssessmentIpcError,
   cancelAssessment,
   createAssessment,
+  deleteAssessment,
   getAssessment,
   listAssessments,
 } from '../lib/assessmentsIpc';
@@ -122,5 +123,27 @@ describe('assessmentsIpc', () => {
     await expect(
       cancelAssessment({ assessmentId: ASSESS_ID, reason: 'Retry' }),
     ).rejects.toMatchObject({ code: 'conflict', message: 'Already cancelled.' });
+  });
+
+  it('validates and invokes delete_assessment and propagates conflict/not_found errors', async () => {
+    await expect(deleteAssessment({ assessmentId: 'not-a-uuid' })).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+    expect(invokeMock).not.toHaveBeenCalled();
+
+    invokeMock.mockResolvedValueOnce(undefined);
+    await deleteAssessment({ assessmentId: ASSESS_ID });
+    expect(invokeMock).toHaveBeenCalledWith('delete_assessment', {
+      request: { assessmentId: ASSESS_ID },
+    });
+
+    invokeMock.mockRejectedValueOnce({
+      code: 'conflict',
+      message: 'Assessment cannot be deleted while execution is running.',
+    });
+    await expect(deleteAssessment({ assessmentId: ASSESS_ID })).rejects.toMatchObject({
+      code: 'conflict',
+      message: 'Assessment cannot be deleted while execution is running.',
+    });
   });
 });

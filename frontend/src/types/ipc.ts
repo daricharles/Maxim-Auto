@@ -265,6 +265,10 @@ export interface CancelAssessmentRequest {
   reason: string;
 }
 
+export interface DeleteAssessmentRequest {
+  assessmentId: string;
+}
+
 export interface AssessmentDto {
   id: string;
   engagementId: string;
@@ -412,6 +416,122 @@ export interface EvidenceListResponse {
 export interface CancelExecutionRequest {
   executionId: string;
   reason?: string;
+}
+
+export interface ExecutionListResponse {
+  items: ExecutionDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type LogStreamKind = 'structured_output' | 'stdout_raw' | 'stderr_raw';
+
+export interface LogStreamDto {
+  kind: LogStreamKind;
+  evidenceId: string;
+  sizeBytes: number;
+  sha256Digest: string;
+  integrityVerified: boolean;
+  truncated: boolean;
+  /** Null when the stored bytes failed SHA-256 verification. */
+  content: string | null;
+}
+
+export interface ExecutionLogsResponse {
+  executionId: string;
+  streams: LogStreamDto[];
+}
+
+export interface EvidenceIntegrityResponse {
+  evidenceId: string;
+  executionId: string;
+  sha256Digest: string;
+  sizeBytes: number;
+  verified: boolean;
+  detail: string;
+}
+
+export interface ReportFinding {
+  id: string;
+  execution_id: string;
+  title: string;
+  description: string;
+  severity: FindingSeverity;
+  affected_asset: string;
+  source_tool: string;
+  source_tool_version: string;
+  is_simulated: boolean;
+  evidence_id: string | null;
+  verification_status: string;
+}
+
+export interface ReportExecution {
+  execution_id: string;
+  attempt_number: number;
+  tool_id: string;
+  tool_version: string;
+  status: ExecutionStatus;
+  exit_code: number | null;
+  cleanup_status: CleanupStatus;
+  timeout_seconds: number;
+  started_at: string | null;
+  finished_at: string | null;
+  cancellation_reason: string | null;
+}
+
+export interface AssessmentReport {
+  schema_version: string;
+  generated_at: string;
+  overview: {
+    assessment_id: string;
+    name: string;
+    description: string | null;
+    status: string;
+    created_at: string | null;
+    execution_attempts: number;
+    latest_outcome: ExecutionStatus | null;
+    finding_total: number;
+    simulated_finding_total: number;
+  };
+  target_and_scope: {
+    engagement_id: string;
+    engagement_name: string;
+    target_id: string;
+    target_name: string;
+    target_type: string;
+    target_value: string;
+  };
+  authorization_and_policy: {
+    checkpoint_a_outcome: string;
+    checkpoint_a_reason_codes: string[];
+    checkpoint_a_snapshot_id: string | null;
+    checkpoints_b: {
+      execution_id: string;
+      outcome: string;
+      reason_codes: string[];
+      snapshot_id: string;
+    }[];
+  };
+  tools: { tool_id: string; tool_version: string }[];
+  executions: ReportExecution[];
+  findings_by_severity: Record<FindingSeverity, ReportFinding[]>;
+  severity_counts: Record<FindingSeverity, number>;
+  evidence: {
+    id: string;
+    execution_id: string;
+    artifact_kind: string;
+    content_type: string;
+    size_bytes: number;
+    hash_algorithm: string;
+    sha256_digest: string;
+    integrity_verified: boolean;
+  }[];
+  notice: string | null;
+}
+
+export interface AssessmentReportResponse {
+  report: AssessmentReport;
 }
 
 

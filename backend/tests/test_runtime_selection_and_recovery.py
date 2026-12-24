@@ -649,11 +649,13 @@ async def test_migration_preserves_triggers_and_backfills_legacy_rows(
     await asyncio.to_thread(command.downgrade, config, "20261218_0015")
     before = await _triggers(db)
     await db.dispose()
-    await asyncio.to_thread(command.upgrade, config, "head")
+    await asyncio.to_thread(command.upgrade, config, "20261220_0016")
     after = await _triggers(db)
 
     assert before and {name: after[name] for name in before} == before
     assert "trg_executions_runtime_kind_write_once" in after
+    await db.dispose()
+    await asyncio.to_thread(command.upgrade, config, "head")
     # A running legacy row has NULL identity, a backfilled task, and cannot be reassigned.
     assert (await _row(db, _EXEC, legacy_id))[0] is None
     assert tuple(await _row(db, _TASK, legacy_id))[:2] == ("rootful", "pending")

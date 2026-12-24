@@ -14,6 +14,7 @@ from app.api.v1.endpoints import (
     health,
     policy,
     preferences,
+    results,
     runs,
     runtime,
     tools,
@@ -28,6 +29,7 @@ api_v1_router.include_router(engagements.router)
 api_v1_router.include_router(policy.router)
 api_v1_router.include_router(assessments.router)
 api_v1_router.include_router(executions.router)
+api_v1_router.include_router(results.router)
 api_v1_router.include_router(runs.router)
 api_v1_router.include_router(runtime.router)
 api_v1_router.include_router(tools.router)

@@ -146,6 +146,10 @@ class SQLAlchemyEvidenceRepository:
         rows = (await self._session.execute(rows_stmt)).scalars().all()
         return ([_evidence_to_domain(r) for r in rows], total)
 
+    async def get_by_id(self, evidence_id: str) -> EvidenceArtifactRecord | None:
+        row = await self._session.get(ExecutionEvidenceModel, evidence_id)
+        return _evidence_to_domain(row) if row is not None else None
+
 
 class SQLAlchemyFindingRepository:
     """Append-only persistence for structured scanner findings."""
@@ -240,6 +244,29 @@ class SQLAlchemyFindingRepository:
         rows_stmt = (
             select(ExecutionFindingModel)
             .where(ExecutionFindingModel.execution_id == execution_id)
+            .order_by(ExecutionFindingModel.created_at.asc(), ExecutionFindingModel.id.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = (await self._session.execute(rows_stmt)).scalars().all()
+        return ([_finding_to_domain(r) for r in rows], total)
+
+    async def list_by_assessment(
+        self,
+        assessment_id: str,
+        *,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> tuple[list[FindingRecord], int]:
+        count_stmt = (
+            select(func.count())
+            .select_from(ExecutionFindingModel)
+            .where(ExecutionFindingModel.assessment_id == assessment_id)
+        )
+        total = int((await self._session.execute(count_stmt)).scalar_one())
+        rows_stmt = (
+            select(ExecutionFindingModel)
+            .where(ExecutionFindingModel.assessment_id == assessment_id)
             .order_by(ExecutionFindingModel.created_at.asc(), ExecutionFindingModel.id.asc())
             .limit(limit)
             .offset(offset)

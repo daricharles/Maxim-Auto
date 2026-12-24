@@ -9,12 +9,13 @@ use crate::backend::assessments::PolicyOutcome;
 use crate::backend::client::BackendApiClient;
 use crate::backend::engagements::ValidatedUuid;
 use crate::backend::executions::{
-    BackendEvidencePayload, BackendExecutionAdapterListPayload,
+    BackendEvidenceIntegrityPayload, BackendEvidencePayload, BackendExecutionAdapterListPayload,
     BackendExecutionAdapterReadinessPayload, BackendExecutionCancelPayload,
-    BackendExecutionCreatePayload, BackendExecutionPayload, BackendExecutionPreparePayload,
-    BackendFindingPayload, CleanupStatus, ExecutionStatus, FindingSeverity, RuntimeKind,
-    DEFAULT_EXECUTION_EVIDENCE_LIMIT, DEFAULT_EXECUTION_FINDINGS_LIMIT,
-    MAX_EXECUTION_EVIDENCE_LIMIT, MAX_EXECUTION_FINDINGS_LIMIT, MAX_EXECUTION_PAGE_OFFSET,
+    BackendExecutionCreatePayload, BackendExecutionLogsPayload, BackendExecutionPayload,
+    BackendExecutionPreparePayload, BackendFindingPayload, BackendLogStreamPayload, CleanupStatus,
+    ExecutionStatus, FindingSeverity, RuntimeKind, DEFAULT_EXECUTION_EVIDENCE_LIMIT,
+    DEFAULT_EXECUTION_FINDINGS_LIMIT, MAX_EXECUTION_EVIDENCE_LIMIT, MAX_EXECUTION_FINDINGS_LIMIT,
+    MAX_EXECUTION_PAGE_OFFSET,
 };
 use crate::ipc::commands::{IpcError, IpcErrorCode};
 use serde::{Deserialize, Serialize};
@@ -470,4 +471,288 @@ pub async fn list_execution_adapters(
         .await
         .map_err(IpcError::from)?;
     Ok(resp.into())
+}
+
+// ---------------------------------------------------------------------------
+// Results: executions by assessment, findings by assessment, logs, integrity, report
+// ---------------------------------------------------------------------------
+
+pub const DEFAULT_ASSESSMENT_EXECUTIONS_LIMIT: u32 = 50;
+pub const MAX_ASSESSMENT_EXECUTIONS_LIMIT: u32 = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssessmentResultsRequest {
+    pub assessment_id: String,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssessmentIdRequest {
+    pub assessment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifyEvidenceRequest {
+    pub execution_id: String,
+    pub evidence_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionListResponse {
+    pub items: Vec<ExecutionDto>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogStreamDto {
+    pub kind: String,
+    pub evidence_id: String,
+    pub size_bytes: u64,
+    pub sha256_digest: String,
+    pub integrity_verified: bool,
+    pub truncated: bool,
+    pub content: Option<String>,
+}
+
+impl From<BackendLogStreamPayload> for LogStreamDto {
+    fn from(v: BackendLogStreamPayload) -> Self {
+        Self {
+            kind: v.kind,
+            evidence_id: v.evidence_id,
+            size_bytes: v.size_bytes,
+            sha256_digest: v.sha256_digest,
+            integrity_verified: v.integrity_verified,
+            truncated: v.truncated,
+            content: v.content,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionLogsResponse {
+    pub execution_id: String,
+    pub streams: Vec<LogStreamDto>,
+}
+
+impl From<BackendExecutionLogsPayload> for ExecutionLogsResponse {
+    fn from(v: BackendExecutionLogsPayload) -> Self {
+        Self {
+            execution_id: v.execution_id,
+            streams: v.streams.into_iter().map(LogStreamDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceIntegrityResponse {
+    pub evidence_id: String,
+    pub execution_id: String,
+    pub sha256_digest: String,
+    pub size_bytes: u64,
+    pub verified: bool,
+    pub detail: String,
+}
+
+impl From<BackendEvidenceIntegrityPayload> for EvidenceIntegrityResponse {
+    fn from(v: BackendEvidenceIntegrityPayload) -> Self {
+        Self {
+            evidence_id: v.evidence_id,
+            execution_id: v.execution_id,
+            sha256_digest: v.sha256_digest,
+            size_bytes: v.size_bytes,
+            verified: v.verified,
+            detail: v.detail,
+        }
+    }
+}
+
+/// The report is returned as backend-built JSON (snake_case keys preserved).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssessmentReportResponse {
+    pub report: Value,
+}
+
+fn checked_page(
+    limit: Option<u32>,
+    offset: Option<u32>,
+    default: u32,
+    max: u32,
+) -> Result<(u32, u32), IpcError> {
+    let limit = limit.unwrap_or(default);
+    let offset = offset.unwrap_or(0);
+    if !(1..=max).contains(&limit) || offset > MAX_EXECUTION_PAGE_OFFSET {
+        return Err(IpcError {
+            code: IpcErrorCode::InvalidRequest,
+            message: "Invalid pagination parameters.".to_string(),
+        });
+    }
+    Ok((limit, offset))
+}
+
+pub async fn resolve_list_assessment_executions(
+    client: &BackendApiClient,
+    request: AssessmentResultsRequest,
+) -> Result<ExecutionListResponse, IpcError> {
+    let id = ValidatedUuid::parse(&request.assessment_id).map_err(IpcError::from)?;
+    let (limit, offset) = checked_page(
+        request.limit,
+        request.offset,
+        DEFAULT_ASSESSMENT_EXECUTIONS_LIMIT,
+        MAX_ASSESSMENT_EXECUTIONS_LIMIT,
+    )?;
+    let resp = client
+        .list_assessment_executions(id, limit, offset)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(ExecutionListResponse {
+        items: resp.items.into_iter().map(ExecutionDto::from).collect(),
+        total: resp.total,
+        limit: resp.limit,
+        offset: resp.offset,
+    })
+}
+
+pub async fn resolve_list_assessment_findings(
+    client: &BackendApiClient,
+    request: AssessmentResultsRequest,
+) -> Result<FindingListResponse, IpcError> {
+    let id = ValidatedUuid::parse(&request.assessment_id).map_err(IpcError::from)?;
+    let (limit, offset) = checked_page(
+        request.limit,
+        request.offset,
+        DEFAULT_EXECUTION_FINDINGS_LIMIT,
+        MAX_EXECUTION_FINDINGS_LIMIT,
+    )?;
+    let resp = client
+        .list_assessment_findings(id, limit, offset)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(FindingListResponse {
+        items: resp.items.into_iter().map(FindingDto::from).collect(),
+        total: resp.total,
+        limit: resp.limit,
+        offset: resp.offset,
+    })
+}
+
+pub async fn resolve_get_execution_logs(
+    client: &BackendApiClient,
+    request: GetExecutionRequest,
+) -> Result<ExecutionLogsResponse, IpcError> {
+    let id = ValidatedUuid::parse(&request.execution_id).map_err(IpcError::from)?;
+    let resp = client
+        .get_execution_logs(id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_verify_execution_evidence(
+    client: &BackendApiClient,
+    request: VerifyEvidenceRequest,
+) -> Result<EvidenceIntegrityResponse, IpcError> {
+    let execution_id = ValidatedUuid::parse(&request.execution_id).map_err(IpcError::from)?;
+    let evidence_id = ValidatedUuid::parse(&request.evidence_id).map_err(IpcError::from)?;
+    let resp = client
+        .verify_execution_evidence(execution_id, evidence_id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_get_assessment_report(
+    client: &BackendApiClient,
+    request: AssessmentIdRequest,
+) -> Result<AssessmentReportResponse, IpcError> {
+    let id = ValidatedUuid::parse(&request.assessment_id).map_err(IpcError::from)?;
+    let resp = client
+        .get_assessment_report(id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(AssessmentReportResponse {
+        report: resp.report,
+    })
+}
+
+#[tauri::command]
+pub async fn list_assessment_executions(
+    client: State<'_, BackendApiClient>,
+    request: AssessmentResultsRequest,
+) -> Result<ExecutionListResponse, IpcError> {
+    resolve_list_assessment_executions(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn list_assessment_findings(
+    client: State<'_, BackendApiClient>,
+    request: AssessmentResultsRequest,
+) -> Result<FindingListResponse, IpcError> {
+    resolve_list_assessment_findings(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn get_execution_logs(
+    client: State<'_, BackendApiClient>,
+    request: GetExecutionRequest,
+) -> Result<ExecutionLogsResponse, IpcError> {
+    resolve_get_execution_logs(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn verify_execution_evidence(
+    client: State<'_, BackendApiClient>,
+    request: VerifyEvidenceRequest,
+) -> Result<EvidenceIntegrityResponse, IpcError> {
+    resolve_verify_execution_evidence(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn get_assessment_report(
+    client: State<'_, BackendApiClient>,
+    request: AssessmentIdRequest,
+) -> Result<AssessmentReportResponse, IpcError> {
+    resolve_get_assessment_report(client.inner(), request).await
+}
+
+#[cfg(test)]
+mod results_request_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn results_requests_reject_unknown_fields_and_use_camel_case() {
+        assert!(serde_json::from_value::<AssessmentIdRequest>(
+            json!({"assessmentId": "x", "url": "http://evil"})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<VerifyEvidenceRequest>(
+            json!({"executionId": "a", "evidenceId": "b", "path": "/etc/passwd"})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<AssessmentResultsRequest>(
+            json!({"assessmentId": "x", "limit": 5, "offset": 0})
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn pagination_bounds_are_enforced() {
+        assert!(checked_page(None, None, 50, 100).is_ok());
+        assert!(checked_page(Some(0), None, 50, 100).is_err());
+        assert!(checked_page(Some(101), None, 50, 100).is_err());
+        assert!(checked_page(Some(10), Some(MAX_EXECUTION_PAGE_OFFSET + 1), 50, 100).is_err());
+    }
 }

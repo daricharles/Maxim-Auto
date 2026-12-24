@@ -6,6 +6,7 @@ import type {
   AssessmentStatus,
   CancelAssessmentRequest,
   CreateAssessmentRequest,
+  DeleteAssessmentRequest,
   GetAssessmentRequest,
   IpcError,
   IpcErrorCode,
@@ -301,6 +302,17 @@ export async function cancelAssessment(request: CancelAssessmentRequest): Promis
       request: { assessmentId, reason },
     });
     return parseAssessmentDto(raw);
+  } catch (err: unknown) {
+    throw normalizeIpcError(err);
+  }
+}
+
+export async function deleteAssessment(request: DeleteAssessmentRequest): Promise<void> {
+  const assessmentId = assertValidUuid(request.assessmentId, 'assessmentId');
+  try {
+    await invoke<void>('delete_assessment', {
+      request: { assessmentId },
+    });
   } catch (err: unknown) {
     throw normalizeIpcError(err);
   }

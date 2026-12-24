@@ -19,10 +19,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from app.db.models.run import AssessmentRunModel
+from app.db.session import _extract_sqlalchemy_session
 from app.domain.assessments import AssessmentStatus
 from app.domain.executions import ExecutionStatus
 from app.domain.policy import PolicyOutcome, PolicyReasonCode
 from app.domain.policy_checkpoint import PolicyCheckpointResult
+from app.domain.runs import RunPreparationState, RunStatus
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.execution_repository import ExecutionRepository
 from app.repositories.target_repository import TargetRepository
@@ -127,6 +130,26 @@ class PrelaunchAuthorizationGate:
                 verified_at=now,
                 dns_verified=False,
             )
+
+        if execution.run_id is not None:
+            session = _extract_sqlalchemy_session(self._execution_repository)
+            if session is not None:
+                parent_run = await session.get(AssessmentRunModel, execution.run_id)
+                if parent_run is None or (
+                    parent_run.cancellation_requested_at is not None
+                    or parent_run.status in (RunStatus.CANCELLING.value, RunStatus.CANCELLED.value)
+                    or parent_run.preparation_state == RunPreparationState.CANCELLED.value
+                ):
+                    return PrelaunchAuthorizationResult(
+                        authorized=False,
+                        execution_id=execution.id,
+                        target_value=None,
+                        checkpoint_result=None,
+                        reason_codes=(PolicyReasonCode.POLICY_INPUT_INVALID,),
+                        explanation="Parent multi-tool run is cancelling or cancelled.",
+                        verified_at=now,
+                        dns_verified=False,
+                    )
 
         # Reject if the queueing Checkpoint B snapshot was marked expired post-commit
         if await self._checkpoint_service._is_snapshot_marked_expired_post_commit(

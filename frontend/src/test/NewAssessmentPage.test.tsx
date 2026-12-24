@@ -647,4 +647,354 @@ describe('NewAssessmentPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /Adjust Authorization \/ Scope/i }));
     expect(await screen.findByTestId('wizard-panel-1')).toBeTruthy();
   });
+
+  it('clears stale engagement/target policy state when switching engagements (M-3)', async () => {
+    const ENG_B_ID = 'aaaaaaaa-1111-4222-8333-444444444444';
+    const TGT_B_ID = 'bbbbbbbb-2222-4333-8444-555555555555';
+    const ENG_B: EngagementDto = { ...ACTIVE_ENG, id: ENG_B_ID, name: 'Beta Review' };
+    const TGT_B: TargetDto = {
+      ...TARGET_1,
+      id: TGT_B_ID,
+      engagementId: ENG_B_ID,
+      name: 'Beta Target',
+    };
+    let resolveBetaPolicy: ((d: PolicyDecisionDto) => void) | null = null;
+
+    invokeMock.mockImplementation((cmd: string, args?: { request?: { engagementId?: string } }) => {
+      const reqEng = args?.request?.engagementId;
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ACTIVE_ENG, ENG_B], total: 2, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({
+          items: reqEng === ENG_B_ID ? [TGT_B] : [TARGET_1],
+          total: 1,
+          limit: 100,
+          offset: 0,
+        });
+      }
+      if (cmd === 'list_authorizations') {
+        return Promise.resolve({
+          items: reqEng === ENG_B_ID ? [] : [ACTIVE_AUTH],
+          total: reqEng === ENG_B_ID ? 0 : 1,
+          limit: 100,
+          offset: 0,
+        });
+      }
+      if (cmd === 'list_scope_exclusions') {
+        return Promise.resolve(
+          reqEng === ENG_B_ID ? { items: [], total: 0, limit: 100, offset: 0 } : EXCLUSIONS_RES,
+        );
+      }
+      if (cmd === 'evaluate_engagement_policy') {
+        if (reqEng === ENG_B_ID) {
+          return new Promise<PolicyDecisionDto>((resolve) => {
+            resolveBetaPolicy = resolve;
+          });
+        }
+        return Promise.resolve(ALLOW_DECISION);
+      }
+      if (cmd === 'list_execution_adapters') {
+        return Promise.resolve(ADAPTERS_RES);
+      }
+      if (cmd === 'list_tools') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderWizard();
+    await waitFor(() =>
+      expect(within(screen.getByTestId('wizard-readiness-summary')).getByText('ALLOW')).toBeTruthy(),
+    );
+
+    // Switch to Engagement B while its policy decision is still pending
+    const engSelect = within(screen.getByTestId('wizard-engagement-select')).getByRole('combobox');
+    fireEvent.mouseDown(engSelect);
+    fireEvent.click(await screen.findByRole('option', { name: /Beta Review/i }));
+
+    // Must NOT keep showing Engagement A's ALLOW decision while Engagement B loads
+    await waitFor(() => {
+      expect(within(screen.getByTestId('wizard-readiness-summary')).queryByText('ALLOW')).toBeNull();
+    });
+
+    await waitFor(() => expect(resolveBetaPolicy).not.toBeNull());
+    resolveBetaPolicy!({
+      ...DENY_DECISION,
+      engagementId: ENG_B_ID,
+      targetId: TGT_B_ID,
+    });
+    await waitFor(() =>
+      expect(within(screen.getByTestId('wizard-readiness-summary')).getByText('DENY')).toBeTruthy(),
+    );
+  });
+
+  it('auto-refreshes policy pre-check when private-target setting changes (M-3)', async () => {
+    let allowPrivate = false;
+    let evalCalls = 0;
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ACTIVE_ENG], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TARGET_1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_authorizations') {
+        return Promise.resolve({ items: [ACTIVE_AUTH], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_scope_exclusions') {
+        return Promise.resolve(EXCLUSIONS_RES);
+      }
+      if (cmd === 'get_engagement_policy_settings') {
+        return Promise.resolve({
+          engagementId: ENG_ID,
+          allowPrivateTargets: allowPrivate,
+          redirectPolicy: 'deny',
+          updatedAt: '2026-12-18T10:00:00Z',
+        });
+      }
+      if (cmd === 'update_engagement_policy_settings') {
+        allowPrivate = true;
+        return Promise.resolve({
+          engagementId: ENG_ID,
+          allowPrivateTargets: true,
+          redirectPolicy: 'deny',
+          updatedAt: '2026-12-18T12:00:00Z',
+        });
+      }
+      if (cmd === 'evaluate_engagement_policy') {
+        evalCalls += 1;
+        return Promise.resolve(allowPrivate ? ALLOW_DECISION : DENY_DECISION);
+      }
+      if (cmd === 'list_execution_adapters') {
+        return Promise.resolve(ADAPTERS_RES);
+      }
+      if (cmd === 'list_tools') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderWizard();
+    fireEvent.click(await screen.findByTestId('wizard-step-1'));
+    await waitFor(() => expect(evalCalls).toBeGreaterThanOrEqual(1));
+    const beforeCalls = evalCalls;
+
+    fireEvent.click(await screen.findByTestId('enable-private-targets-button'));
+    fireEvent.click(await screen.findByTestId('confirm-enable-private-targets-button'));
+
+    await waitFor(() => expect(evalCalls).toBeGreaterThan(beforeCalls));
+    expect(
+      await within(screen.getByTestId('wizard-readiness-summary')).findByText('ALLOW'),
+    ).toBeTruthy();
+  });
+
+  it('validates end-before-start in InlineAuthorizationDialog before invoking IPC (L-3)', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ACTIVE_ENG], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TARGET_1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_authorizations') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_scope_exclusions') {
+        return Promise.resolve(EXCLUSIONS_RES);
+      }
+      if (cmd === 'get_engagement_policy_settings') {
+        return Promise.resolve({
+          engagementId: ENG_ID,
+          allowPrivateTargets: false,
+          redirectPolicy: 'deny',
+          updatedAt: '2026-12-18T10:00:00Z',
+        });
+      }
+      if (cmd === 'evaluate_engagement_policy') {
+        return Promise.resolve(DENY_DECISION);
+      }
+      if (cmd === 'list_execution_adapters') {
+        return Promise.resolve(ADAPTERS_RES);
+      }
+      if (cmd === 'list_tools') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderWizard();
+    fireEvent.click(await screen.findByTestId('wizard-step-1'));
+    fireEvent.click(await screen.findByTestId('inline-add-auth-button'));
+
+    const dialog = await screen.findByTestId('inline-authorization-dialog');
+    fireEvent.change(within(dialog).getByLabelText(/Authorization Reference/i), {
+      target: { value: 'AUTH-BAD-DATES' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Authorized By/i), {
+      target: { value: 'Owner' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Valid From/i), {
+      target: { value: '2026-12-25T10:00' },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Valid Until/i), {
+      target: { value: '2026-12-24T10:00' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save Authorization' }));
+
+    expect(
+      await within(dialog).findByText('Valid Until must be later than Valid From.'),
+    ).toBeTruthy();
+    expect(invokeMock).not.toHaveBeenCalledWith('create_authorization', expect.anything());
+  });
+
+  it('marks ready Tool Library profiles without a registered adapter as non-queueable (M-2)', async () => {
+    const READY_LIB_TOOL: ToolProfileDto = {
+      ...LIB_TOOL,
+      status: 'ready',
+      isExecutable: true,
+    };
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ACTIVE_ENG], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TARGET_1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_authorizations') {
+        return Promise.resolve({ items: [ACTIVE_AUTH], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_scope_exclusions') {
+        return Promise.resolve(EXCLUSIONS_RES);
+      }
+      if (cmd === 'evaluate_engagement_policy') {
+        return Promise.resolve(ALLOW_DECISION);
+      }
+      if (cmd === 'list_execution_adapters') {
+        return Promise.resolve(ADAPTERS_RES);
+      }
+      if (cmd === 'list_tools') {
+        return Promise.resolve({ items: [READY_LIB_TOOL], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'create_assessment') {
+        return Promise.resolve(makeAssessment());
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderWizard();
+    fireEvent.click(await screen.findByTestId('wizard-step-2'));
+    const libCard = await screen.findByTestId(`library-tool-${TOOL_ID}`);
+    expect(within(libCard).getByText('Prepared (No Adapter)')).toBeTruthy();
+    expect(within(libCard).getByText('ADAPTER_NOT_REGISTERED')).toBeTruthy();
+
+    fireEvent.click(within(libCard).getByRole('button', { name: 'Add (Unready)' }));
+    fireEvent.click(screen.getByTestId('wizard-step-4'));
+    await waitFor(() =>
+      expect(screen.getByTestId('submit-create-assessment-button')).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByTestId('submit-create-assessment-button'));
+
+    expect(
+      await screen.findByText(/Policy Verified — Awaiting Tool Preparation/i),
+    ).toBeTruthy();
+    expect(screen.queryByTestId('queue-run-button')).toBeNull();
+    expect(screen.queryByTestId('queue-ready-tools-button')).toBeNull();
+  });
+
+  it('shows Revoked authorization status when policy reports AUTHORIZATION_REVOKED (L-2)', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ACTIVE_ENG], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TARGET_1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_authorizations') {
+        return Promise.resolve({ items: [ACTIVE_AUTH], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_scope_exclusions') {
+        return Promise.resolve(EXCLUSIONS_RES);
+      }
+      if (cmd === 'get_engagement_policy_settings') {
+        return Promise.resolve({
+          engagementId: ENG_ID,
+          allowPrivateTargets: false,
+          redirectPolicy: 'deny',
+          updatedAt: '2026-12-18T10:00:00Z',
+        });
+      }
+      if (cmd === 'evaluate_engagement_policy') {
+        return Promise.resolve({
+          ...DENY_DECISION,
+          reasonCodes: ['AUTHORIZATION_REVOKED'],
+          explanation: 'Authorization record was permanently revoked.',
+          matchedAuthorizationIds: [],
+        });
+      }
+      if (cmd === 'list_execution_adapters') {
+        return Promise.resolve(ADAPTERS_RES);
+      }
+      if (cmd === 'list_tools') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderWizard();
+    await waitFor(() =>
+      expect(within(screen.getByTestId('wizard-readiness-summary')).getByText('Revoked')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('wizard-step-1'));
+    expect(await screen.findByText(/reported a revoked authorization record/i)).toBeTruthy();
+    expect(screen.getByText('Revoked / Not Matched')).toBeTruthy();
+  });
+
+  it('preserves actual backend error messages when Checkpoint B queueing rejects (L-1)', async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ACTIVE_ENG], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TARGET_1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_authorizations') {
+        return Promise.resolve({ items: [ACTIVE_AUTH], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_scope_exclusions') {
+        return Promise.resolve(EXCLUSIONS_RES);
+      }
+      if (cmd === 'evaluate_engagement_policy') {
+        return Promise.resolve(ALLOW_DECISION);
+      }
+      if (cmd === 'list_execution_adapters') {
+        return Promise.resolve(ADAPTERS_RES);
+      }
+      if (cmd === 'list_tools') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      if (cmd === 'create_assessment') {
+        return Promise.resolve(makeAssessment());
+      }
+      if (cmd === 'create_assessment_run') {
+        return Promise.reject({ code: 'conflict', message: 'Emergency stop is active' });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderWizard();
+    fireEvent.click(await screen.findByTestId('wizard-step-2'));
+    fireEvent.click(await screen.findByTestId('add-adapter-mock-scanner'));
+    fireEvent.click(screen.getByTestId('wizard-step-4'));
+    await waitFor(() =>
+      expect(screen.getByTestId('submit-create-assessment-button')).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByTestId('submit-create-assessment-button'));
+    fireEvent.click(await screen.findByTestId('queue-run-button'));
+
+    const errBanner = await screen.findByTestId('queue-run-error');
+    expect(within(errBanner).getByText('Emergency stop is active')).toBeTruthy();
+  });
 });

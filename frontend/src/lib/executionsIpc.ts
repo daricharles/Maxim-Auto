@@ -1,9 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AssessmentReportResponse,
   CancelExecutionRequest,
+  EvidenceIntegrityResponse,
   EvidenceListResponse,
   ExecutionAdapterListResponse,
   ExecutionDto,
+  ExecutionListResponse,
+  ExecutionLogsResponse,
   FindingListResponse,
   IpcErrorCode,
   PrepareExecutionRequest,
@@ -149,6 +153,89 @@ export async function listExecutionAdapters(): Promise<ExecutionAdapterListRespo
       );
     }
     return raw;
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function listAssessmentExecutions(
+  assessmentId: string,
+  limit = 50,
+  offset = 0,
+): Promise<ExecutionListResponse> {
+  const id = assertValidUuid(assessmentId, 'assessmentId');
+  try {
+    const resp = await invoke<ExecutionListResponse>('list_assessment_executions', {
+      request: { assessmentId: id, limit, offset },
+    });
+    if (resp.items.some((item) => item.allowsExecution !== false)) {
+      throw new ExecutionIpcError(
+        'invalid_backend_response',
+        'Backend response violated allowsExecution=false invariant.',
+      );
+    }
+    return resp;
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function listAssessmentFindings(
+  assessmentId: string,
+  limit = 100,
+  offset = 0,
+): Promise<FindingListResponse> {
+  const id = assertValidUuid(assessmentId, 'assessmentId');
+  try {
+    return await invoke<FindingListResponse>('list_assessment_findings', {
+      request: { assessmentId: id, limit, offset },
+    });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function getExecutionLogs(executionId: string): Promise<ExecutionLogsResponse> {
+  const id = assertValidUuid(executionId, 'executionId');
+  try {
+    return await invoke<ExecutionLogsResponse>('get_execution_logs', {
+      request: { executionId: id },
+    });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function verifyExecutionEvidence(
+  executionId: string,
+  evidenceId: string,
+): Promise<EvidenceIntegrityResponse> {
+  const execId = assertValidUuid(executionId, 'executionId');
+  const evId = assertValidUuid(evidenceId, 'evidenceId');
+  try {
+    return await invoke<EvidenceIntegrityResponse>('verify_execution_evidence', {
+      request: { executionId: execId, evidenceId: evId },
+    });
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+export async function getAssessmentReport(
+  assessmentId: string,
+): Promise<AssessmentReportResponse> {
+  const id = assertValidUuid(assessmentId, 'assessmentId');
+  try {
+    const resp = await invoke<AssessmentReportResponse>('get_assessment_report', {
+      request: { assessmentId: id },
+    });
+    if (typeof resp?.report?.schema_version !== 'string') {
+      throw new ExecutionIpcError(
+        'invalid_backend_response',
+        'Received a malformed report from the backend.',
+      );
+    }
+    return resp;
   } catch (err) {
     throw normalizeError(err);
   }

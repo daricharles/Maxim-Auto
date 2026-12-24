@@ -53,6 +53,12 @@ class AssessmentModel(Base):
         ),
         Index("ix_assessments_engagement_created", "engagement_id", "created_at"),
         Index("ix_assessments_engagement_status", "engagement_id", "status"),
+        Index(
+            "ix_assessments_engagement_deleted_created",
+            "engagement_id",
+            "deleted_at",
+            "created_at",
+        ),
     )
 
     id: Mapped[str] = mapped_column(
@@ -95,5 +101,6 @@ class AssessmentModel(Base):
     )
     cancelled_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     cancellation_reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)

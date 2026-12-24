@@ -15,9 +15,10 @@ use cybersentinel_desktop_lib::backend::health::{ReadinessOutcome, ReadinessProb
 use cybersentinel_desktop_lib::backend::manager::BackendManager;
 use cybersentinel_desktop_lib::backend::process::{ManagedProcess, ProcessLauncher};
 use cybersentinel_desktop_lib::ipc::assessments::{
-    resolve_cancel_assessment, resolve_create_assessment, resolve_get_assessment,
-    resolve_list_assessments, CancelAssessmentRequest, CreateAssessmentRequest,
-    GetAssessmentRequest, ListAssessmentsRequest,
+    resolve_cancel_assessment, resolve_create_assessment, resolve_delete_assessment,
+    resolve_get_assessment, resolve_list_assessments, CancelAssessmentRequest,
+    CreateAssessmentRequest, DeleteAssessmentRequest, GetAssessmentRequest,
+    ListAssessmentsRequest,
 };
 use cybersentinel_desktop_lib::ipc::commands::IpcErrorCode;
 use std::fs;
@@ -535,4 +536,87 @@ async fn transport_error_mapping_redirects_oversize_malformed_and_timeout() {
 
     // Verify BackendExecutableResolver stays linked & no unused warnings
     let _ = std::any::type_name::<BackendExecutableResolver>();
+}
+
+#[tokio::test]
+async fn delete_assessment_validates_uuid_unknown_fields_and_transport() {
+    // Reject unknown fields before IPC execution
+    let unknown: Result<DeleteAssessmentRequest, _> = serde_json::from_str(&format!(
+        r#"{{"assessmentId":"{ASSESS_UUID}","permanent":true}}"#
+    ));
+    assert!(unknown.is_err());
+
+    // 1. Invalid UUID fails before HTTP
+    let (port, cap) = spawn_mock_http_server("204 No Content", "", String::new(), None).await;
+    let (mgr, client, _, dir) = make_running_client(port, BackendApiClientConfig::default());
+    let bad = resolve_delete_assessment(
+        &client,
+        DeleteAssessmentRequest {
+            assessment_id: "not-a-uuid".to_string(),
+        },
+    )
+    .await
+    .expect_err("invalid uuid must fail");
+    assert_eq!(bad.code, IpcErrorCode::InvalidRequest);
+    assert!(cap.lock().unwrap().is_none());
+    let _ = mgr.shutdown();
+    let _ = fs::remove_dir_all(dir);
+
+    // 2. Successful DELETE -> 204 No Content with Bearer token & request metadata
+    let (port, cap) = spawn_mock_http_server("204 No Content", "", String::new(), None).await;
+    let (mgr, client, token, dir) = make_running_client(port, BackendApiClientConfig::default());
+    resolve_delete_assessment(
+        &client,
+        DeleteAssessmentRequest {
+            assessment_id: ASSESS_UUID.to_string(),
+        },
+    )
+    .await
+    .expect("delete_assessment 204");
+    let req = cap.lock().unwrap().clone().expect("captured");
+    assert_eq!(req.method, "DELETE");
+    assert_eq!(req.target, format!("/api/v1/assessments/{ASSESS_UUID}"));
+    assert_eq!(
+        req.authorization.as_deref(),
+        Some(format!("Bearer {token}").as_str())
+    );
+    let _ = mgr.shutdown();
+    let _ = fs::remove_dir_all(dir);
+
+    // 3. 404, 409, and 302 errors map cleanly without leaking token
+    for (status, header, body, expected) in [
+        (
+            "404 Not Found",
+            "",
+            r#"{"detail":"Assessment not found"}"#,
+            IpcErrorCode::NotFound,
+        ),
+        (
+            "409 Conflict",
+            "",
+            r#"{"detail":"Assessment cannot be deleted while execution is running."}"#,
+            IpcErrorCode::Conflict,
+        ),
+        (
+            "302 Found",
+            "Location: http://127.0.0.1:9999/redirect\r\n",
+            "",
+            IpcErrorCode::UnexpectedStatus,
+        ),
+    ] {
+        let (port, _) = spawn_mock_http_server(status, header, body.to_string(), None).await;
+        let (mgr, client, tok, dir) = make_running_client(port, BackendApiClientConfig::default());
+        let err = resolve_delete_assessment(
+            &client,
+            DeleteAssessmentRequest {
+                assessment_id: ASSESS_UUID.to_string(),
+            },
+        )
+        .await
+        .expect_err("expected error");
+        assert_eq!(err.code, expected, "status={status}");
+        assert!(!err.message.contains(&tok));
+        let _ = mgr.shutdown();
+        let _ = fs::remove_dir_all(dir);
+    }
 }

@@ -7,16 +7,18 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, func, select, update
+from sqlalchemy import CursorResult, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
+from app.db.models.assessment import AssessmentModel
 from app.db.models.run import AssessmentRunModel
 from app.domain.runs import (
     ACTIVE_RUN_STATUSES,
     AssessmentRunRecord,
     RunExecutionMode,
+    RunPreparationState,
     RunStatus,
 )
 
@@ -54,6 +56,7 @@ def _to_domain(model: AssessmentRunModel) -> AssessmentRunRecord:
         finished_at=_normalize_utc(model.finished_at) if model.finished_at is not None else None,
         created_at=_normalize_utc(model.created_at),
         updated_at=_normalize_utc(model.updated_at),
+        preparation_state=RunPreparationState(model.preparation_state),
     )
 
 
@@ -75,6 +78,7 @@ class SQLAlchemyAssessmentRunRepository:
         selected_tools: Sequence[Mapping[str, Any]],
         status: RunStatus,
         now: datetime,
+        preparation_state: RunPreparationState = RunPreparationState.READY,
         commit: bool = True,
     ) -> AssessmentRunRecord:
         ts = _normalize_utc(now)
@@ -86,6 +90,7 @@ class SQLAlchemyAssessmentRunRepository:
             execution_mode=execution_mode.value,
             max_concurrency=max_concurrency,
             status=status.value,
+            preparation_state=preparation_state.value,
             selected_tools_json=[dict(item) for item in selected_tools],
             total_children=len(selected_tools),
             completed_children=0,
@@ -103,6 +108,10 @@ class SQLAlchemyAssessmentRunRepository:
         except IntegrityError as exc:
             if commit:
                 await self._session.rollback()
+            if "deleted assessment" in str(exc).lower():
+                raise ConflictError(
+                    "Assessment has been deleted and cannot start a new multi-tool run."
+                ) from exc
             raise ConflictError(
                 "An active multi-tool assessment run already exists for this assessment."
             ) from exc
@@ -112,12 +121,42 @@ class SQLAlchemyAssessmentRunRepository:
         model = await self._session.get(AssessmentRunModel, run_id)
         return _to_domain(model) if model is not None else None
 
+    async def get_visible_by_id(self, run_id: str) -> AssessmentRunRecord | None:
+        """Return a run only if its parent assessment exists and is not soft-deleted."""
+        stmt = (
+            select(AssessmentRunModel)
+            .join(AssessmentModel, AssessmentModel.id == AssessmentRunModel.assessment_id)
+            .where(
+                AssessmentRunModel.id == run_id,
+                AssessmentModel.deleted_at.is_(None),
+            )
+        )
+        model = (await self._session.execute(stmt)).scalar_one_or_none()
+        return _to_domain(model) if model is not None else None
+
+    async def list_preparing_ids(
+        self,
+        *,
+        exclude_ids: set[str] | None = None,
+        limit: int = 100,
+    ) -> list[str]:
+        stmt = select(AssessmentRunModel.id).where(
+            AssessmentRunModel.preparation_state == RunPreparationState.PREPARING.value
+        )
+        if exclude_ids:
+            stmt = stmt.where(AssessmentRunModel.id.not_in(exclude_ids))
+        stmt = stmt.limit(limit)
+        return [str(row) for row in (await self._session.execute(stmt)).scalars().all()]
+
     async def get_active_for_assessment(self, assessment_id: str) -> AssessmentRunRecord | None:
         stmt = (
             select(AssessmentRunModel)
             .where(
                 AssessmentRunModel.assessment_id == assessment_id,
-                AssessmentRunModel.status.in_(_ACTIVE_RUN_VALUES),
+                or_(
+                    AssessmentRunModel.status.in_(_ACTIVE_RUN_VALUES),
+                    AssessmentRunModel.preparation_state == RunPreparationState.PREPARING.value,
+                ),
             )
             .limit(1)
         )
@@ -162,6 +201,10 @@ class SQLAlchemyAssessmentRunRepository:
         finished_at: datetime | None = None,
         cancellation_requested_at: datetime | None = None,
         cancellation_reason: str | None = None,
+        preparation_state: RunPreparationState | None = None,
+        expected_statuses: Sequence[RunStatus] | None = None,
+        expected_preparation_state: RunPreparationState | None = None,
+        require_not_cancelled: bool = False,
         commit: bool = True,
     ) -> AssessmentRunRecord | None:
         ts = _normalize_utc(now)
@@ -173,6 +216,8 @@ class SQLAlchemyAssessmentRunRepository:
             "blocked_children": blocked_children,
             "updated_at": ts,
         }
+        if preparation_state is not None:
+            values["preparation_state"] = preparation_state.value
         if started_at is not None:
             values["started_at"] = _normalize_utc(started_at)
         if finished_at is not None:
@@ -182,8 +227,24 @@ class SQLAlchemyAssessmentRunRepository:
         if cancellation_reason is not None:
             values["cancellation_reason"] = cancellation_reason
 
-        stmt = update(AssessmentRunModel).where(AssessmentRunModel.id == run_id).values(**values)
-        res = cast(CursorResult[Any], await self._session.execute(stmt))
+        stmt = update(AssessmentRunModel).where(AssessmentRunModel.id == run_id)
+        if expected_statuses is not None:
+            stmt = stmt.where(AssessmentRunModel.status.in_([s.value for s in expected_statuses]))
+        if expected_preparation_state is not None:
+            stmt = stmt.where(
+                AssessmentRunModel.preparation_state == expected_preparation_state.value
+            )
+        if require_not_cancelled:
+            stmt = stmt.where(AssessmentRunModel.cancellation_requested_at.is_(None))
+        stmt = stmt.values(**values)
+        try:
+            res = cast(CursorResult[Any], await self._session.execute(stmt))
+        except IntegrityError as exc:
+            if commit:
+                await self._session.rollback()
+            raise ConflictError(
+                "Assessment run lifecycle transition rejected by database integrity constraints."
+            ) from exc
         if res.rowcount != 1:
             return None
         if commit:

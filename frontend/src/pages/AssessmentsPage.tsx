@@ -16,11 +16,12 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link as RouterLink, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { AssessmentDetailDialog } from '../components/assessments/AssessmentDetailDialog';
 import { CancelAssessmentDialog } from '../components/assessments/CancelAssessmentDialog';
 import { CreateAssessmentDialog } from '../components/assessments/CreateAssessmentDialog';
+import { DeleteAssessmentDialog } from '../components/assessments/DeleteAssessmentDialog';
 import {
   IconAlertTriangle,
   IconClipboardText,
@@ -70,6 +71,7 @@ export function AssessmentsPage({
   pageSize = DEFAULT_ASSESSMENTS_UI_PAGE_SIZE,
 }: AssessmentsPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
 
   // Engagements & targets context (needed because list_assessments is engagement-scoped).
   const [engagements, setEngagements] = useState<EngagementDto[]>([]);
@@ -104,6 +106,10 @@ export function AssessmentsPage({
   );
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
   const [cancelTarget, setCancelTarget] = useState<AssessmentDto | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AssessmentDto | null>(null);
+  const [activeExecutionIds, setActiveExecutionIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [feedback, setFeedback] = useState<AssessmentCreationFeedback | null>(null);
 
   const listSeqRef = useRef(0);
@@ -264,6 +270,7 @@ export function AssessmentsPage({
     }
     hasLoadedListRef.current = false;
     setSelectedEngagementId(nextId);
+    setActiveExecutionIds(new Set());
     setOffset(0);
     setFeedback(null);
     setIsInitialLoading(Boolean(nextId));
@@ -321,6 +328,52 @@ export function AssessmentsPage({
   function handleCancelConflict() {
     setDetailRefreshToken((n) => n + 1);
     triggerListReload(false);
+  }
+
+  const handleActiveExecutionChange = useCallback(
+    (assessmentId: string, hasActive: boolean) => {
+      setActiveExecutionIds((prev) => {
+        if (hasActive === prev.has(assessmentId)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        if (hasActive) {
+          next.add(assessmentId);
+        } else {
+          next.delete(assessmentId);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  function handleDeleted(deleted: AssessmentDto) {
+    setDeleteTarget(null);
+    if (detailAssessmentId === deleted.id) {
+      setDetailAssessmentId(null);
+    }
+    if (cancelTarget?.id === deleted.id) {
+      setCancelTarget(null);
+    }
+    setActiveExecutionIds((prev) => {
+      if (!prev.has(deleted.id)) return prev;
+      const next = new Set(prev);
+      next.delete(deleted.id);
+      return next;
+    });
+    setFeedback({
+      severity: 'info',
+      title: `Assessment "${deleted.name}" deleted`,
+      detail:
+        'The assessment has been hidden from assessment, execution, findings, and report views. Its audit history, underlying records, and stored evidence remain preserved.',
+    });
+    if (items.length === 1 && offset > 0) {
+      setOffset(Math.max(0, offset - pageSize));
+      setIsRefreshing(true);
+    } else {
+      triggerListReload(false);
+    }
   }
 
   const currentPage = Math.floor(offset / pageSize) + 1;
@@ -791,6 +844,16 @@ export function AssessmentsPage({
                                       Cancel
                                     </Button>
                                   ) : null}
+                                  <Button
+                                    variant="outlined"
+                                    color="error"
+                                    size="small"
+                                    disabled={activeExecutionIds.has(item.id)}
+                                    onClick={() => setDeleteTarget(item)}
+                                    data-testid={`assessment-delete-${item.id}`}
+                                  >
+                                    Delete
+                                  </Button>
                                 </Box>
                               </TableCell>
                             </TableRow>
@@ -869,8 +932,20 @@ export function AssessmentsPage({
         engagementLookup={engagementLookup}
         targetLookup={targetLookup}
         refreshToken={detailRefreshToken}
-        onClose={() => setDetailAssessmentId(null)}
+        onClose={() => {
+          if (detailAssessmentId) {
+            handleActiveExecutionChange(detailAssessmentId, false);
+          }
+          setDetailAssessmentId(null);
+        }}
         onRequestCancel={(assessment) => setCancelTarget(assessment)}
+        onRequestDelete={(assessment) => setDeleteTarget(assessment)}
+        onActiveExecutionChange={handleActiveExecutionChange}
+        onViewResults={(assessment) =>
+          navigate(
+            `/reports?engagementId=${assessment.engagementId}&assessmentId=${assessment.id}`,
+          )
+        }
       />
 
       <CancelAssessmentDialog
@@ -879,6 +954,17 @@ export function AssessmentsPage({
         onClose={() => setCancelTarget(null)}
         onCancelled={handleCancelled}
         onConflict={handleCancelConflict}
+      />
+
+      <DeleteAssessmentDialog
+        open={deleteTarget !== null}
+        assessment={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onDeleted={handleDeleted}
+        onConflictOrMissing={() => {
+          setDetailRefreshToken((n) => n + 1);
+          triggerListReload(false);
+        }}
       />
     </Box>
   );

@@ -36,6 +36,10 @@ class AssessmentRunModel(Base):
             "'partial_success', 'failed', 'cancelled')",
             name="valid_run_status",
         ),
+        CheckConstraint(
+            "preparation_state IN ('preparing', 'ready', 'failed', 'cancelled')",
+            name="valid_run_preparation_state",
+        ),
         CheckConstraint("total_children >= 1 AND total_children <= 8", name="bounded_run_children"),
         CheckConstraint("completed_children >= 0", name="nonneg_completed_children"),
         CheckConstraint("failed_children >= 0", name="nonneg_failed_children"),
@@ -84,6 +88,12 @@ class AssessmentRunModel(Base):
         server_default=text("1"),
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False)
+    preparation_state: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="ready",
+        server_default=text("'ready'"),
+    )
     selected_tools_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON,
         nullable=False,

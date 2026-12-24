@@ -23,15 +23,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import Select, or_, select, text
+from sqlalchemy import Select, and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ValidationAppError
+from app.db.models.assessment import AssessmentModel
 from app.db.models.execution import AssessmentExecutionModel
+from app.db.models.run import AssessmentRunModel
 from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
 from app.domain.execution_adapters import ExecutionAdapterRegistry, MockExecutionAdapter
-from app.domain.executions import AssessmentExecutionRecord, CleanupStatus, ExecutionStatus
+from app.domain.executions import (
+    ACTIVE_EXECUTION_STATUSES,
+    AssessmentExecutionRecord,
+    CleanupStatus,
+    ExecutionStatus,
+)
+from app.domain.runs import RunPreparationState, RunStatus
 from app.domain.runtime import CleanupOutcome, RuntimeKind
 from app.domain.scanners import ClosedScannerRegistry, ParsedScannerOutput, ScannerAdapter
 from app.repositories.assessment_repository import SQLAlchemyAssessmentRepository
@@ -203,7 +211,170 @@ class LocalExecutionWorker:
             for rec in batch:
                 seen.add(rec.id)
                 reconciled_count += await self._reconcile_interrupted(rec)
+        reconciled_count += await self._reconcile_interrupted_runs()
         return reconciled_count
+
+    async def _reconcile_interrupted_runs(self) -> int:
+        """Finalize multi-tool runs left in `preparation_state='preparing'` after a crash.
+
+        Supported deployment assumption (ADR-016):
+        - Relies on the single-process one-backend-per-SQLite-database lock and executes
+          during FastAPI `lifespan` before HTTP requests are served. Split API and worker
+          processes sharing one SQLite database are NOT supported.
+
+        Safety guarantees:
+        - Each run is recovered inside its own isolated transaction and exception boundary
+          so a failure on one run is logged and does not abort recovery of other runs.
+        - Queued children are cancelled (`QUEUED -> CANCELLED`) without deleting records or
+          discarding cleanup obligations; active children keep the parent non-terminal until
+          termination is confirmed.
+        """
+        reconciled_count = 0
+        seen: set[str] = set()
+        while True:
+            async with self._db_manager.session_factory() as session:
+                run_repo = SQLAlchemyAssessmentRunRepository(session)
+                ids = await run_repo.list_preparing_ids(exclude_ids=seen, limit=100)
+            if not ids:
+                break
+            for run_id in ids:
+                seen.add(run_id)
+                try:
+                    recovered = await self._recover_single_interrupted_run(run_id)
+                except Exception:
+                    logger.exception(
+                        "Failed to recover interrupted preparing run %s",
+                        run_id,
+                        extra={"run_id": run_id},
+                    )
+                    continue
+                if recovered:
+                    reconciled_count += 1
+        return reconciled_count
+
+    async def _recover_single_interrupted_run(self, run_id: str) -> bool:
+        """Atomically recover one run left in `preparation_state='preparing'`."""
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                run_repo = SQLAlchemyAssessmentRunRepository(session)
+                exec_repo = SQLAlchemyExecutionRepository(session)
+                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
+                run = await run_repo.get_by_id(run_id)
+                if run is None or run.preparation_state is not RunPreparationState.PREPARING:
+                    await session.rollback()
+                    return False
+                now = self._now_fn().astimezone(UTC)
+                children = await exec_repo.list_by_run(run.id)
+                reason = "Parent run preparation interrupted by backend restart."
+                cancelled_queued = 0
+                for child in children:
+                    if child.status is not ExecutionStatus.QUEUED:
+                        continue
+                    updated_child = await exec_repo.transition_status(
+                        child.id,
+                        expected_status=ExecutionStatus.QUEUED,
+                        target_status=ExecutionStatus.CANCELLED,
+                        updated_at=now,
+                        cancellation_requested_at=now,
+                        cancellation_reason=reason,
+                        finished_at=now,
+                        cleanup_status=CleanupStatus.NOT_STARTED,
+                        commit=False,
+                    )
+                    if updated_child is not None:
+                        cancelled_queued += 1
+                        await audit_svc.record_event(
+                            event_type="execution.cancelled",
+                            actor=self._worker_id,
+                            source="execution_worker",
+                            outcome=AuditOutcome.SUCCESS,
+                            resource_type="assessment_execution",
+                            resource_id=updated_child.id,
+                            metadata={
+                                "assessment_id": updated_child.assessment_id,
+                                "engagement_id": updated_child.engagement_id,
+                                "target_id": updated_child.target_id,
+                                "run_id": run.id,
+                                "previous_status": ExecutionStatus.QUEUED.value,
+                                "new_status": ExecutionStatus.CANCELLED.value,
+                                "cleanup_status": updated_child.cleanup_status.value,
+                                "cancellation_reason": reason,
+                                "allows_execution": False,
+                            },
+                            commit=False,
+                        )
+                refreshed = await exec_repo.list_by_run(run.id)
+                completed = sum(1 for c in refreshed if c.status is ExecutionStatus.COMPLETED)
+                failed = sum(
+                    1
+                    for c in refreshed
+                    if c.status in (ExecutionStatus.FAILED, ExecutionStatus.TIMED_OUT)
+                )
+                cancelled = sum(1 for c in refreshed if c.status is ExecutionStatus.CANCELLED)
+                blocked = sum(1 for c in refreshed if c.status is ExecutionStatus.POLICY_BLOCKED)
+                outstanding_active = [c for c in refreshed if c.status in ACTIVE_EXECUTION_STATUSES]
+                was_cancelled = (
+                    run.cancellation_requested_at is not None or run.status is RunStatus.CANCELLING
+                )
+                next_prep = (
+                    RunPreparationState.CANCELLED if was_cancelled else RunPreparationState.FAILED
+                )
+                if outstanding_active:
+                    next_status = (
+                        RunStatus.CANCELLING
+                        if (
+                            was_cancelled
+                            or any(c.status is ExecutionStatus.CANCELLING for c in refreshed)
+                        )
+                        else RunStatus.RUNNING
+                    )
+                    finished_at = None
+                else:
+                    next_status = RunStatus.CANCELLED if was_cancelled else RunStatus.FAILED
+                    finished_at = run.finished_at or now
+                updated_run = await run_repo.update_aggregate(
+                    run_id=run.id,
+                    status=next_status,
+                    completed_children=completed,
+                    failed_children=failed,
+                    cancelled_children=cancelled,
+                    blocked_children=blocked,
+                    preparation_state=next_prep,
+                    finished_at=finished_at,
+                    now=now,
+                    expected_preparation_state=RunPreparationState.PREPARING,
+                    commit=False,
+                )
+                if updated_run is None:
+                    await session.rollback()
+                    return False
+                await audit_svc.record_event(
+                    event_type="assessment_run.preparation_interrupted",
+                    actor=self._worker_id,
+                    source="execution_worker",
+                    outcome=AuditOutcome.FAILURE,
+                    resource_type="assessment_run",
+                    resource_id=run.id,
+                    metadata={
+                        "run_id": run.id,
+                        "assessment_id": run.assessment_id,
+                        "status": next_status.value,
+                        "preparation_state": next_prep.value,
+                        "prepared_children": len(refreshed),
+                        "cancelled_queued_children": cancelled_queued,
+                        "active_children": len(outstanding_active),
+                        "total_children": run.total_children,
+                        "reason": "Run preparation interrupted by backend restart.",
+                    },
+                    commit=False,
+                )
+                await session.commit()
+                return True
+            except Exception:
+                await session.rollback()
+                raise
 
     async def _interrupted_batch(self, seen: set[str]) -> list[AssessmentExecutionRecord]:
         async with self._db_manager.session_factory() as session:
@@ -298,7 +469,30 @@ class LocalExecutionWorker:
             kind = or_(kind, AssessmentExecutionModel.runtime_kind.is_(None))
         return (
             select(AssessmentExecutionModel.id)
-            .where(AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value, kind)
+            .join(
+                AssessmentModel,
+                AssessmentModel.id == AssessmentExecutionModel.assessment_id,
+            )
+            .outerjoin(
+                AssessmentRunModel,
+                AssessmentRunModel.id == AssessmentExecutionModel.run_id,
+            )
+            .where(
+                AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value,
+                AssessmentModel.deleted_at.is_(None),
+                or_(
+                    AssessmentExecutionModel.run_id.is_(None),
+                    and_(
+                        AssessmentRunModel.id.is_not(None),
+                        AssessmentRunModel.status.in_(
+                            (RunStatus.QUEUED.value, RunStatus.RUNNING.value)
+                        ),
+                        AssessmentRunModel.cancellation_requested_at.is_(None),
+                        AssessmentRunModel.preparation_state == RunPreparationState.READY.value,
+                    ),
+                ),
+                kind,
+            )
             .order_by(AssessmentExecutionModel.created_at.asc(), AssessmentExecutionModel.id.asc())
             .limit(1)
         )

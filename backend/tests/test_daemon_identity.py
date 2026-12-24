@@ -258,7 +258,7 @@ async def test_identity_is_write_once_and_migration_preserves_triggers(
     await asyncio.to_thread(command.downgrade, config, "20261220_0016")
     before = await _triggers(db)
     await db.dispose()
-    await asyncio.to_thread(command.upgrade, config, "head")
+    await asyncio.to_thread(command.upgrade, config, "20261220_0017")
     after = await _triggers(db)
 
     assert before and {name: after[name] for name in before} == before

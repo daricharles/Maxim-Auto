@@ -121,6 +121,11 @@ class AssessmentRecord:
     updated_at: datetime
     cancelled_at: datetime | None = None
     cancellation_reason: str | None = None
+    deleted_at: datetime | None = None
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
 
     def __post_init__(self) -> None:
         _require_canonical_uuid(self.id, field_name="id")
@@ -156,6 +161,8 @@ class AssessmentRecord:
 
         _require_tz_aware(self.created_at, field_name="created_at")
         _require_tz_aware(self.updated_at, field_name="updated_at")
+        if self.deleted_at is not None:
+            _require_tz_aware(self.deleted_at, field_name="deleted_at")
 
         if self.status is AssessmentStatus.POLICY_VERIFIED:
             if self.checkpoint_a_outcome is not PolicyOutcome.ALLOW:

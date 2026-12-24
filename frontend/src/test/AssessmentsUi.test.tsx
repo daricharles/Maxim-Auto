@@ -1131,4 +1131,408 @@ describe('Phase 3C.4 Crystalline Assessments UI', () => {
       expect(screen.getByTestId('location-search')).toHaveTextContent('');
     });
   });
+
+  it('supports soft deletion with confirmation dialog, preserves history notice, refreshes list, and handles 409 error', async () => {
+    const assessment = makeAssessment();
+    let deleted = false;
+    let shouldFailConflict = true;
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ENG_A], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TGT_A1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_assessments') {
+        return Promise.resolve({
+          items: deleted ? [] : [assessment],
+          total: deleted ? 0 : 1,
+          limit: 20,
+          offset: 0,
+        });
+      }
+      if (cmd === 'get_assessment') {
+        if (deleted) {
+          return Promise.reject({ code: 'not_found', message: 'Assessment not found.' });
+        }
+        return Promise.resolve(assessment);
+      }
+      if (cmd === 'list_assessment_executions') {
+        return Promise.resolve({ items: [], total: 0, limit: 1, offset: 0 });
+      }
+      if (cmd === 'list_assessment_runs') {
+        return Promise.resolve({ items: [], total: 0, limit: 25, offset: 0 });
+      }
+      if (cmd === 'delete_assessment') {
+        if (shouldFailConflict) {
+          shouldFailConflict = false;
+          return Promise.reject({
+            code: 'conflict',
+            message: 'Assessment cannot be deleted while execution is running.',
+          });
+        }
+        deleted = true;
+        return Promise.resolve(undefined);
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderAssessments();
+    expect(await screen.findByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`)).toBeEnabled();
+
+    // Open confirmation from table row and cancel -> row preserved
+    fireEvent.click(screen.getByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`));
+    const dialog = await screen.findByTestId('delete-assessment-dialog');
+    expect(within(dialog).getByText(assessment.name)).toBeTruthy();
+    expect(within(dialog).queryByText(/dashboard views/i)).toBeNull();
+    expect(
+      within(dialog).getByText(/Recent Activity and the Activity Log/i),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(/unprepared tool slots, or has unresolved cleanup/i),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep Assessment' }));
+    await waitFor(() => expect(screen.queryByTestId('delete-assessment-dialog')).toBeNull());
+    expect(invokeMock).not.toHaveBeenCalledWith('delete_assessment', expect.anything());
+
+    // Open detail view -> click Delete Assessment -> 409 error shown inside dialog
+    fireEvent.click(screen.getByTestId(`assessment-details-${ASSESS_VERIFIED_ID}`));
+    fireEvent.click(await screen.findByTestId('assessment-detail-delete-button'));
+    const confirmBtn = await screen.findByTestId('confirm-delete-assessment-button');
+    fireEvent.click(confirmBtn);
+    expect(await screen.findByTestId('delete-assessment-error')).toHaveTextContent(
+      'Assessment cannot be deleted while execution is running.',
+    );
+
+    // Retry delete -> succeeds, closes both dialogs, shows banner, refreshes list
+    fireEvent.click(screen.getByTestId('confirm-delete-assessment-button'));
+    await waitFor(() => expect(screen.queryByTestId('delete-assessment-dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId('assessment-detail-dialog')).toBeNull());
+    expect(await screen.findByText(/deleted/i)).toBeTruthy();
+    expect(screen.queryByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`)).toBeNull();
+  });
+
+  it('disables Delete Assessment in detail dialog when execution is active and handles stale deep links', async () => {
+    const assessment = makeAssessment();
+
+    invokeMock.mockImplementation((cmd: string, args?: { request?: { assessmentId?: string } }) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ENG_A], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TGT_A1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_assessments') {
+        return Promise.resolve({ items: [assessment], total: 1, limit: 20, offset: 0 });
+      }
+      if (cmd === 'get_assessment') {
+        if (args?.request?.assessmentId === ASSESS_DENIED_ID) {
+          return Promise.reject({ code: 'not_found', message: 'Assessment not found.' });
+        }
+        return Promise.resolve(assessment);
+      }
+      if (cmd === 'list_assessment_executions') {
+        return Promise.resolve({
+          items: [
+            {
+              id: '99999999-1111-4222-8333-444444444444',
+              assessmentId: ASSESS_VERIFIED_ID,
+              engagementId: ENG_A_ID,
+              targetId: TGT_A1_ID,
+              attemptNumber: 1,
+              checkpointASnapshotId: SNAP_1_ID,
+              checkpointBSnapshotId: SNAP_1_ID,
+              checkpointBOutcome: 'allow',
+              checkpointBReasonCodes: ['SCOPE_MATCHED_OFFLINE'],
+              allowsExecution: false,
+              toolId: 'mock-scanner',
+              toolVersion: '1.0.0',
+              toolImageDigest: null,
+              toolConfig: {},
+              status: 'running',
+              workerId: 'w1',
+              containerId: null,
+              exitCode: null,
+              cleanupStatus: 'pending',
+              timeoutSeconds: 60,
+              cancellationRequestedAt: null,
+              cancellationReason: null,
+              startedAt: '2026-12-20T12:00:00Z',
+              finishedAt: null,
+              createdAt: '2026-12-20T12:00:00Z',
+              updatedAt: '2026-12-20T12:00:00Z',
+              runId: null,
+              toolSlotIndex: null,
+              runtimeKind: 'rootless',
+              daemonId: null,
+            },
+          ],
+          total: 1,
+          limit: 1,
+          offset: 0,
+        });
+      }
+      if (cmd === 'get_execution') {
+        return Promise.resolve({
+          id: '99999999-1111-4222-8333-444444444444',
+          assessmentId: ASSESS_VERIFIED_ID,
+          engagementId: ENG_A_ID,
+          targetId: TGT_A1_ID,
+          attemptNumber: 1,
+          checkpointASnapshotId: SNAP_1_ID,
+          checkpointBSnapshotId: SNAP_1_ID,
+          checkpointBOutcome: 'allow',
+          checkpointBReasonCodes: ['SCOPE_MATCHED_OFFLINE'],
+          allowsExecution: false,
+          toolId: 'mock-scanner',
+          toolVersion: '1.0.0',
+          toolImageDigest: null,
+          toolConfig: {},
+          status: 'running',
+          workerId: 'w1',
+          containerId: null,
+          exitCode: null,
+          cleanupStatus: 'pending',
+          timeoutSeconds: 60,
+          cancellationRequestedAt: null,
+          cancellationReason: null,
+          startedAt: '2026-12-20T12:00:00Z',
+          finishedAt: null,
+          createdAt: '2026-12-20T12:00:00Z',
+          updatedAt: '2026-12-20T12:00:00Z',
+          runId: null,
+          toolSlotIndex: null,
+          runtimeKind: 'rootless',
+          daemonId: null,
+        });
+      }
+      if (cmd === 'list_assessment_runs') {
+        return Promise.resolve({ items: [], total: 0, limit: 25, offset: 0 });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    const first = renderAssessments();
+    fireEvent.click(await screen.findByTestId(`assessment-details-${ASSESS_VERIFIED_ID}`));
+    await waitFor(() =>
+      expect(screen.getByTestId('assessment-detail-delete-button')).toBeDisabled(),
+    );
+    expect(screen.getByTestId('assessment-detail-delete-blocked-note')).toBeTruthy();
+    first.unmount();
+
+    // Stale deep link to deleted assessment renders clean error, never stale details
+    renderAssessments(`/assessments?engagementId=${ENG_A_ID}&assessmentId=${ASSESS_DENIED_ID}`);
+    expect(await screen.findByTestId('assessment-detail-error')).toHaveTextContent(
+      'Assessment not found.',
+    );
+  });
+
+  it('disables Delete Assessment in detail dialog when a multi-tool run is active', async () => {
+    const assessment = makeAssessment();
+    const runId = 'aaaaaaaa-1111-4222-8333-444444444444';
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ENG_A], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TGT_A1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_assessments') {
+        return Promise.resolve({ items: [assessment], total: 1, limit: 20, offset: 0 });
+      }
+      if (cmd === 'get_assessment') {
+        return Promise.resolve(assessment);
+      }
+      if (cmd === 'list_assessment_executions') {
+        return Promise.resolve({ items: [], total: 0, limit: 1, offset: 0 });
+      }
+      if (cmd === 'list_assessment_runs') {
+        return Promise.resolve({
+          items: [
+            {
+              id: runId,
+              assessmentId: ASSESS_VERIFIED_ID,
+              engagementId: ENG_A_ID,
+              targetId: TGT_A1_ID,
+              executionMode: 'sequential',
+              maxConcurrency: 1,
+              status: 'running',
+              totalChildren: 2,
+              completedChildren: 0,
+              failedChildren: 0,
+              cancelledChildren: 0,
+              blockedChildren: 0,
+              cancellationRequestedAt: null,
+              cancellationReason: null,
+              startedAt: '2026-12-20T12:00:00Z',
+              finishedAt: null,
+              createdAt: '2026-12-20T12:00:00Z',
+              updatedAt: '2026-12-20T12:00:00Z',
+            },
+          ],
+          total: 1,
+          limit: 1,
+          offset: 0,
+        });
+      }
+      if (cmd === 'get_assessment_run') {
+        return Promise.resolve({
+          run: {
+            id: runId,
+            assessmentId: ASSESS_VERIFIED_ID,
+            engagementId: ENG_A_ID,
+            targetId: TGT_A1_ID,
+            executionMode: 'sequential',
+            maxConcurrency: 1,
+            status: 'running',
+            totalChildren: 2,
+            completedChildren: 0,
+            failedChildren: 0,
+            cancelledChildren: 0,
+            blockedChildren: 0,
+            cancellationRequestedAt: null,
+            cancellationReason: null,
+            startedAt: '2026-12-20T12:00:00Z',
+            finishedAt: null,
+            createdAt: '2026-12-20T12:00:00Z',
+            updatedAt: '2026-12-20T12:00:00Z',
+          },
+          children: [],
+        });
+      }
+      if (cmd === 'list_run_findings') {
+        return Promise.resolve({ runId, items: [], total: 0, overlapGroups: {} });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    const hadTauri = '__TAURI_INTERNALS__' in window;
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
+    try {
+      renderAssessments();
+      fireEvent.click(await screen.findByTestId(`assessment-details-${ASSESS_VERIFIED_ID}`));
+      await waitFor(() =>
+        expect(screen.getByTestId('assessment-detail-delete-button')).toBeDisabled(),
+      );
+      expect(screen.getByTestId('assessment-detail-delete-blocked-note')).toHaveTextContent(
+        /execution, multi-tool run, or cleanup is active/i,
+      );
+    } finally {
+      if (!hadTauri) {
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+      }
+    }
+  });
+
+  it('clears stale deletion-blocking state when detail dialog closes and refreshes on reopen (N5)', async () => {
+    const assessment = makeAssessment();
+    const execId = '99999999-1111-4222-8333-444444444444';
+    let execStatus: 'running' | 'completed' = 'running';
+    let cleanupStatus: 'pending' | 'verified' = 'pending';
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_engagements') {
+        return Promise.resolve({ items: [ENG_A], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_targets') {
+        return Promise.resolve({ items: [TGT_A1], total: 1, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_assessments') {
+        return Promise.resolve({ items: [assessment], total: 1, limit: 20, offset: 0 });
+      }
+      if (cmd === 'get_assessment') {
+        return Promise.resolve(assessment);
+      }
+      if (cmd === 'list_assessment_executions' || cmd === 'get_execution') {
+        const dto = {
+          id: execId,
+          assessmentId: ASSESS_VERIFIED_ID,
+          engagementId: ENG_A_ID,
+          targetId: TGT_A1_ID,
+          attemptNumber: 1,
+          checkpointASnapshotId: SNAP_1_ID,
+          checkpointBSnapshotId: SNAP_1_ID,
+          checkpointBOutcome: 'allow',
+          checkpointBReasonCodes: ['SCOPE_MATCHED_OFFLINE'],
+          allowsExecution: false,
+          toolId: 'mock-scanner',
+          toolVersion: '1.0.0',
+          toolImageDigest: null,
+          toolConfig: {},
+          status: execStatus,
+          workerId: 'w1',
+          containerId: null,
+          exitCode: execStatus === 'completed' ? 0 : null,
+          cleanupStatus,
+          timeoutSeconds: 60,
+          cancellationRequestedAt: null,
+          cancellationReason: null,
+          startedAt: '2026-12-20T12:00:00Z',
+          finishedAt: execStatus === 'completed' ? '2026-12-20T12:01:00Z' : null,
+          createdAt: '2026-12-20T12:00:00Z',
+          updatedAt: '2026-12-20T12:00:00Z',
+          runId: null,
+          toolSlotIndex: null,
+          runtimeKind: 'rootless',
+          daemonId: null,
+        };
+        return cmd === 'get_execution'
+          ? Promise.resolve(dto)
+          : Promise.resolve({ items: [dto], total: 1, limit: 1, offset: 0 });
+      }
+      if (cmd === 'list_execution_findings') {
+        return Promise.resolve({ items: [], total: 0, limit: 100, offset: 0 });
+      }
+      if (cmd === 'list_execution_evidence') {
+        return Promise.resolve({ items: [], total: 0, limit: 50, offset: 0 });
+      }
+      if (cmd === 'get_execution_logs') {
+        return Promise.resolve({ executionId: execId, streams: [] });
+      }
+      if (cmd === 'list_assessment_runs') {
+        return Promise.resolve({ items: [], total: 0, limit: 25, offset: 0 });
+      }
+      return Promise.reject({ code: 'invalid_request', message: `Unexpected ${cmd}` });
+    });
+
+    renderAssessments();
+    const rowDeleteBtn = await screen.findByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`);
+    expect(rowDeleteBtn).toBeEnabled();
+
+    // Open detail dialog while execution is running -> both detail and row Delete disabled.
+    fireEvent.click(screen.getByTestId(`assessment-details-${ASSESS_VERIFIED_ID}`));
+    await waitFor(() =>
+      expect(screen.getByTestId('assessment-detail-delete-button')).toBeDisabled(),
+    );
+    expect(screen.getByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`)).toBeDisabled();
+
+    // Close detail dialog -> stale row blocking state is cleared.
+    const dialog = screen.getByTestId('assessment-detail-dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByTestId('assessment-detail-dialog')).toBeNull());
+    await waitFor(() =>
+      expect(screen.getByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`)).toBeEnabled(),
+    );
+
+    // Reopen while still running -> disabled again.
+    fireEvent.click(screen.getByTestId(`assessment-details-${ASSESS_VERIFIED_ID}`));
+    await waitFor(() =>
+      expect(screen.getByTestId('assessment-detail-delete-button')).toBeDisabled(),
+    );
+    fireEvent.click(
+      within(screen.getByTestId('assessment-detail-dialog')).getByRole('button', { name: 'Close' }),
+    );
+    await waitFor(() => expect(screen.queryByTestId('assessment-detail-dialog')).toBeNull());
+
+    // Backend execution completes with verified cleanup -> reopen reflects live state.
+    execStatus = 'completed';
+    cleanupStatus = 'verified';
+    fireEvent.click(screen.getByTestId(`assessment-details-${ASSESS_VERIFIED_ID}`));
+    await waitFor(() =>
+      expect(screen.getByTestId('assessment-detail-delete-button')).toBeEnabled(),
+    );
+    expect(screen.getByTestId(`assessment-delete-${ASSESS_VERIFIED_ID}`)).toBeEnabled();
+  });
 });

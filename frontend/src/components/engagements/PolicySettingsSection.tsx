@@ -24,9 +24,13 @@ import { StatusBadge } from '../StatusBadge';
 
 export interface PolicySettingsSectionProps {
   engagementId: string;
+  onSettingsChanged?: (settings: EngagementPolicySettingsDto) => void;
 }
 
-export function PolicySettingsSection({ engagementId }: PolicySettingsSectionProps) {
+export function PolicySettingsSection({
+  engagementId,
+  onSettingsChanged,
+}: PolicySettingsSectionProps) {
   const [settings, setSettings] = useState<EngagementPolicySettingsDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -89,6 +93,7 @@ export function PolicySettingsSection({ engagementId }: PolicySettingsSectionPro
         allowPrivateTargets,
       });
       setSettings(updated);
+      onSettingsChanged?.(updated);
     } catch (err) {
       setError(
         err instanceof PolicySettingsIpcError

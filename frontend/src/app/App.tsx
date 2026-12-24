@@ -6,7 +6,7 @@ import { AssessmentsPage } from '../pages/AssessmentsPage';
 import { EngagementsTargetsPage } from '../pages/EngagementsTargetsPage';
 import { NewAssessmentPage } from '../pages/NewAssessmentPage';
 import { OverviewPage } from '../pages/OverviewPage';
-import { FindingsPage, ReportsPage } from '../pages/SectionPlaceholderPages';
+import { ResultsPage } from '../pages/ResultsPage';
 import { SettingsPage } from '../pages/SettingsPage';
 import { ToolLibraryPage } from '../pages/ToolLibraryPage';
 import { AppThemeProvider, useAppTheme } from '../theme/ThemeProvider';
@@ -46,8 +46,8 @@ export function AppRoutes() {
         <Route path="/tools" element={<ToolLibraryPage />} />
         <Route path="/targets" element={<EngagementsTargetsPage />} />
         <Route path="/targets/:engagementId" element={<EngagementsTargetsPage />} />
-        <Route path="/findings" element={<FindingsPage />} />
-        <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/findings" element={<ResultsPage view="findings" />} />
+        <Route path="/reports" element={<ResultsPage view="reports" />} />
         <Route path="/activity-log" element={<ActivityLogPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

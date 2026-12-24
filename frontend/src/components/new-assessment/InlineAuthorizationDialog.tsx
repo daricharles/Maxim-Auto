@@ -48,6 +48,8 @@ export function InlineAuthorizationDialog({
     if (isSubmitting) return;
     setReference('');
     setAuthorizedBy('');
+    setValidFrom(defaultFrom());
+    setValidUntil(defaultUntil());
     setNotes('');
     setError(null);
     onClose();
@@ -61,8 +63,12 @@ export function InlineAuthorizationDialog({
       setError('Authorization reference and approver name are required.');
       return;
     }
-    if (!fromIso || !untilIso) {
+    if (!fromIso || fromIso === 'invalid' || !untilIso || untilIso === 'invalid') {
       setError('Provide valid UTC start and expiry timestamps.');
+      return;
+    }
+    if (Date.parse(untilIso) <= Date.parse(fromIso)) {
+      setError('Valid Until must be later than Valid From.');
       return;
     }
     setError(null);

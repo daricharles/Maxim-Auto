@@ -1071,14 +1071,16 @@ mod policy_settings_tests {
     }
 
     #[test]
-    fn policy_decision_validator_rejects_allows_execution_true() {
+    fn policy_decision_validator_rejects_allows_execution_true_and_mismatches() {
         let eng_id = ValidatedUuid::parse("11111111-1111-4111-8111-111111111111").unwrap();
-        let bad = BackendPolicyDecisionPayload {
+        let target_id = ValidatedUuid::parse("33333333-3333-4333-8333-333333333333").unwrap();
+        let other_target = ValidatedUuid::parse("44444444-4444-4444-8444-444444444444").unwrap();
+        let make_payload = || BackendPolicyDecisionPayload {
             decision_id: "22222222-2222-4222-8222-222222222222".to_string(),
             outcome: "allow".to_string(),
-            allows_execution: true,
+            allows_execution: false,
             engagement_id: eng_id.as_str().to_string(),
-            target_id: None,
+            target_id: Some(target_id.as_str().to_string()),
             assessment_id: None,
             checkpoint: PolicyCheckpointKind::AssessmentCreate,
             evaluated_at: "2026-12-23T14:00:00Z".to_string(),
@@ -1094,6 +1096,235 @@ mod policy_settings_tests {
             matcher_version: None,
             classifier_version: None,
         };
-        assert!(crate::backend::engagements::validate_policy_decision_payload(bad, &eng_id).is_err());
+
+        let mut bad_exec = make_payload();
+        bad_exec.allows_execution = true;
+        assert!(
+            crate::backend::engagements::validate_policy_decision_payload(
+                bad_exec,
+                &eng_id,
+                Some(&target_id),
+                PolicyCheckpointKind::AssessmentCreate,
+            )
+            .is_err()
+        );
+
+        let mut bad_checkpoint = make_payload();
+        bad_checkpoint.checkpoint = PolicyCheckpointKind::PreExecution;
+        assert!(
+            crate::backend::engagements::validate_policy_decision_payload(
+                bad_checkpoint,
+                &eng_id,
+                Some(&target_id),
+                PolicyCheckpointKind::AssessmentCreate,
+            )
+            .is_err()
+        );
+
+        let mut bad_target = make_payload();
+        bad_target.target_id = Some(other_target.as_str().to_string());
+        assert!(
+            crate::backend::engagements::validate_policy_decision_payload(
+                bad_target,
+                &eng_id,
+                Some(&target_id),
+                PolicyCheckpointKind::AssessmentCreate,
+            )
+            .is_err()
+        );
+
+        let mut missing_target_allow = make_payload();
+        missing_target_allow.target_id = None;
+        assert!(
+            crate::backend::engagements::validate_policy_decision_payload(
+                missing_target_allow,
+                &eng_id,
+                Some(&target_id),
+                PolicyCheckpointKind::AssessmentCreate,
+            )
+            .is_err()
+        );
+
+        let mut missing_target_deny = make_payload();
+        missing_target_deny.outcome = "deny".to_string();
+        missing_target_deny.target_id = None;
+        assert!(
+            crate::backend::engagements::validate_policy_decision_payload(
+                missing_target_deny,
+                &eng_id,
+                Some(&target_id),
+                PolicyCheckpointKind::AssessmentCreate,
+            )
+            .is_ok()
+        );
+
+        let mut empty_reasons = make_payload();
+        empty_reasons.reason_codes = vec![];
+        assert!(
+            crate::backend::engagements::validate_policy_decision_payload(
+                empty_reasons,
+                &eng_id,
+                Some(&target_id),
+                PolicyCheckpointKind::AssessmentCreate,
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn transport_exclusions_policy_evaluate_and_adapters_validate_routes_auth_and_errors() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (mgr, client, token) = running_client(port);
+        let expected_token = token.clone();
+        let eng_id = "11111111-1111-4111-8111-111111111111";
+        let tgt_id = "22222222-2222-4222-8222-222222222222";
+        let excl_id = "33333333-3333-4333-8333-333333333333";
+        let dec_id = "44444444-4444-4444-8444-444444444444";
+
+        let server = tokio::spawn(async move {
+            let mut buf = vec![0u8; 8192];
+
+            // 1. GET exclusions -> 200
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            let n1 = s1.read(&mut buf).await.expect("read 1");
+            let req1 = String::from_utf8_lossy(&buf[..n1]);
+            assert!(req1.starts_with(&format!(
+                "GET /api/v1/engagements/{eng_id}/exclusions?limit=100&offset=0 HTTP/1.1"
+            )));
+            assert!(
+                req1.contains(&format!("authorization: Bearer {expected_token}"))
+                    || req1.contains(&format!("Authorization: Bearer {expected_token}"))
+            );
+            let b1 = format!(
+                r#"{{"items":[{{"id":"{excl_id}","engagement_id":"{eng_id}","exclusion_type":"hostname","submitted_value":"admin.example.com","canonical_value":"admin.example.com","include_subdomains":false,"description":null,"created_at":"2026-12-23T14:00:00Z","updated_at":"2026-12-23T14:00:00Z"}}],"total":1,"limit":100,"offset":0}}"#
+            );
+            let r1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                b1.len(),
+                b1
+            );
+            s1.write_all(r1.as_bytes()).await.expect("write 1");
+            let _ = s1.shutdown().await;
+
+            // 2. POST policy/evaluate -> 200 (must include Idempotency-Key + X-Request-Expires-At)
+            let (mut s2, _) = listener.accept().await.expect("accept 2");
+            let n2 = s2.read(&mut buf).await.expect("read 2");
+            let req2 = String::from_utf8_lossy(&buf[..n2]);
+            let lower2 = req2.to_ascii_lowercase();
+            assert!(req2.starts_with(&format!(
+                "POST /api/v1/engagements/{eng_id}/policy/evaluate HTTP/1.1"
+            )));
+            assert!(lower2.contains("idempotency-key:"));
+            assert!(lower2.contains("x-request-expires-at:"));
+            assert!(lower2.contains(&format!(
+                "authorization: bearer {}",
+                expected_token.to_ascii_lowercase()
+            )));
+            let b2 = format!(
+                r#"{{"decision_id":"{dec_id}","outcome":"allow","allows_execution":false,"engagement_id":"{eng_id}","target_id":"{tgt_id}","assessment_id":null,"checkpoint":"assessment_create","evaluated_at":"2026-12-23T14:00:00Z","policy_version":"3b.2","reason_codes":["SCOPE_MATCHED_OFFLINE"],"explanation":"ok","matched_authorization_ids":[],"retryable":false,"scope_status":"in_scope","address_tier":"public","address_category":"global","dns_verified":false,"matcher_version":"1.0","classifier_version":"1.0"}}"#
+            );
+            let r2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                b2.len(),
+                b2
+            );
+            s2.write_all(r2.as_bytes()).await.expect("write 2");
+            let _ = s2.shutdown().await;
+
+            // 3. POST policy/evaluate -> 302 redirect (must be rejected)
+            let (mut s3, _) = listener.accept().await.expect("accept 3");
+            let _ = s3.read(&mut buf).await.expect("read 3");
+            let r3 = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/leak\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            s3.write_all(r3.as_bytes()).await.expect("write 3");
+            let _ = s3.shutdown().await;
+
+            // 4. GET /api/v1/executions/adapters -> 200
+            let (mut s4, _) = listener.accept().await.expect("accept 4");
+            let n4 = s4.read(&mut buf).await.expect("read 4");
+            let req4 = String::from_utf8_lossy(&buf[..n4]);
+            assert!(req4.starts_with("GET /api/v1/executions/adapters HTTP/1.1"));
+            assert!(
+                req4.contains(&format!("authorization: Bearer {expected_token}"))
+                    || req4.contains(&format!("Authorization: Bearer {expected_token}"))
+            );
+            let b4 = r#"{"items":[{"tool_id":"mock-scanner","tool_version":"1.0.0","display_name":"Mock Scanner","pinned_commit_sha":null,"supported_target_types":["url"],"requires_llm_broker":false,"requires_temporal_sidecar":false,"requires_source_mount_ro":false,"network_mode":"none","output_formats":["json"],"is_simulated":true,"default_timeout_seconds":30,"max_timeout_seconds":120,"ready":true,"readiness_reason_code":"READY","readiness_detail":"ready"}],"builder_isolation_mode":"rootless_docker","builder_isolation_note":"Rootless active"}"#;
+            let r4 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                b4.len(),
+                b4
+            );
+            s4.write_all(r4.as_bytes()).await.expect("write 4");
+            let _ = s4.shutdown().await;
+
+            // 5. GET /api/v1/executions/adapters -> 500 sanitized error
+            let (mut s5, _) = listener.accept().await.expect("accept 5");
+            let _ = s5.read(&mut buf).await.expect("read 5");
+            let b5 = format!(r#"{{"detail":"boom {expected_token}"}}"#);
+            let r5 = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                b5.len(),
+                b5
+            );
+            s5.write_all(r5.as_bytes()).await.expect("write 5");
+            let _ = s5.shutdown().await;
+        });
+
+        let excl = resolve_list_scope_exclusions(
+            &client,
+            ListScopeExclusionsRequest {
+                engagement_id: eng_id.to_string(),
+                limit: Some(100),
+                offset: Some(0),
+            },
+        )
+        .await
+        .expect("list exclusions");
+        assert_eq!(excl.items.len(), 1);
+        assert_eq!(excl.items[0].canonical_value, "admin.example.com");
+
+        let decision = resolve_evaluate_engagement_policy(
+            &client,
+            EvaluateEngagementPolicyRequest {
+                engagement_id: eng_id.to_string(),
+                target_id: Some(tgt_id.to_string()),
+                checkpoint: Some(PolicyCheckpointKind::AssessmentCreate),
+                require_target: Some(true),
+            },
+        )
+        .await
+        .expect("evaluate policy");
+        assert_eq!(decision.outcome, "allow");
+        assert!(!decision.allows_execution);
+
+        let redir_err = resolve_evaluate_engagement_policy(
+            &client,
+            EvaluateEngagementPolicyRequest {
+                engagement_id: eng_id.to_string(),
+                target_id: Some(tgt_id.to_string()),
+                checkpoint: Some(PolicyCheckpointKind::AssessmentCreate),
+                require_target: Some(true),
+            },
+        )
+        .await
+        .expect_err("302 must fail");
+        assert!(!redir_err.message.contains(&token));
+
+        let adapters = client
+            .list_execution_adapters()
+            .await
+            .expect("list adapters");
+        assert_eq!(adapters.items.len(), 1);
+        assert_eq!(adapters.builder_isolation_mode, "rootless_docker");
+
+        let err500 = client
+            .list_execution_adapters()
+            .await
+            .expect_err("500 must fail");
+        let ipc_err = IpcError::from(err500);
+        assert!(!ipc_err.message.contains(&token));
+
+        server.await.expect("server join");
+        let _ = mgr.shutdown();
     }
 }

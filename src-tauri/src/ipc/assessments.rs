@@ -56,6 +56,12 @@ pub struct CancelAssessmentRequest {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteAssessmentRequest {
+    pub assessment_id: String,
+}
+
 // ---------------------------------------------------------------------------
 // Assessment IPC Response DTOs
 // ---------------------------------------------------------------------------
@@ -175,6 +181,17 @@ pub async fn resolve_cancel_assessment(
     Ok(AssessmentDto::from(resp))
 }
 
+pub async fn resolve_delete_assessment(
+    client: &BackendApiClient,
+    request: DeleteAssessmentRequest,
+) -> Result<(), IpcError> {
+    let assessment_id = ValidatedUuid::parse(&request.assessment_id).map_err(IpcError::from)?;
+    client
+        .delete_assessment(assessment_id)
+        .await
+        .map_err(IpcError::from)
+}
+
 // ---------------------------------------------------------------------------
 // Tauri IPC Commands
 // ---------------------------------------------------------------------------
@@ -209,4 +226,12 @@ pub async fn cancel_assessment(
     client: State<'_, BackendApiClient>,
 ) -> Result<AssessmentDto, IpcError> {
     resolve_cancel_assessment(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn delete_assessment(
+    request: DeleteAssessmentRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<(), IpcError> {
+    resolve_delete_assessment(client.inner(), request).await
 }

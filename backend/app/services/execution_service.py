@@ -29,6 +29,7 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     ConflictError,
@@ -36,6 +37,7 @@ from app.core.exceptions import (
     ServiceUnavailableError,
     ValidationAppError,
 )
+from app.db.models.run import AssessmentRunModel
 from app.db.session import _extract_sqlalchemy_session, assert_shared_sqlalchemy_session
 from app.domain.assessments import AssessmentStatus
 from app.domain.audit import AuditOutcome
@@ -52,6 +54,7 @@ from app.domain.executions import (
 )
 from app.domain.policy import PolicyCheckpoint, PolicyOutcome, PolicyReasonCode
 from app.domain.policy_checkpoint import PolicyCheckpointResult
+from app.domain.runs import RunPreparationState, RunStatus
 from app.domain.runtime import RuntimeBinding
 from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.execution_repository import ExecutionRepository
@@ -60,6 +63,26 @@ from app.services.engagement_policy.checkpoint_service import PolicyCheckpointSe
 from app.services.work_guard import assert_work_allowed
 
 logger = logging.getLogger(__name__)
+
+
+async def _assert_parent_run_accepts_child(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    assessment_id: str,
+) -> None:
+    """Fail closed unless the parent run is actively preparing and not cancelled."""
+    parent_run = await session.get(AssessmentRunModel, run_id)
+    if (
+        parent_run is None
+        or parent_run.assessment_id != assessment_id
+        or parent_run.preparation_state != RunPreparationState.PREPARING.value
+        or parent_run.status not in (RunStatus.QUEUED.value, RunStatus.RUNNING.value)
+        or parent_run.cancellation_requested_at is not None
+    ):
+        raise ConflictError(
+            "Parent multi-tool run is cancelling, cancelled, or no longer preparing."
+        )
 
 
 def _validate_tool_inputs(
@@ -225,15 +248,25 @@ class ExecutionService:
                 raise ValidationAppError(
                     "tool_slot_index must be a non-negative integer when run_id is provided."
                 )
-            existing_active = await self._execution_repository.get_active_for_run_slot(
+            if active_in_tx := await self._execution_repository.get_active_for_run_slot(
                 run_id, tool_slot_index
-            )
-            if existing_active is not None:
+            ):
                 await self._end_read_transaction()
                 raise ConflictError(
                     f"Run slot {tool_slot_index} already has an active execution in status "
-                    f"'{existing_active.status.value}'."
+                    f"'{active_in_tx.status.value}'."
                 )
+            prelim_session = _extract_sqlalchemy_session(self._execution_repository)
+            if prelim_session is not None:
+                try:
+                    await _assert_parent_run_accepts_child(
+                        prelim_session,
+                        run_id=run_id,
+                        assessment_id=assessment.id,
+                    )
+                except ConflictError:
+                    await self._end_read_transaction()
+                    raise
         else:
             existing_active = await self._execution_repository.get_active_for_assessment(
                 assessment.id
@@ -289,6 +322,13 @@ class ExecutionService:
                         "during Checkpoint B evaluation and cannot be queued."
                     )
                 if run_id is not None and tool_slot_index is not None:
+                    tx_session = _extract_sqlalchemy_session(self._execution_repository)
+                    if tx_session is not None:
+                        await _assert_parent_run_accepts_child(
+                            tx_session,
+                            run_id=run_id,
+                            assessment_id=fresh_assessment.id,
+                        )
                     active_in_tx = await self._execution_repository.get_active_for_run_slot(
                         run_id, tool_slot_index
                     )
@@ -457,6 +497,7 @@ class ExecutionService:
         reason: str | None = None,
         actor: str = "local_user",
         source: str = "execution_service",
+        require_visible_assessment: bool = False,
     ) -> AssessmentExecutionRecord:
         """Request or perform cancellation according to the Phase 3D.2.2 lifecycle contract.
 
@@ -486,7 +527,11 @@ class ExecutionService:
 
         try:
             await self._begin_write_transaction()
-            existing = await self._execution_repository.get_by_id(execution_id)
+            existing = (
+                await self._execution_repository.get_visible_by_id(execution_id)
+                if require_visible_assessment
+                else await self._execution_repository.get_by_id(execution_id)
+            )
             if existing is None:
                 await self._execution_repository.rollback()
                 raise NotFoundError("Execution not found.")

@@ -18,6 +18,8 @@
 *credentials*
 !docs/**/secret*
 !tests/**/test_*secret*
+# Application source that happens to match the broad rule above (OS keyring wrapper; no secrets).
+!backend/app/services/llm_manager/secret_store.py
 
 # --- Python & Virtual Environments ---
 .venv/
@@ -92,6 +94,8 @@ artifacts/
 evidence/
 reports/
 assessments/
+# React source directory; the rule above targets evidence/output directories only.
+!frontend/src/components/assessments/
 ingested_repos/
 workspace_repos/
 raw_outputs/

@@ -17,12 +17,13 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Protocol
 
-from sqlalchemy import case, func, literal, select, update
+from sqlalchemy import and_, case, func, literal, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, ValidationAppError
 from app.db.base import UTCDateTime
+from app.db.models.assessment import AssessmentModel
 from app.db.models.cleanup import ExecutionCleanupTaskModel
 from app.db.models.execution import AssessmentExecutionModel
 from app.domain.executions import (
@@ -138,6 +139,13 @@ class ExecutionRepository(Protocol):
     ) -> AssessmentExecutionRecord: ...
 
     async def get_by_id(self, execution_id: str) -> AssessmentExecutionRecord | None: ...
+
+    async def get_visible_by_id(self, execution_id: str) -> AssessmentExecutionRecord | None: ...
+
+    async def get_unresolved_cleanup_state_for_assessment(
+        self,
+        assessment_id: str,
+    ) -> str | None: ...
 
     async def get_by_id_for_assessment(
         self,
@@ -379,6 +387,62 @@ class SQLAlchemyExecutionRepository:
         stmt = select(AssessmentExecutionModel).where(AssessmentExecutionModel.id == execution_id)
         row = (await self._session.execute(stmt)).scalar_one_or_none()
         return await self._current(row) if row is not None else None
+
+    async def get_visible_by_id(self, execution_id: str) -> AssessmentExecutionRecord | None:
+        """Return an execution only if its parent assessment exists and is not soft-deleted."""
+        stmt = (
+            select(AssessmentExecutionModel)
+            .join(AssessmentModel, AssessmentModel.id == AssessmentExecutionModel.assessment_id)
+            .where(
+                AssessmentExecutionModel.id == execution_id,
+                AssessmentModel.deleted_at.is_(None),
+            )
+        )
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        return await self._current(row) if row is not None else None
+
+    async def get_unresolved_cleanup_state_for_assessment(
+        self,
+        assessment_id: str,
+    ) -> str | None:
+        """Return the earliest unresolved cleanup state for an assessment, if any.
+
+        Because terminal `assessment_executions` rows are immutable, an existing
+        `execution_cleanup_tasks` row is authoritative for current cleanup progress.
+        Legacy executions without a cleanup task fall back to `cleanup_status`.
+        """
+        stmt = (
+            select(
+                func.coalesce(
+                    ExecutionCleanupTaskModel.state,
+                    AssessmentExecutionModel.cleanup_status,
+                )
+            )
+            .select_from(AssessmentExecutionModel)
+            .outerjoin(
+                ExecutionCleanupTaskModel,
+                ExecutionCleanupTaskModel.execution_id == AssessmentExecutionModel.id,
+            )
+            .where(
+                AssessmentExecutionModel.assessment_id == assessment_id,
+                or_(
+                    and_(
+                        ExecutionCleanupTaskModel.execution_id.is_not(None),
+                        ExecutionCleanupTaskModel.state != CleanupOutcome.VERIFIED.value,
+                    ),
+                    and_(
+                        ExecutionCleanupTaskModel.execution_id.is_(None),
+                        AssessmentExecutionModel.cleanup_status.in_(
+                            (CleanupStatus.PENDING.value, CleanupStatus.FAILED.value)
+                        ),
+                    ),
+                ),
+            )
+            .order_by(AssessmentExecutionModel.created_at.asc(), AssessmentExecutionModel.id.asc())
+            .limit(1)
+        )
+        state = (await self._session.execute(stmt)).scalar_one_or_none()
+        return str(state) if state is not None else None
 
     async def get_by_id_for_assessment(
         self,

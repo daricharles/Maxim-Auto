@@ -45,6 +45,15 @@ class RunStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class RunPreparationState(StrEnum):
+    """Persisted preparation phase for multi-tool run slot creation."""
+
+    PREPARING = "preparing"
+    READY = "ready"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 ACTIVE_RUN_STATUSES: frozenset[RunStatus] = frozenset(
     {
         RunStatus.QUEUED,
@@ -161,6 +170,7 @@ class AssessmentRunRecord:
     finished_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    preparation_state: RunPreparationState = RunPreparationState.READY
 
     def __post_init__(self) -> None:
         _require_uuid(self.id, "id")
@@ -182,6 +192,8 @@ class AssessmentRunRecord:
             raise ValidationAppError("Sequential execution mode requires max_concurrency=1.")
         if not isinstance(self.status, RunStatus):
             raise ValidationAppError("status must be a RunStatus.")
+        if not isinstance(self.preparation_state, RunPreparationState):
+            raise ValidationAppError("preparation_state must be a RunPreparationState.")
         if self.total_children < 1 or self.total_children > MAX_RUN_TOOL_SLOTS:
             raise ValidationAppError(f"total_children must be within [1, {MAX_RUN_TOOL_SLOTS}].")
         _require_tz(self.created_at, "created_at")

@@ -41,10 +41,14 @@ use crate::backend::environments::{
     BackendToolEnvironmentPreparePayload,
 };
 use crate::backend::executions::{
-    validate_execution_payload, validate_execution_prepare_payload, BackendEvidenceListPayload,
+    validate_assessment_report_payload, validate_evidence_integrity_payload,
+    validate_execution_adapter_list_payload, validate_execution_list_payload,
+    validate_execution_logs_payload, validate_execution_payload,
+    validate_execution_prepare_payload, BackendAssessmentReportPayload,
+    BackendEvidenceIntegrityPayload, BackendEvidenceListPayload,
     BackendExecutionAdapterListPayload, BackendExecutionCancelPayload,
-    BackendExecutionCreatePayload, BackendExecutionPayload, BackendExecutionPreparePayload,
-    BackendFindingListPayload,
+    BackendExecutionCreatePayload, BackendExecutionListPayload, BackendExecutionLogsPayload,
+    BackendExecutionPayload, BackendExecutionPreparePayload, BackendFindingListPayload,
 };
 use crate::backend::log_lifecycle;
 use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
@@ -151,6 +155,19 @@ enum BackendEndpoint {
     },
     AssessmentExecutions {
         assessment_id: ValidatedUuid,
+    },
+    AssessmentFindings {
+        assessment_id: ValidatedUuid,
+    },
+    AssessmentReport {
+        assessment_id: ValidatedUuid,
+    },
+    ExecutionLogs {
+        execution_id: ValidatedUuid,
+    },
+    ExecutionEvidenceVerify {
+        execution_id: ValidatedUuid,
+        evidence_id: ValidatedUuid,
     },
     ExecutionById {
         execution_id: ValidatedUuid,
@@ -279,6 +296,21 @@ impl BackendEndpoint {
             Self::AssessmentExecutions { assessment_id } => {
                 Cow::Owned(format!("/api/v1/assessments/{assessment_id}/executions"))
             }
+            Self::AssessmentFindings { assessment_id } => {
+                Cow::Owned(format!("/api/v1/assessments/{assessment_id}/findings"))
+            }
+            Self::AssessmentReport { assessment_id } => {
+                Cow::Owned(format!("/api/v1/assessments/{assessment_id}/report"))
+            }
+            Self::ExecutionLogs { execution_id } => {
+                Cow::Owned(format!("/api/v1/executions/{execution_id}/logs"))
+            }
+            Self::ExecutionEvidenceVerify {
+                execution_id,
+                evidence_id,
+            } => Cow::Owned(format!(
+                "/api/v1/executions/{execution_id}/evidence/{evidence_id}/verify"
+            )),
             Self::ExecutionById { execution_id } => {
                 Cow::Owned(format!("/api/v1/executions/{execution_id}"))
             }
@@ -371,6 +403,12 @@ impl BackendEndpoint {
             Self::AssessmentById { .. } => "/api/v1/assessments/{assessment_id}",
             Self::AssessmentCancel { .. } => "/api/v1/assessments/{assessment_id}/cancel",
             Self::AssessmentExecutions { .. } => "/api/v1/assessments/{assessment_id}/executions",
+            Self::AssessmentFindings { .. } => "/api/v1/assessments/{assessment_id}/findings",
+            Self::AssessmentReport { .. } => "/api/v1/assessments/{assessment_id}/report",
+            Self::ExecutionLogs { .. } => "/api/v1/executions/{execution_id}/logs",
+            Self::ExecutionEvidenceVerify { .. } => {
+                "/api/v1/executions/{execution_id}/evidence/{evidence_id}/verify"
+            }
             Self::ExecutionById { .. } => "/api/v1/executions/{execution_id}",
             Self::ExecutionFindings { .. } => "/api/v1/executions/{execution_id}/findings",
             Self::ExecutionEvidence { .. } => "/api/v1/executions/{execution_id}/evidence",
@@ -443,6 +481,10 @@ impl BackendEndpoint {
             | Self::AuditEvents
             | Self::AssessmentById { .. }
             | Self::ExecutionById { .. }
+            | Self::AssessmentFindings { .. }
+            | Self::AssessmentReport { .. }
+            | Self::ExecutionLogs { .. }
+            | Self::ExecutionEvidenceVerify { .. }
             | Self::ExecutionFindings { .. }
             | Self::ExecutionEvidence { .. }
             | Self::Tools
@@ -463,6 +505,9 @@ impl BackendEndpoint {
             | Self::EngagementAssessments { .. }
             | Self::ExecutionFindings { .. }
             | Self::ExecutionEvidence { .. }
+            | Self::AssessmentFindings { .. }
+            | Self::AssessmentReport { .. }
+            | Self::ExecutionLogs { .. }
             | Self::Tools
             | Self::ToolById { .. }
             | Self::LLMProviders
@@ -1217,6 +1262,15 @@ impl BackendApiClient {
         validate_assessment_payload(resp, None)
     }
 
+    /// Soft-delete an assessment via authenticated `DELETE /api/v1/assessments/{assessment_id}`.
+    pub async fn delete_assessment(
+        &self,
+        assessment_id: ValidatedUuid,
+    ) -> Result<(), BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentById { assessment_id };
+        self.expect_no_content(Method::DELETE, &endpoint).await
+    }
+
     /// Prepare an approved scanner execution via authenticated `POST /api/v1/assessments/{assessment_id}/executions`.
     pub async fn prepare_execution(
         &self,
@@ -1262,6 +1316,66 @@ impl BackendApiClient {
         let endpoint = BackendEndpoint::ExecutionEvidence { execution_id };
         let query_pairs = [("limit", limit.to_string()), ("offset", offset.to_string())];
         self.execute_get_with_query(&endpoint, &query_pairs).await
+    }
+
+    /// List execution attempts of an assessment via `GET /api/v1/assessments/{assessment_id}/executions`.
+    pub async fn list_assessment_executions(
+        &self,
+        assessment_id: ValidatedUuid,
+        limit: u32,
+        offset: u32,
+    ) -> Result<BackendExecutionListPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentExecutions { assessment_id };
+        let query_pairs = [("limit", limit.to_string()), ("offset", offset.to_string())];
+        let resp: BackendExecutionListPayload =
+            self.execute_get_with_query(&endpoint, &query_pairs).await?;
+        validate_execution_list_payload(resp)
+    }
+
+    /// List findings across an assessment via `GET /api/v1/assessments/{assessment_id}/findings`.
+    pub async fn list_assessment_findings(
+        &self,
+        assessment_id: ValidatedUuid,
+        limit: u32,
+        offset: u32,
+    ) -> Result<BackendFindingListPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentFindings { assessment_id };
+        let query_pairs = [("limit", limit.to_string()), ("offset", offset.to_string())];
+        self.execute_get_with_query(&endpoint, &query_pairs).await
+    }
+
+    /// Hash-verified captured logs via `GET /api/v1/executions/{execution_id}/logs`.
+    pub async fn get_execution_logs(
+        &self,
+        execution_id: ValidatedUuid,
+    ) -> Result<BackendExecutionLogsPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ExecutionLogs { execution_id };
+        let resp: BackendExecutionLogsPayload = self.execute_get(&endpoint).await?;
+        validate_execution_logs_payload(resp)
+    }
+
+    /// Evidence integrity check via `GET /api/v1/executions/{id}/evidence/{evidence_id}/verify`.
+    pub async fn verify_execution_evidence(
+        &self,
+        execution_id: ValidatedUuid,
+        evidence_id: ValidatedUuid,
+    ) -> Result<BackendEvidenceIntegrityPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ExecutionEvidenceVerify {
+            execution_id,
+            evidence_id,
+        };
+        let resp: BackendEvidenceIntegrityPayload = self.execute_get(&endpoint).await?;
+        validate_evidence_integrity_payload(resp)
+    }
+
+    /// Structured report via `GET /api/v1/assessments/{assessment_id}/report`.
+    pub async fn get_assessment_report(
+        &self,
+        assessment_id: ValidatedUuid,
+    ) -> Result<BackendAssessmentReportPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentReport { assessment_id };
+        let resp: BackendAssessmentReportPayload = self.execute_get(&endpoint).await?;
+        validate_assessment_report_payload(resp)
     }
 
     /// Request execution cancellation via authenticated `POST /api/v1/executions/{execution_id}/cancel`.
@@ -1602,20 +1716,34 @@ impl BackendApiClient {
         engagement_id: ValidatedUuid,
         body: &BackendPolicyEvaluationRequestPayload,
     ) -> Result<BackendPolicyDecisionPayload, BackendClientError> {
+        let expected_target_id = match body.target_id.as_deref() {
+            Some(raw) => {
+                Some(ValidatedUuid::parse(raw).map_err(|_| BackendClientError::InvalidRequest)?)
+            }
+            None => None,
+        };
         let endpoint = BackendEndpoint::EngagementPolicyEvaluate {
             engagement_id: engagement_id.clone(),
         };
         let payload: BackendPolicyDecisionPayload = self
             .execute_json_mutation(Method::POST, &endpoint, body, 200)
             .await?;
-        validate_policy_decision_payload(payload, &engagement_id)
+        validate_policy_decision_payload(
+            payload,
+            &engagement_id,
+            expected_target_id.as_ref(),
+            body.checkpoint,
+        )
     }
 
     /// List registered execution adapters with live readiness via `GET /api/v1/executions/adapters`.
     pub async fn list_execution_adapters(
         &self,
     ) -> Result<BackendExecutionAdapterListPayload, BackendClientError> {
-        self.execute_get(&BackendEndpoint::ExecutionAdapters).await
+        let payload: BackendExecutionAdapterListPayload = self
+            .execute_get(&BackendEndpoint::ExecutionAdapters)
+            .await?;
+        validate_execution_adapter_list_payload(payload)
     }
 
     async fn execute_get_with_query<T: DeserializeOwned>(
