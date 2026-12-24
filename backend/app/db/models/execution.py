@@ -125,6 +125,13 @@ class AssessmentExecutionModel(Base):
             sqlite_where=text(f"run_id IS NOT NULL AND {ACTIVE_STATUSES_SQL}"),
             postgresql_where=text(f"run_id IS NOT NULL AND {ACTIVE_STATUSES_SQL}"),
         ),
+        Index(
+            "uq_assessment_executions_launch_decision",
+            "launch_decision_id",
+            unique=True,
+            sqlite_where=text("launch_decision_id IS NOT NULL"),
+            postgresql_where=text("launch_decision_id IS NOT NULL"),
+        ),
         Index("ix_assessment_executions_run_slot", "run_id", "tool_slot_index"),
         Index("ix_assessment_executions_assessment_created", "assessment_id", "created_at"),
         Index("ix_assessment_executions_status", "status"),
@@ -228,6 +235,9 @@ class AssessmentExecutionModel(Base):
     # Daemon that owns this execution's resources; NULL is legacy rootful.
     runtime_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     daemon_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # The fence decision that authorized RUNNING (migration 0023); set once, in the same
+    # UPDATE as PREPARING -> RUNNING. Never a launch authority by itself.
+    launch_decision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # ADR-020 (migration 0021). Written once at insert by the repository, derived from the closed
     # adapter registry (never caller-supplied) and immutable thereafter (DB triggers).
     execution_class: Mapped[str] = mapped_column(

@@ -43,6 +43,7 @@ from app.services.docker_endpoint import (
 from app.services.docker_endpoint import (
     RuntimeUnavailableError as RuntimeUnavailableError,
 )
+from app.services.launch_permit import LaunchPermit, PermitError, process_permit_authority
 
 if TYPE_CHECKING:
     from app.services.llm_manager.tool_broker import ToolLLMBroker
@@ -67,6 +68,8 @@ class ContainerExecutionRequest:
     timeout_seconds: int
     expected_image_digest: str | None = None
     expected_daemon_id: str | None = None
+    # Minted by the fence authority only after the launch decision committed (ADR-020 6.4).
+    permit: LaunchPermit | None = None
 
     def __post_init__(self) -> None:
         if not _CONTAINER_NAME_RE.match(self.container_name):
@@ -254,6 +257,19 @@ class DockerCliRuntime:
         daemon_id = await self.verify_daemon()
         if request.expected_daemon_id not in (None, daemon_id):
             raise RuntimeUnavailableError("The daemon is not the one assigned to this execution.")
+        # Refuse before anything starts unless a live, matching, unused permit is presented.
+        try:
+            process_permit_authority().verify_and_consume(
+                request.permit,
+                execution_id=request.execution_id,
+                adapter_id=request.profile.tool_id,
+                daemon_id=daemon_id,
+                timeout_seconds=request.timeout_seconds,
+            )
+        except PermitError as exc:
+            raise RuntimeUnavailableError(f"Launch refused: {exc}") from exc
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeUnavailableError("Launch refused: cancellation was requested.")
         argv = build_docker_run_argv(request)
         pins = {d for d in (request.expected_image_digest, request.profile.image_digest) if d}
         if pins:

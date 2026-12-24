@@ -80,6 +80,7 @@ from app.services.uds_transport import (
     ExecutionUdsTransportManager,
     validate_host_uds_socket_for_execution,
 )
+from tests.launch_helpers import permitted
 
 # ---------------------------------------------------------------------------
 # Constants and helpers
@@ -978,7 +979,7 @@ class TestRootlessDockerContextAndRuntime:
         )
 
         runtime = RootlessDockerCliRuntime()
-        result = await runtime.run_scanner(request)
+        result = await runtime.run_scanner(await permitted(request, runtime))
 
         assert result.exit_code == 0, (
             f"Mock scanner exited {result.exit_code}: {result.stderr.decode()!r}"
@@ -1526,7 +1527,9 @@ class TestRootlessCancellationAndCleanup:
         request = _sleeper_request(monkeypatch, str(uuid4()), 3 if how == "timeout" else 30)
         name = request.container_name
         event = asyncio.Event()
-        task = asyncio.create_task(runtime.run_scanner(request, cancel_event=event))
+        task = asyncio.create_task(
+            runtime.run_scanner(await permitted(request, runtime), cancel_event=event)
+        )
         try:
             await _wait_running(runtime, name)
             if how == "cancel_event":

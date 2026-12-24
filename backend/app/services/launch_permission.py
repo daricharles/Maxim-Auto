@@ -85,6 +85,23 @@ def deployment_fingerprint() -> str:
     )
 
 
+async def run_binding_ok(session: AsyncSession, execution: AssessmentExecutionModel) -> bool:
+    """The execution's run exists, matches its context and class, and is still live."""
+    if execution.run_id is None:
+        return True
+    run = await session.get(AssessmentRunModel, execution.run_id)
+    return bool(
+        run is not None
+        and run.assessment_id == execution.assessment_id
+        and run.engagement_id == execution.engagement_id
+        and run.target_id == execution.target_id
+        and run.execution_class == execution.execution_class
+        and run.status in (RunStatus.QUEUED.value, RunStatus.RUNNING.value)
+        and run.cancellation_requested_at is None
+        and run.preparation_state == RunPreparationState.READY.value
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class LaunchDecisionResult:
     evaluation: LaunchEvaluation
@@ -208,19 +225,7 @@ class LaunchPermissionService:
         return await self._record(execution, request, facts, evaluation, actor=actor, source=source)
 
     async def _run_binding_ok(self, execution: AssessmentExecutionModel) -> bool:
-        if execution.run_id is None:
-            return True
-        run = await self._session.get(AssessmentRunModel, execution.run_id)
-        return bool(
-            run is not None
-            and run.assessment_id == execution.assessment_id
-            and run.engagement_id == execution.engagement_id
-            and run.target_id == execution.target_id
-            and run.execution_class == execution.execution_class
-            and run.status in (RunStatus.QUEUED.value, RunStatus.RUNNING.value)
-            and run.cancellation_requested_at is None
-            and run.preparation_state == RunPreparationState.READY.value
-        )
+        return await run_binding_ok(self._session, execution)
 
     async def _record(
         self,

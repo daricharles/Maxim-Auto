@@ -49,6 +49,7 @@ from app.services.execution_worker import LocalExecutionWorker
 from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
 from app.services.run_service import AssessmentRunService
 from tests.conftest import StubRuntimeFactory
+from tests.launch_helpers import seed_fence_decision
 from tests.test_scanning_engine import (
     BASE_NOW,
     _alembic_config,
@@ -294,18 +295,22 @@ async def test_na_running_child_keeps_parent_non_terminal_and_preserves_cleanup(
                         await other.execute(
                             text(
                                 "UPDATE assessment_executions "
-                                "SET status = 'preparing', worker_id = 'w1', updated_at = :ts "
+                                "SET status = 'preparing', worker_id = 'w1', "
+                                "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                                "updated_at = :ts "
                                 "WHERE id = :id"
                             ),
                             {"ts": BASE_NOW.isoformat(), "id": slot0_id},
                         )
+                        ld = await seed_fence_decision(other, slot0_id)
                         await other.execute(
                             text(
                                 "UPDATE assessment_executions "
                                 "SET status = 'running', container_id = 'cs-0', "
+                                "launch_decision_id = :ld, "
                                 "started_at = :ts, updated_at = :ts WHERE id = :id"
                             ),
-                            {"ts": BASE_NOW.isoformat(), "id": slot0_id},
+                            {"ts": BASE_NOW.isoformat(), "id": slot0_id, "ld": ld},
                         )
                         await other.execute(
                             text(
@@ -471,17 +476,21 @@ async def test_na_cancel_run_with_running_child_stays_cancelling_until_verified(
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w1', updated_at = :ts WHERE id = :id"
+                    "SET status = 'preparing', worker_id = 'w1', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": child0_id},
             )
+            ld = await seed_fence_decision(s, child0_id)
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
                     "SET status = 'running', container_id = 'cs-0', "
+                    "launch_decision_id = :ld, "
                     "started_at = :ts, updated_at = :ts WHERE id = :id"
                 ),
-                {"ts": BASE_NOW.isoformat(), "id": child0_id},
+                {"ts": BASE_NOW.isoformat(), "id": child0_id, "ld": ld},
             )
             await s.commit()
 
@@ -638,7 +647,9 @@ async def test_nb_prelaunch_gate_fails_closed_for_cancelled_run(tmp_path: Path) 
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w1', updated_at = :ts WHERE id = :id"
+                    "SET status = 'preparing', worker_id = 'w1', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": child_id},
             )

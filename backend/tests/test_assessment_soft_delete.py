@@ -46,6 +46,7 @@ from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
 from app.services.results_service import ResultsService
 from app.services.run_service import AssessmentRunService
 from tests.conftest import StubRuntimeFactory
+from tests.launch_helpers import seed_fence_decision
 from tests.test_scanning_engine import (
     BASE_NOW,
     _alembic_config,
@@ -458,18 +459,21 @@ async def test_soft_delete_blocked_for_active_executions_without_cancelling(
                     text(
                         "UPDATE assessment_executions "
                         "SET status = 'preparing', worker_id = 'w1', "
+                        "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
                         "updated_at = :ts WHERE id = :id"
                     ),
                     {"ts": BASE_NOW.isoformat(), "id": exec_id},
                 )
             if active_status in ("running", "cancelling"):
+                ld = await seed_fence_decision(s, exec_id)
                 await s.execute(
                     text(
                         "UPDATE assessment_executions "
                         "SET status = 'running', container_id = 'cs-exec-1', "
+                        "launch_decision_id = :ld, "
                         "started_at = :ts, updated_at = :ts WHERE id = :id"
                     ),
-                    {"ts": BASE_NOW.isoformat(), "id": exec_id},
+                    {"ts": BASE_NOW.isoformat(), "id": exec_id, "ld": ld},
                 )
             if active_status == "cancelling":
                 await s.execute(
@@ -721,18 +725,22 @@ async def test_soft_delete_allowed_for_terminal_executions(
                 await s.execute(
                     text(
                         "UPDATE assessment_executions "
-                        "SET status = 'preparing', worker_id = 'w1', updated_at = :ts "
+                        "SET status = 'preparing', worker_id = 'w1', "
+                        "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                        "updated_at = :ts "
                         "WHERE id = :id"
                     ),
                     {"ts": BASE_NOW.isoformat(), "id": exec_id},
                 )
+                ld = await seed_fence_decision(s, exec_id)
                 await s.execute(
                     text(
                         "UPDATE assessment_executions "
                         "SET status = 'running', container_id = 'cs-1', "
+                        "launch_decision_id = :ld, "
                         "started_at = :ts, updated_at = :ts WHERE id = :id"
                     ),
-                    {"ts": BASE_NOW.isoformat(), "id": exec_id},
+                    {"ts": BASE_NOW.isoformat(), "id": exec_id, "ld": ld},
                 )
                 await s.execute(
                     text(
@@ -887,17 +895,21 @@ async def test_deleted_assessment_hides_runs_and_blocks_worker_and_prelaunch(
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w1', updated_at = :ts WHERE id = :id"
+                    "SET status = 'preparing', worker_id = 'w1', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": exec_id},
             )
+            ld = await seed_fence_decision(s, exec_id)
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
                     "SET status = 'running', container_id = 'cs-1', "
+                    "launch_decision_id = :ld, "
                     "started_at = :ts, updated_at = :ts WHERE id = :id"
                 ),
-                {"ts": BASE_NOW.isoformat(), "id": exec_id},
+                {"ts": BASE_NOW.isoformat(), "id": exec_id, "ld": ld},
             )
             await s.execute(
                 text(
@@ -1278,17 +1290,21 @@ async def test_delete_blocked_for_multi_slot_run_with_unprepared_slots(tmp_path:
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w1', updated_at = :ts WHERE id = :id"
+                    "SET status = 'preparing', worker_id = 'w1', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": slot0.execution.id},
             )
+            ld = await seed_fence_decision(s, slot0.execution.id)
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
                     "SET status = 'running', container_id = 'cs-0', "
+                    "launch_decision_id = :ld, "
                     "started_at = :ts, updated_at = :ts WHERE id = :id"
                 ),
-                {"ts": BASE_NOW.isoformat(), "id": slot0.execution.id},
+                {"ts": BASE_NOW.isoformat(), "id": slot0.execution.id, "ld": ld},
             )
             await s.execute(
                 text(
@@ -1358,17 +1374,21 @@ async def test_delete_blocked_for_multi_slot_run_with_unprepared_slots(tmp_path:
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w1', updated_at = :ts WHERE id = :id"
+                    "SET status = 'preparing', worker_id = 'w1', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": slot1.execution.id},
             )
+            ld = await seed_fence_decision(s, slot1.execution.id)
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
                     "SET status = 'running', container_id = 'cs-1', "
+                    "launch_decision_id = :ld, "
                     "started_at = :ts, updated_at = :ts WHERE id = :id"
                 ),
-                {"ts": BASE_NOW.isoformat(), "id": slot1.execution.id},
+                {"ts": BASE_NOW.isoformat(), "id": slot1.execution.id, "ld": ld},
             )
             await s.execute(
                 text(
@@ -2290,7 +2310,9 @@ async def test_worker_and_prelaunch_reject_queued_and_preparing_for_deleted_asse
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w-test', updated_at = :ts "
+                    "SET status = 'preparing', worker_id = 'w-test', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts "
                     "WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": exec_a_id},
@@ -2352,7 +2374,9 @@ async def test_soft_delete_policy_under_latched_emergency_stop(tmp_path: Path) -
             await s.execute(
                 text(
                     "UPDATE assessment_executions "
-                    "SET status = 'preparing', worker_id = 'w1', updated_at = :ts WHERE id = :id"
+                    "SET status = 'preparing', worker_id = 'w1', "
+                    "runtime_kind = 'rootless', daemon_id = 'test-daemon', "
+                    "updated_at = :ts WHERE id = :id"
                 ),
                 {"ts": BASE_NOW.isoformat(), "id": prep_b.execution.id},
             )

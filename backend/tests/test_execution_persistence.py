@@ -27,6 +27,7 @@ from app.repositories.engagement_repository import SQLAlchemyEngagementRepositor
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
 from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
 from app.repositories.target_repository import SQLAlchemyTargetRepository
+from tests.launch_helpers import seed_fence_decision
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 VALID_DIGEST = "sha256:" + "b" * 64
@@ -239,6 +240,8 @@ async def test_execution_lifecycle_transitions_and_attempt_allocation(tmp_path: 
                 updated_at=NOW + timedelta(seconds=3),
                 worker_id="local-worker-1",
                 heartbeat_at=NOW + timedelta(seconds=3),
+                runtime_kind="rootless",
+                daemon_id="test-daemon",
             )
             assert preparing is not None and preparing.status is ExecutionStatus.PREPARING
 
@@ -252,10 +255,12 @@ async def test_execution_lifecycle_transitions_and_attempt_allocation(tmp_path: 
             )
             assert stale is None
 
+            ld = await seed_fence_decision(session, queued.id)
             running = await repo.transition_status(
                 queued.id,
                 expected_status=ExecutionStatus.PREPARING,
                 target_status=ExecutionStatus.RUNNING,
+                launch_decision_id=ld,
                 updated_at=NOW + timedelta(seconds=5),
                 container_id="ctr-abc",
                 network_id="net-abc",
@@ -837,11 +842,15 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 target_status=ExecutionStatus.PREPARING,
                 updated_at=NOW + timedelta(seconds=1),
                 worker_id="w-1",
+                runtime_kind="rootless",
+                daemon_id="test-daemon",
             )
+            ld = await seed_fence_decision(session, active_exec.id)
             await repo.transition_status(
                 active_exec.id,
                 expected_status=ExecutionStatus.PREPARING,
                 target_status=ExecutionStatus.RUNNING,
+                launch_decision_id=ld,
                 updated_at=NOW + timedelta(seconds=2),
                 started_at=NOW + timedelta(seconds=2),
                 container_id="ctr-1",

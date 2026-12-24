@@ -459,8 +459,13 @@ async def test_worker_records_the_decision_before_running_and_denial_blocks_laun
         final = await worker.execute_claimed(exec_id)
         assert final.status is ExecutionStatus.COMPLETED and len(runtime.run_requests) == 1
         path = _db_file(tmp_path, "s3_worker.db")
-        (decision,) = _rows(path, "SELECT stage, outcome FROM execution_launch_decisions")
-        assert (decision["stage"], decision["outcome"]) == ("prelaunch", "provision_authorized")
+        decisions = _rows(
+            path, "SELECT stage, outcome FROM execution_launch_decisions ORDER BY stage DESC"
+        )
+        assert [(d["stage"], d["outcome"]) for d in decisions] == [
+            ("prelaunch", "provision_authorized"),
+            ("fence", "launch_permitted"),
+        ]
     finally:
         await db.dispose()
 
@@ -575,11 +580,14 @@ async def test_decision_and_artifact_triggers(tmp_path: Path) -> None:
                 fence(outcome="provision_authorized"),
             )
         conn.rollback()
-        # No launch_permitted row can exist before the fence stage is implemented.
+        # A permitting fence row must not widen its prelaunch decision (here: no final spec).
         bogus = fence(
             outcome="launch_permitted", provision_request_hash=base["provision_request_hash"]
         )
-        with pytest.raises(sqlite3.IntegrityError, match="not available until the fence"):
+        with pytest.raises(
+            sqlite3.IntegrityError,
+            match=r"must not widen its prelaunch|must bind its stored final spec",
+        ):
             _insert(conn, "execution_launch_decisions", bogus)
         conn.rollback()
 

@@ -20,7 +20,7 @@ from tests.test_scanning_engine import BASE_NOW, _alembic_config, _FakeDNSClient
 REV_0018 = "20261220_0018"
 REV_0019 = "20261223_0019"
 REV_0020 = "20261224_0020"
-REV_0021 = "20261224_0022"  # current head (name kept from Stage 1)
+REV_0021 = "20261224_0023"  # current head (name kept from Stage 1)
 
 EXPECTED_TRIGGERS = {
     "trg_assessments_no_deleted_insert",
@@ -111,7 +111,10 @@ def _revert_to_0019_state(db_path: Path) -> None:
     objects are then removed (the 0020 revision itself changes nothing on a complete schema).
     """
     with _connect(db_path) as conn:
-        # The 0022 launch-decision objects reference the 0021 columns, so they go first.
+        # The 0022/0023 launch objects reference the 0021 columns, so they go first.
+        conn.execute("DROP TRIGGER IF EXISTS trg_executions_launch_binding_update")
+        conn.execute("DROP INDEX IF EXISTS uq_assessment_executions_launch_decision")
+        conn.execute("ALTER TABLE assessment_executions DROP COLUMN launch_decision_id")
         for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_launch_%'"
         ).fetchall():

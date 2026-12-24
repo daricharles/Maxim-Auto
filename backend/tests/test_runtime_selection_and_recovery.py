@@ -50,6 +50,7 @@ from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_worker import LocalExecutionWorker
 from app.services.runtime_factory import ContainerRuntimeFactory
 from tests.conftest import AUTH_HEADERS, BACKEND_ROOT, TEST_API_TOKEN
+from tests.launch_helpers import permitted
 from tests.test_scanning_engine import (
     BASE_NOW,
     _alembic_config,
@@ -528,7 +529,7 @@ async def test_missing_image_fails_without_pulling() -> None:
     runtime = ContainerRuntimeFactory(RuntimeKind.ROOTLESS).runtime()
     request = _request(f"cybersentinel.invalid/absent-{uuid4().hex}:1")
     try:
-        result = await runtime.run_scanner(request)
+        result = await runtime.run_scanner(await permitted(request, runtime))
         assert result.exit_code == 125
         assert b"No such image" in result.stderr
         assert b"Unable to find image" not in result.stderr  # printed when a pull starts
@@ -541,12 +542,12 @@ async def test_pinned_digest_must_match_local_content(mock_image_id: str) -> Non
     runtime = ContainerRuntimeFactory(RuntimeKind.ROOTLESS).runtime()
     wrong = _request(_MOCK_IMAGE, "sha256:" + "0" * 64)
     with pytest.raises(ImageVerificationError, match="does not match"):
-        await runtime.run_scanner(wrong)
+        await runtime.run_scanner(await permitted(wrong, runtime))
     assert not (await runtime.inspect_container(wrong.container_name)).exists
 
     right = _request(_MOCK_IMAGE, mock_image_id)
     try:
-        assert (await runtime.run_scanner(right)).exit_code == 0
+        assert (await runtime.run_scanner(await permitted(right, runtime))).exit_code == 0
     finally:
         await runtime.stop_and_remove_container(right.container_name)
 
@@ -656,6 +657,8 @@ async def test_migration_preserves_triggers_and_backfills_legacy_rows(
         )
         for (name,) in rows.all():
             await session.execute(text(f"DROP TRIGGER {name}"))
+        await session.execute(text("DROP TRIGGER IF EXISTS trg_executions_launch_binding_update"))
+        await session.execute(text("UPDATE assessment_executions SET launch_decision_id = NULL"))
         await session.execute(text("DELETE FROM execution_launch_artifacts"))
         await session.execute(text("DELETE FROM execution_launch_decisions"))
         await session.commit()

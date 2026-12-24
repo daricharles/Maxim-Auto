@@ -40,7 +40,9 @@ from app.services.docker_runtime import (
     DockerCliRuntime,
 )
 from app.services.execution_worker import LocalExecutionWorker
+from app.services.launch_permission import LaunchPermissionService
 from tests.conftest import AUTH_HEADERS, TEST_API_TOKEN
+from tests.launch_helpers import permitted
 from tests.test_multi_tool_execution_foundation import _FakeDNSClient, _seed_verified_assessment
 from tests.test_scanning_engine import _alembic_config
 
@@ -343,7 +345,8 @@ async def test_limits_are_enforced_by_the_kernel(
         timeout_seconds=30,
     )
     async with _removing(execution_id):
-        result = await runtime_factory.ContainerRuntimeFactory(kind).runtime().run_scanner(request)
+        runtime = runtime_factory.ContainerRuntimeFactory(kind).runtime()
+        result = await runtime.run_scanner(await permitted(request, runtime))
         assert result.exit_code == 0, result.stderr
         seen = json.loads(result.stdout)
         record_property("probe", seen)
@@ -419,9 +422,24 @@ async def test_restart_recovers_from_original_daemon_and_spares_foreign(
     async with _removing(execution_id, foreign_rootless, foreign_rootful):
         assert await crashed.claim_next_queued() is not None
         name = f"cs-exec-{execution_id}"
-        assert await crashed._transition_preparing_to_running(
-            execution_id=execution_id, container_name=name
-        )
+        async with db.session_factory() as s:
+            snapshot_id = (
+                await s.execute(
+                    text("SELECT checkpoint_b_snapshot_id FROM assessment_executions WHERE id=:i"),
+                    {"i": execution_id},
+                )
+            ).scalar_one()
+            decision = await LaunchPermissionService(
+                s, now_boot_fn=crashed._authority.now
+            ).decide_prelaunch(
+                execution_id=execution_id,
+                policy_snapshot_id=snapshot_id,
+                checkpoint_allowed=True,
+                authority_deadline_boot_s=crashed._authority.now() + 3600,
+                actor="test",
+            )
+        assert decision.allowed
+        assert (await crashed._run_fence(execution_id)).permitted
         for kind, owner, container in (
             (RuntimeKind.ROOTLESS, execution_id, name),
             (RuntimeKind.ROOTLESS, foreign_rootless, f"cs-exec-{foreign_rootless}"),

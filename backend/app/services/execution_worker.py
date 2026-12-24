@@ -77,7 +77,9 @@ from app.services.evidence_normalizer import (
 )
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
-from app.services.launch_permission import LaunchPermissionService
+from app.services.launch_fence import FenceResult, LaunchFenceService
+from app.services.launch_permission import LaunchPermissionService, deployment_fingerprint
+from app.services.launch_permit import PermitError, process_permit_authority
 from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
 from app.services.run_service import AssessmentRunService
@@ -805,33 +807,65 @@ class LocalExecutionWorker:
             )
         revoked_authority: list[str] = []
 
-        # Step 3: Transition PREPARING -> RUNNING (or complete cancellation if cancelled mid-prep)
+        # Step 3: the final launch fence (ADR-020): live authorization is repeated in full and
+        # PREPARING -> RUNNING happens in the same transaction as the permitting decision.
         container_name = f"cs-exec-{execution.id}"
-        running_exec = await self._transition_preparing_to_running(
-            execution_id=execution.id,
-            container_name=container_name,
-        )
-        if running_exec is None:
+        fence = await self._run_fence(execution.id)
+        if fence.not_preparing:
+            return await self._finalize_if_cancelling_or_fetch(execution.id)
+        if fence.record_failed:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason="Launch fence could not be established or recorded.",
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.failed",
+                reason_codes=list(fence.evaluation.evaluation.reason_codes),
+            )
+        if fence.failed is not None:
+            return fence.failed
+        running_exec = fence.running
+        final_spec = fence.evaluation.final_spec
+        if running_exec is None or final_spec is None or fence.decision_id is None:
             return await self._finalize_if_cancelling_or_fetch(execution.id)
 
         # Step 4: Execute inside isolated Docker container (NO open SQLite transaction!)
-        effective_timeout = min(
-            execution.timeout_seconds,
-            adapter.profile.resource_limits.max_timeout_seconds,
-        )
         env_vars = adapter.build_container_env(
             validated_config=validated_config,
             target_value=prelaunch.target_value,
             execution_id=execution.id,
         )
+        try:
+            permit = process_permit_authority().issue(
+                execution_id=execution.id,
+                fence_decision_id=fence.decision_id,
+                final_spec_hash=final_spec.final_spec_hash,
+                execution_class=final_spec.execution_class.value,
+                adapter_id=final_spec.adapter_id,
+                adapter_version=final_spec.adapter_version,
+                runtime_kind=final_spec.runtime_kind,
+                daemon_id=final_spec.daemon_id,
+                deployment_fingerprint=deployment_fingerprint(),
+                timeout_seconds=final_spec.timeout_seconds,
+            )
+        except PermitError as exc:
+            cleanup_receipt = await self._cleanup_verifier.verify_cleanup(running_exec)
+            return await self._fail_execution(
+                execution_id=execution.id,
+                expected_status=ExecutionStatus.RUNNING,
+                reason=f"Launch permit refused: {exc}",
+                cleanup_status=cleanup_receipt.cleanup_status,
+                event_type="execution.failed",
+            )
         request = ContainerExecutionRequest(
             execution_id=execution.id,
             container_name=container_name,
             profile=adapter.profile,
             env_vars=env_vars,
-            timeout_seconds=effective_timeout,
+            timeout_seconds=final_spec.timeout_seconds,
             expected_image_digest=execution.tool_image_digest,
             expected_daemon_id=execution.daemon_id,
+            permit=permit,
         )
 
         effective_cancel_event = cancel_event or asyncio.Event()
@@ -1102,50 +1136,28 @@ class LocalExecutionWorker:
         except Exception:
             logger.exception("Partial output could not be stored")
 
-    async def _transition_preparing_to_running(
-        self,
-        *,
-        execution_id: str,
-        container_name: str,
-    ) -> AssessmentExecutionRecord | None:
+    async def _run_fence(self, execution_id: str) -> FenceResult:
+        """One `BEGIN IMMEDIATE` transaction: repeat live checks, record, then RUNNING."""
+
+        async def live_authority(session: AsyncSession, engagement_id: str) -> float | None:
+            authority = await self._authority.for_engagement(
+                session, engagement_id, wall=self._now_fn().astimezone(UTC)
+            )
+            return authority.deadline
+
         async with self._db_manager.session_factory() as session:
             try:
                 if session.get_bind().dialect.name == "sqlite":
                     await session.execute(text("BEGIN IMMEDIATE"))
-                exec_repo = SQLAlchemyExecutionRepository(session)
-                audit_svc = AuditService(SQLAlchemyAuditRepository(session))
-                now = self._now_fn().astimezone(UTC)
-                updated = await exec_repo.transition_status(
-                    execution_id,
-                    expected_status=ExecutionStatus.PREPARING,
-                    target_status=ExecutionStatus.RUNNING,
-                    updated_at=now,
-                    started_at=now,
-                    container_id=container_name,
-                    cleanup_status=CleanupStatus.PENDING,
-                    commit=False,
+                return await LaunchFenceService(
+                    session,
+                    adapter_registry=self._adapter_registry,
+                    now_boot_fn=self._authority.now,
+                    now_fn=self._now_fn,
+                    authority_live_fn=live_authority,
+                ).fence_and_start(
+                    execution_id=execution_id, actor=self._worker_id, source="execution_worker"
                 )
-                if updated is None:
-                    await session.rollback()
-                    return None
-                await audit_svc.record_event(
-                    event_type="execution.started",
-                    actor=self._worker_id,
-                    source="execution_worker",
-                    outcome=AuditOutcome.SUCCESS,
-                    resource_type="assessment_execution",
-                    resource_id=updated.id,
-                    metadata={
-                        "assessment_id": updated.assessment_id,
-                        "engagement_id": updated.engagement_id,
-                        "container_id": container_name,
-                        "worker_id": self._worker_id,
-                        "allows_execution": False,
-                    },
-                    commit=False,
-                )
-                await session.commit()
-                return updated
             except Exception:
                 await session.rollback()
                 raise

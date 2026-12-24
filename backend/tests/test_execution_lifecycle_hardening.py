@@ -43,6 +43,7 @@ from app.services.audit_service import AuditService
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
 from app.services.engagement_policy.dns_resolver import RawDNSResolution
 from app.services.execution_service import ExecutionService
+from tests.launch_helpers import seed_fence_decision
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 VALID_DIGEST = "sha256:" + "f" * 64
@@ -283,6 +284,8 @@ async def test_concurrency_same_assessment_separate_assessments_and_queued_races
                     target_status=ExecutionStatus.PREPARING,
                     updated_at=BASE_NOW + timedelta(seconds=1),
                     worker_id="w-1",
+                    runtime_kind="rootless",
+                    daemon_id="test-daemon",
                 )
 
         async def _concurrent_cancel_repo() -> AssessmentExecutionRecord | None:
@@ -314,10 +317,12 @@ async def test_concurrency_same_assessment_separate_assessments_and_queued_races
             cur = await r_fin.get_by_id(exec_a2.id)
             assert cur is not None
             if cur.status is ExecutionStatus.PREPARING:
+                ld = await seed_fence_decision(s_fin, exec_a2.id)
                 await r_fin.transition_status(
                     exec_a2.id,
                     expected_status=ExecutionStatus.PREPARING,
                     target_status=ExecutionStatus.RUNNING,
+                    launch_decision_id=ld,
                     updated_at=BASE_NOW + timedelta(seconds=3),
                     started_at=BASE_NOW + timedelta(seconds=3),
                     container_id="ctr-1",
@@ -393,11 +398,15 @@ async def test_cancellation_trust_boundary_verifier_cleanup_and_audit_rollback(
                 target_status=ExecutionStatus.PREPARING,
                 updated_at=BASE_NOW,
                 worker_id="w-1",
+                runtime_kind="rootless",
+                daemon_id="test-daemon",
             )
+            ld = await seed_fence_decision(session, r_res.execution.id)
             await exec_repo.transition_status(
                 r_res.execution.id,
                 expected_status=ExecutionStatus.PREPARING,
                 target_status=ExecutionStatus.RUNNING,
+                launch_decision_id=ld,
                 updated_at=BASE_NOW,
                 started_at=BASE_NOW,
                 container_id="ctr-99",

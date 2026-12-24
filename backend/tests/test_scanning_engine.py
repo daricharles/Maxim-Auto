@@ -74,6 +74,7 @@ from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
 from app.services.execution_worker import LocalExecutionWorker
 from tests.conftest import StubRuntimeFactory
+from tests.launch_helpers import seed_fence_decision
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 BASE_NOW = datetime(2026, 12, 18, 12, 0, 0, tzinfo=UTC)
@@ -709,11 +710,15 @@ async def test_worker_startup_reconciliation_handles_interrupted_and_preserves_q
                 target_status=ExecutionStatus.PREPARING,
                 updated_at=BASE_NOW,
                 worker_id="dead-worker",
+                runtime_kind="rootless",
+                daemon_id="test-daemon",
             )
+            ld = await seed_fence_decision(s, exec_running_id)
             await repo.transition_status(
                 exec_running_id,
                 expected_status=ExecutionStatus.PREPARING,
                 target_status=ExecutionStatus.RUNNING,
+                launch_decision_id=ld,
                 updated_at=BASE_NOW,
                 started_at=BASE_NOW,
                 container_id=f"cs-exec-{exec_running_id}",

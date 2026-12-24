@@ -214,6 +214,7 @@ class ExecutionRepository(Protocol):
         cancellation_reason: str | None = None,
         runtime_kind: str | None = None,
         daemon_id: str | None = None,
+        launch_decision_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord | None: ...
 
@@ -587,6 +588,7 @@ class SQLAlchemyExecutionRepository:
         cancellation_reason: str | None = None,
         runtime_kind: str | None = None,
         daemon_id: str | None = None,
+        launch_decision_id: str | None = None,
         commit: bool = True,
     ) -> AssessmentExecutionRecord | None:
         """Conditionally transition an execution from `expected_status` to `target_status`.
@@ -596,6 +598,21 @@ class SQLAlchemyExecutionRepository:
         if `rowcount != 1` (concurrent modification or status mismatch).
         """
         validate_execution_transition(expected_status, target_status)
+
+        if (
+            expected_status is ExecutionStatus.PREPARING
+            and target_status is ExecutionStatus.RUNNING
+            and launch_decision_id is None
+        ):
+            # ADR-020: RUNNING means "launch authorized". Only the fence supplies the decision.
+            raise ValidationAppError(
+                "PREPARING -> RUNNING requires the fence's launch_decision_id."
+            )
+        if launch_decision_id is not None and not (
+            expected_status is ExecutionStatus.PREPARING
+            and target_status is ExecutionStatus.RUNNING
+        ):
+            raise ValidationAppError("launch_decision_id is set only by PREPARING -> RUNNING.")
 
         # Enforce cancellation & cleanup invariants before issuing the conditional UPDATE
         if target_status is ExecutionStatus.CANCELLING:
@@ -661,6 +678,8 @@ class SQLAlchemyExecutionRepository:
             values["runtime_kind"] = runtime_kind
         if daemon_id is not None:
             values["daemon_id"] = daemon_id
+        if launch_decision_id is not None:
+            values["launch_decision_id"] = launch_decision_id
 
         stmt = (
             update(AssessmentExecutionModel)

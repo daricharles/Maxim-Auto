@@ -100,6 +100,11 @@ class ExecutionLaunchDecisionModel(Base):
     provision_request_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     envelope_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     resource_requirements_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Fence-stage only (migration 0023).
+    provision_decision_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    provision_receipt_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    final_spec_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reaper_intent_ack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     decided_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
