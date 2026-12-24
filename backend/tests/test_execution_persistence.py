@@ -179,7 +179,7 @@ async def test_execution_lifecycle_transitions_and_attempt_allocation(tmp_path: 
                 checkpoint_b_outcome=PolicyOutcome.DENY,
                 checkpoint_b_reason_codes=(PolicyReasonCode.AUTHORIZATION_REVOKED,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={"mode": "baseline"},
                 status=ExecutionStatus.POLICY_BLOCKED,
@@ -202,7 +202,7 @@ async def test_execution_lifecycle_transitions_and_attempt_allocation(tmp_path: 
                 checkpoint_b_outcome=PolicyOutcome.ALLOW,
                 checkpoint_b_reason_codes=(PolicyReasonCode.SCOPE_MATCHED_OFFLINE,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={"mode": "baseline"},
                 status=ExecutionStatus.QUEUED,
@@ -225,7 +225,7 @@ async def test_execution_lifecycle_transitions_and_attempt_allocation(tmp_path: 
                     checkpoint_b_outcome=PolicyOutcome.ALLOW,
                     checkpoint_b_reason_codes=(PolicyReasonCode.SCOPE_MATCHED_OFFLINE,),
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                     tool_image_digest=VALID_DIGEST,
                     tool_config={},
                     status=ExecutionStatus.QUEUED,
@@ -330,7 +330,7 @@ async def test_sqlite_triggers_block_direct_sql_bypasses_and_allow_independent_a
                 checkpoint_b_outcome=PolicyOutcome.ALLOW,
                 checkpoint_b_reason_codes=(PolicyReasonCode.SCOPE_MATCHED_OFFLINE,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={},
                 status=ExecutionStatus.QUEUED,
@@ -347,7 +347,7 @@ async def test_sqlite_triggers_block_direct_sql_bypasses_and_allow_independent_a
                 checkpoint_b_outcome=PolicyOutcome.ALLOW,
                 checkpoint_b_reason_codes=(PolicyReasonCode.SCOPE_MATCHED_OFFLINE,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={},
                 status=ExecutionStatus.QUEUED,
@@ -360,13 +360,13 @@ async def test_sqlite_triggers_block_direct_sql_bypasses_and_allow_independent_a
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 2, :bad_a, :sb,
                             'deny', '["AUTHORIZATION_REVOKED"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -391,13 +391,13 @@ async def test_sqlite_triggers_block_direct_sql_bypasses_and_allow_independent_a
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 2, :sa, :sa,
                             'deny', '["AUTHORIZATION_REVOKED"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -421,13 +421,13 @@ async def test_sqlite_triggers_block_direct_sql_bypasses_and_allow_independent_a
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :other_eid, :other_tid, 2, :sa, :sb,
                             'deny', '["AUTHORIZATION_REVOKED"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -453,13 +453,13 @@ async def test_sqlite_triggers_block_direct_sql_bypasses_and_allow_independent_a
                     await session.execute(
                         text(
                             """
-                            INSERT INTO assessment_executions (
+                            INSERT INTO assessment_executions (execution_class, network_mode,
                                 id, assessment_id, engagement_id, target_id, attempt_number,
                                 checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                                 checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                                 allows_execution, tool_id, tool_version, tool_config_json,
                                 status, cleanup_status, timeout_seconds, created_at, updated_at
-                            ) VALUES (
+                            ) VALUES ('simulation', 'none',
                                 :id, :aid, :eid, :tid, 2, :sa, NULL,
                                 :outcome, '["AUTHORIZATION_REVOKED"]',
                                 0, 'mock-scanner', '0.1.0', '{}',
@@ -558,7 +558,7 @@ async def test_commit_false_enclosing_transaction_savepoint_and_concurrent_attem
                 checkpoint_b_outcome=PolicyOutcome.DENY,
                 checkpoint_b_reason_codes=(PolicyReasonCode.AUTHORIZATION_REVOKED,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={},
                 status=ExecutionStatus.POLICY_BLOCKED,
@@ -579,7 +579,7 @@ async def test_commit_false_enclosing_transaction_savepoint_and_concurrent_attem
                         checkpoint_b_outcome=PolicyOutcome.DENY,
                         checkpoint_b_reason_codes=(PolicyReasonCode.AUTHORIZATION_REVOKED,),
                         tool_id="mock-scanner",
-                        tool_version="0.1.0",
+                        tool_version="1.0.0",
                         tool_image_digest=VALID_DIGEST,
                         tool_config={},
                         status=ExecutionStatus.POLICY_BLOCKED,
@@ -606,7 +606,7 @@ async def test_commit_false_enclosing_transaction_savepoint_and_concurrent_attem
                     checkpoint_b_outcome=PolicyOutcome.DENY,
                     checkpoint_b_reason_codes=(PolicyReasonCode.AUTHORIZATION_REVOKED,),
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                     tool_image_digest=VALID_DIGEST,
                     tool_config={},
                     status=ExecutionStatus.POLICY_BLOCKED,
@@ -673,13 +673,13 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 1, :sa, :sb,
                             'allow', '["SCOPE_MATCHED_OFFLINE"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -705,13 +705,13 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 99, :sa, :sb,
                             'allow', '["SCOPE_MATCHED_OFFLINE"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -743,7 +743,7 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 checkpoint_b_outcome=PolicyOutcome.DENY,
                 checkpoint_b_reason_codes=(PolicyReasonCode.DNS_RESOLUTION_FAILED,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={},
                 status=ExecutionStatus.POLICY_BLOCKED,
@@ -763,7 +763,7 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 checkpoint_b_outcome=PolicyOutcome.DENY,
                 checkpoint_b_reason_codes=(PolicyReasonCode.AUTHORIZATION_REVOKED,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={},
                 status=ExecutionStatus.POLICY_BLOCKED,
@@ -777,13 +777,13 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 3, :sa, :sb,
                             'allow', '["SCOPE_MATCHED_OFFLINE"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -815,7 +815,7 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 checkpoint_b_outcome=PolicyOutcome.ALLOW,
                 checkpoint_b_reason_codes=(PolicyReasonCode.SCOPE_MATCHED_OFFLINE,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={"mode": "baseline"},
                 status=ExecutionStatus.QUEUED,
@@ -945,13 +945,13 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 4, :sa, :sb,
                             'allow', '["SCOPE_MATCHED_OFFLINE"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -983,7 +983,7 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 checkpoint_b_outcome=PolicyOutcome.DENY,
                 checkpoint_b_reason_codes=(PolicyReasonCode.AUTHORIZATION_REVOKED,),
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={},
                 status=ExecutionStatus.POLICY_BLOCKED,
@@ -1003,13 +1003,13 @@ async def test_phase_3d12_hardened_triggers_block_all_direct_sql_bypasses(
                 await session.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 1, :sa, :sb,
                             'allow', '["SCOPE_MATCHED_OFFLINE"]',
                             0, 'mock-scanner', '0.1.0', '{}',
@@ -1288,13 +1288,13 @@ async def test_migration_0010_json1_adversarial_probes_and_reversibility(tmp_pat
 
             insert_allow_sql = text(
                 """
-                INSERT INTO assessment_executions (
+                INSERT INTO assessment_executions (execution_class, network_mode,
                     id, assessment_id, engagement_id, target_id, attempt_number,
                     checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                     checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                     allows_execution, tool_id, tool_version, tool_config_json,
                     status, cleanup_status, timeout_seconds, created_at, updated_at
-                ) VALUES (
+                ) VALUES ('simulation', 'none',
                     :id, :aid, :eid, :tid, :attempt, :sa, :sb,
                     'allow', '["SCOPE_MATCHED_OFFLINE"]',
                     0, 'mock-scanner', '0.1.0', '{}',
@@ -1348,13 +1348,13 @@ async def test_migration_0010_json1_adversarial_probes_and_reversibility(tmp_pat
             await session.execute(
                 text(
                     """
-                    INSERT INTO assessment_executions (
+                    INSERT INTO assessment_executions (execution_class, network_mode,
                         id, assessment_id, engagement_id, target_id, attempt_number,
                         checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                         checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                         allows_execution, tool_id, tool_version, tool_config_json,
                         status, cleanup_status, timeout_seconds, created_at, updated_at
-                    ) VALUES (
+                    ) VALUES ('simulation', 'none',
                         :id, :aid, :eid, :tid, 1, :sa, :sb,
                         'deny', '["AUTHORIZATION_REVOKED"]',
                         0, 'mock-scanner', '0.1.0', '{}',

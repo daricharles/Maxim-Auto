@@ -25,6 +25,13 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
 from app.domain.assessments import AssessmentStatus
 from app.domain.audit import AuditOutcome
 from app.domain.execution_adapters import ExecutionAdapterRegistry
+from app.domain.execution_classification import (
+    REASON_ADAPTER_NOT_REGISTERED,
+    REASON_MIXED_CLASS_RUN,
+    ExecutionClass,
+    ExecutionCreationDeniedError,
+    creation_denial_reasons,
+)
 from app.domain.executions import (
     ACTIVE_EXECUTION_STATUSES,
     AssessmentExecutionRecord,
@@ -46,6 +53,7 @@ from app.repositories.assessment_repository import SQLAlchemyAssessmentRepositor
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
 from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
 from app.services.audit_service import AuditService
+from app.services.execution_eligibility import load_engagement_permitted_classes
 from app.services.execution_service import ExecutionService
 from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.work_guard import assert_work_allowed
@@ -110,11 +118,76 @@ class AssessmentRunService:
         self._assessment_repo = assessment_repository
         self._execution_repo = execution_repository
         self._execution_service = execution_service
-        self._adapter_registry = adapter_registry or ExecutionAdapterRegistry()
+        self._adapter_registry = adapter_registry or ExecutionAdapterRegistry.default()
         self._audit = audit_service
         self._broker = broker
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
         self._rootless_available = rootless_available
+
+    async def _require_creation_eligibility(
+        self,
+        *,
+        assessment_id: str,
+        engagement_id: str,
+        tool_slots: Sequence[ToolSlotPlan],
+        actor: str,
+        source: str,
+    ) -> None:
+        """Deny the whole run before any row exists unless every slot is eligible (ADR-020 D10).
+
+        Class comes from the closed registry, never from the caller. A run is homogeneous,
+        every class must be eligible (M1: simulation only) and permitted by the engagement.
+        An unregistered adapter or version is a typed creation denial (HTTP 422), the same
+        as for a single execution.
+        """
+        reasons: list[str] = []
+        classes: set[ExecutionClass] = set()
+        try:
+            classifications = [
+                self._adapter_registry.classify(
+                    tool_id=slot.tool_id, tool_version=slot.tool_version
+                )
+                for slot in tool_slots
+            ]
+        except NotFoundError:
+            reasons.append(REASON_ADAPTER_NOT_REGISTERED)
+        else:
+            classes = {c.execution_class for c in classifications}
+            if len(classes) > 1:
+                reasons.append(REASON_MIXED_CLASS_RUN)
+            permitted = await load_engagement_permitted_classes(
+                self._run_repo.session, engagement_id
+            )
+            for execution_class in sorted(classes, key=lambda c: c.value):
+                for reason in creation_denial_reasons(execution_class, permitted):
+                    if reason not in reasons:
+                        reasons.append(reason)
+        if not reasons:
+            return
+        if self._audit is not None:
+            await self._audit.record_event(
+                event_type="execution.creation_denied",
+                actor=actor,
+                source=source,
+                outcome=AuditOutcome.DENIED,
+                resource_type="assessment",
+                resource_id=assessment_id,
+                metadata={
+                    "assessment_id": assessment_id,
+                    "engagement_id": engagement_id,
+                    "scope": "run",
+                    "tools": [
+                        {"tool_id": slot.tool_id, "tool_version": slot.tool_version}
+                        for slot in tool_slots
+                    ],
+                    "execution_classes": sorted(c.value for c in classes),
+                    "reason_codes": reasons,
+                },
+            )
+        raise ExecutionCreationDeniedError(
+            tuple(reasons),
+            status_code=422 if reasons == [REASON_ADAPTER_NOT_REGISTERED] else None,
+        )
 
     async def create_run(
         self,
@@ -148,6 +221,14 @@ class AssessmentRunService:
                 f"Assessment already has an active multi-tool run in status "
                 f"'{existing_active_run.status.value}'."
             )
+
+        await self._require_creation_eligibility(
+            assessment_id=assessment.id,
+            engagement_id=assessment.engagement_id,
+            tool_slots=tool_slots,
+            actor=actor,
+            source=source,
+        )
 
         # Validate every requested tool slot through the closed adapter registry
         # and enforce adapter readiness before accepting the run.

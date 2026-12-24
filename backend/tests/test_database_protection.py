@@ -516,10 +516,12 @@ _UNSAFE = {
         "DROP TRIGGER trg_executions_matches_assessment_and_snap_a",
         "DROP TRIGGER trg_executions_runtime_invariants_insert",
         "DROP TRIGGER trg_executions_snap_b_belongs_to_context",
-        "INSERT INTO assessment_executions (id, assessment_id, engagement_id, target_id, "
+        "INSERT INTO assessment_executions (execution_class, network_mode, id, assessment_id, "
+        "engagement_id, target_id, "
         "attempt_number, checkpoint_a_snapshot_id, checkpoint_b_snapshot_id, "
         "checkpoint_b_outcome, checkpoint_b_reason_codes_json, tool_id, tool_version, "
-        "tool_config_json, status, created_at, updated_at) VALUES ('e','a','g','t',1,'s','s',"
+        "tool_config_json, status, created_at, updated_at) VALUES ('simulation', 'none', "
+        "'e','a','g','t',1,'s','s',"
         "'allow','[]','mock','1','{}','running','2026-12-20','2026-12-20')",
         "executions have not finished",
     ),

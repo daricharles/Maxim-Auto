@@ -18,8 +18,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.exceptions import NotFoundError, ValidationAppError
+from app.domain.execution_classification import ExecutionClass, presented_class
 from app.domain.executions import AssessmentExecutionRecord
 from app.domain.findings import EvidenceArtifactRecord, FindingRecord
+from app.domain.scanners import MOCK_SCANNER_ID
 from app.repositories.execution_repository import ExecutionRepository
 from app.repositories.finding_repository import (
     SQLAlchemyEvidenceRepository,
@@ -170,6 +172,25 @@ class ResultsService:
             items, _ = await self._evidence.list_by_execution(execution.id, limit=100)
             evidence.extend(items)
 
+        # The class comes from the persisted execution row (ADR-020 section 11), never from
+        # findings, so a zero-finding simulation is still labelled simulated. Legacy rows are
+        # labelled only by the read-time inference of D11 (presentation, never written).
+        labels = {
+            e.id: presented_class(
+                recorded=e.execution_class,
+                tool_id=e.tool_id,
+                mock_tool_id=MOCK_SCANNER_ID,
+                has_non_simulated_finding=any(
+                    f.execution_id == e.id and not f.is_simulated for f in findings
+                ),
+            )
+            for e in executions
+        }
+        all_simulated = bool(labels) and all(
+            label is ExecutionClass.SIMULATION for label, _ in labels.values()
+        )
+        any_simulated = any(label is ExecutionClass.SIMULATION for label, _ in labels.values())
+
         by_severity: dict[str, list[dict[str, Any]]] = {s: [] for s in _SEVERITY_ORDER}
         for finding in findings:
             by_severity[finding.severity.value].append(self._finding_entry(finding))
@@ -188,6 +209,8 @@ class ResultsService:
                 "latest_outcome": executions[0].status.value if executions else None,
                 "finding_total": len(findings),
                 "simulated_finding_total": sum(1 for f in findings if f.is_simulated),
+                "simulated": all_simulated,
+                "execution_classes": sorted({label.value for label, _ in labels.values()}),
             },
             "target_and_scope": {
                 "engagement_id": engagement.id,
@@ -217,21 +240,26 @@ class ResultsService:
                 {"tool_id": tid, "tool_version": ver}
                 for tid, ver in sorted({(e.tool_id, e.tool_version) for e in executions})
             ],
-            "executions": [self._execution_entry(e) for e in executions],
+            "executions": [self._execution_entry(e, *labels[e.id]) for e in executions],
             "findings_by_severity": by_severity,
             "severity_counts": {s: counts.get(s, 0) for s in _SEVERITY_ORDER},
             "evidence": [self._evidence_entry(r) for r in evidence],
             "notice": (
-                "Findings marked is_simulated come from the deterministic mock scanner and "
-                "do not describe real vulnerabilities."
-                if any(f.is_simulated for f in findings)
+                "Simulated executions come from the deterministic mock scanner and do not "
+                "describe real vulnerabilities."
+                if any_simulated or any(f.is_simulated for f in findings)
                 else None
             ),
         }
 
     @staticmethod
-    def _execution_entry(e: AssessmentExecutionRecord) -> dict[str, Any]:
+    def _execution_entry(
+        e: AssessmentExecutionRecord, execution_class: ExecutionClass, class_basis: str
+    ) -> dict[str, Any]:
         return {
+            "execution_class": execution_class.value,
+            "class_basis": class_basis,
+            "network_mode": e.network_mode.value,
             "execution_id": e.id,
             "attempt_number": e.attempt_number,
             "tool_id": e.tool_id,

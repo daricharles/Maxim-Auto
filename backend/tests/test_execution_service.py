@@ -237,7 +237,7 @@ async def test_allow_deny_indeterminate_outcomes_and_zero_execution(
             res_indet = await exec_svc_indet.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={"mode": "baseline"},
             )
@@ -255,7 +255,7 @@ async def test_allow_deny_indeterminate_outcomes_and_zero_execution(
             res_ok = await exec_svc_ok.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
                 tool_image_digest=VALID_DIGEST,
                 tool_config={"mode": "baseline"},
             )
@@ -273,7 +273,7 @@ async def test_allow_deny_indeterminate_outcomes_and_zero_execution(
                 await exec_svc_ok.prepare_execution(
                     assessment_id=assessment.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
             # Transition attempt 2 to FAILED so we can test DENY (revoked auth) on attempt 3
@@ -295,7 +295,7 @@ async def test_allow_deny_indeterminate_outcomes_and_zero_execution(
             res_deny = await exec_svc_ok.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert res_deny.checkpoint_result.outcome is PolicyOutcome.DENY
             assert res_deny.execution is not None
@@ -332,7 +332,7 @@ async def test_fail_closed_missing_ineligible_tampered_snapshot_and_precommit_ex
                 await exec_svc.prepare_execution(
                     assessment_id=str(uuid4()),
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
             # Pre-commit DNS expiry -> rolls back, execution=None, no fabricated snapshot
@@ -348,7 +348,7 @@ async def test_fail_closed_missing_ineligible_tampered_snapshot_and_precommit_ex
             res_exp = await exec_svc_exp.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert res_exp.checkpoint_result.outcome is PolicyOutcome.INDETERMINATE
             assert res_exp.checkpoint_result.snapshot_id is None
@@ -367,7 +367,7 @@ async def test_fail_closed_missing_ineligible_tampered_snapshot_and_precommit_ex
             res_tampered = await exec_svc.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert res_tampered.checkpoint_result.outcome is PolicyOutcome.DENY
             assert res_tampered.checkpoint_result.snapshot_id is None
@@ -387,7 +387,7 @@ async def test_fail_closed_missing_ineligible_tampered_snapshot_and_precommit_ex
                 await exec_svc.prepare_execution(
                     assessment_id=assessment.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
     finally:
         await db.dispose()
@@ -422,7 +422,7 @@ async def test_atomicity_audit_failure_rolls_back_snapshot_and_execution(
                 await exec_svc.prepare_execution(
                     assessment_id=assessment.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
             # Verify zero Checkpoint B snapshots and zero executions were committed
@@ -477,7 +477,7 @@ async def test_mid_dns_cancellation_and_policy_change_and_concurrent_requests(
                 await exec_svc.prepare_execution(
                     assessment_id=assessment.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
             exec_repo = SQLAlchemyExecutionRepository(session)
             assert await exec_repo.get_latest_for_assessment(assessment.id) is None
@@ -504,7 +504,7 @@ async def test_mid_dns_cancellation_and_policy_change_and_concurrent_requests(
             res_excl = await exec_svc2.prepare_execution(
                 assessment_id=assessment2.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert res_excl.checkpoint_result.outcome is PolicyOutcome.DENY
             assert res_excl.execution is not None
@@ -521,7 +521,7 @@ async def test_mid_dns_cancellation_and_policy_change_and_concurrent_requests(
                 return await svc.prepare_execution(
                     assessment_id=assessment3.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
         outcomes = await asyncio.gather(_call_prepare(), _call_prepare(), return_exceptions=True)
@@ -564,7 +564,7 @@ async def test_post_commit_dns_expiry_and_post_commit_exception_reconciliation(
             res = await exec_svc.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert res.checkpoint_result.outcome is PolicyOutcome.INDETERMINATE
             assert res.execution is not None
@@ -599,7 +599,7 @@ async def test_post_commit_dns_expiry_and_post_commit_exception_reconciliation(
                 await exec_svc2.prepare_execution(
                     assessment_id=assessment2.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
             latest = await SQLAlchemyExecutionRepository(session).get_latest_for_assessment(
@@ -633,7 +633,7 @@ async def test_post_commit_dns_expiry_and_post_commit_exception_reconciliation(
                 await exec_svc3.prepare_execution(
                     assessment_id=assessment3.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
             latest3 = await SQLAlchemyExecutionRepository(session).get_latest_for_assessment(
@@ -718,7 +718,7 @@ def test_execution_preparation_result_direct_construction_invariants() -> None:
             ),
             allows_execution=False,
             tool_id="mock-scanner",
-            tool_version="0.1.0",
+            tool_version="1.0.0",
             tool_image_digest=VALID_DIGEST,
             tool_config=MappingProxyType({}),
             status=status,
@@ -928,7 +928,7 @@ async def test_non_dns_ip_and_cidr_checkpoint_b_allow_queueing(tmp_path: Path) -
                 res = await exec_svc.prepare_execution(
                     assessment_id=assessment.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                     tool_image_digest=VALID_DIGEST,
                 )
                 assert res.checkpoint_result.outcome is PolicyOutcome.ALLOW
@@ -980,7 +980,7 @@ async def test_assessment_identity_drift_during_dns_fails_closed(tmp_path: Path)
                 await exec_svc.prepare_execution(
                     assessment_id=assessment.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
             exec_count = int(
@@ -1022,7 +1022,7 @@ async def test_reconciliation_idempotency_audit_failure_and_crash_equivalent_sta
             queued_res = await exec_svc.prepare_execution(
                 assessment_id=assessment.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert queued_res.execution is not None
             assert queued_res.execution.status is ExecutionStatus.QUEUED
@@ -1121,7 +1121,7 @@ async def test_reconciliation_idempotency_audit_failure_and_crash_equivalent_sta
                 await exec_svc2.prepare_execution(
                     assessment_id=assessment2.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
             assert isinstance(exc_info.value.__cause__, ValueError)
             assert "Original post-commit failure" in str(exc_info.value.__cause__)

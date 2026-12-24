@@ -20,6 +20,7 @@ from tests.test_scanning_engine import BASE_NOW, _alembic_config, _FakeDNSClient
 REV_0018 = "20261220_0018"
 REV_0019 = "20261223_0019"
 REV_0020 = "20261224_0020"
+REV_0021 = "20261224_0021"
 
 EXPECTED_TRIGGERS = {
     "trg_assessments_no_deleted_insert",
@@ -93,6 +94,33 @@ def _triggers(conn: sqlite3.Connection) -> dict[str, str]:
     return {str(name): str(sql) for name, sql in rows}
 
 
+_M1_TRIGGERS_0021 = (
+    "trg_executions_class_required_insert",
+    "trg_assessment_runs_class_required_insert",
+    "trg_executions_class_immutable_update",
+    "trg_executions_simulation_network_none_insert",
+    "trg_assessment_runs_class_immutable_update",
+    "trg_executions_child_class_matches_run_insert",
+)
+
+
+def _revert_to_0019_state(db_path: Path) -> None:
+    """Turn a freshly seeded head database into a 0019-stamped one (temp databases only).
+
+    The services write the 0021 class columns, so rows are seeded at head and the 0021
+    objects are then removed (the 0020 revision itself changes nothing on a complete schema).
+    """
+    with _connect(db_path) as conn:
+        for name in _M1_TRIGGERS_0021:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        conn.execute("ALTER TABLE engagements DROP COLUMN permitted_execution_classes_json")
+        conn.execute("ALTER TABLE assessment_runs DROP COLUMN execution_class")
+        conn.execute("ALTER TABLE assessment_executions DROP COLUMN network_mode")
+        conn.execute("ALTER TABLE assessment_executions DROP COLUMN execution_class")
+        conn.execute("UPDATE alembic_version SET version_num = ?", (REV_0019,))
+        conn.commit()
+
+
 def _load_migration_0020_module():  # type: ignore[no-untyped-def]
     path = BACKEND_ROOT / "migrations" / "versions" / "20261224_0020_repair_assessment_integrity.py"
     spec = importlib.util.spec_from_file_location("migration_20261224_0020", path)
@@ -108,7 +136,7 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
     db_url = f"sqlite+aiosqlite:///{db_path}"
     cfg = _alembic_config(db_url)
 
-    await asyncio.to_thread(command.upgrade, cfg, REV_0019)
+    await asyncio.to_thread(command.upgrade, cfg, "head")
 
     # Seed valid engagement, target, authorization, snapshot, assessment, execution, and run.
     db = DatabaseManager(db_url)
@@ -134,11 +162,11 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
                         id, assessment_id, engagement_id, target_id,
                         execution_mode, max_concurrency, status, preparation_state,
                         selected_tools_json, total_children,
-                        created_at, updated_at
+                        created_at, updated_at, execution_class
                     ) VALUES (
                         :id, :aid, :eid, :tid,
                         'sequential', 1, 'completed', 'ready',
-                        '[]', 1, :ts, :ts
+                        '[]', 1, :ts, :ts, 'simulation'
                     )
                     """
                 ),
@@ -157,6 +185,7 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
             snap_a_id = assessment.checkpoint_a_snapshot_id
     finally:
         await db.dispose()
+    _revert_to_0019_state(db_path)
 
     # Deliberately degrade the schema while leaving alembic_version stamped at 20261223_0019.
     with _connect(db_path) as conn:
@@ -186,7 +215,7 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
     await asyncio.to_thread(command.upgrade, cfg, "head")
 
     with _connect(db_path) as conn:
-        assert _alembic_version(conn) == REV_0020
+        assert _alembic_version(conn) == REV_0021
         assert "preparation_state" in _table_columns(conn, "assessment_runs")
         assert INDEX_NAME in _table_indexes(conn, "assessments")
 
@@ -258,8 +287,9 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
                 id, assessment_id, engagement_id, target_id,
                 execution_mode, max_concurrency, status, preparation_state,
                 selected_tools_json, total_children,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'sequential', 1, 'queued', 'preparing', '[]', 2, ?, ?)
+                created_at, updated_at, execution_class
+            ) VALUES (?, ?, ?, ?, 'sequential', 1, 'queued', 'preparing', '[]', 2, ?, ?,
+                'simulation')
             """,
             (preparing_run_id, assessment_id, engagement_id, target_id, ts, ts),
         )
@@ -288,17 +318,32 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
         conn.rollback()
 
         # 6. Stopped-run trigger rejects queuing a child on a non-preparing/stopped run.
+        # The seeded run predates the 0021 columns (legacy, unclassified, and 0021 rightly
+        # accepts no children for it), so use a freshly classified failed run.
+        classified_failed_run_id = str(uuid4())
+        conn.execute(
+            """
+            INSERT INTO assessment_runs (
+                id, assessment_id, engagement_id, target_id,
+                execution_mode, max_concurrency, status, preparation_state,
+                selected_tools_json, total_children,
+                created_at, updated_at, execution_class
+            ) VALUES (?, ?, ?, ?, 'sequential', 1, 'failed', 'failed', '[]', 1, ?, ?, 'simulation')
+            """,
+            (classified_failed_run_id, assessment_id, engagement_id, target_id, ts, ts),
+        )
+        conn.commit()
         with pytest.raises(sqlite3.IntegrityError, match="cancelled, failed, or non-preparing run"):
             conn.execute(
                 """
-                INSERT INTO assessment_executions (
+                INSERT INTO assessment_executions (execution_class, network_mode,
                     id, assessment_id, engagement_id, target_id, attempt_number,
                     checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                     checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                     allows_execution, tool_id, tool_version, tool_config_json,
                     status, cleanup_status, timeout_seconds,
                     run_id, tool_slot_index, created_at, updated_at
-                ) VALUES (
+                ) VALUES ('simulation', 'none',
                     ?, ?, ?, ?, 2,
                     ?, ?, 'allow', '["SCOPE_MATCHED_OFFLINE"]',
                     0, 'mock-scanner', '1.0.0', '{}',
@@ -313,7 +358,7 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
                     target_id,
                     snap_a_id,
                     snap_b_id,
-                    run_id,
+                    classified_failed_run_id,
                     ts,
                     ts,
                 ),
@@ -359,14 +404,14 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
         with pytest.raises(sqlite3.IntegrityError, match="deleted assessment"):
             conn.execute(
                 """
-                INSERT INTO assessment_executions (
+                INSERT INTO assessment_executions (execution_class, network_mode,
                     id, assessment_id, engagement_id, target_id, attempt_number,
                     checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                     checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                     allows_execution, tool_id, tool_version, tool_config_json,
                     status, cleanup_status, timeout_seconds,
                     created_at, updated_at
-                ) VALUES (
+                ) VALUES ('simulation', 'none',
                     ?, ?, ?, ?, 3,
                     ?, ?, 'allow', '["SCOPE_MATCHED_OFFLINE"]',
                     0, 'mock-scanner', '1.0.0', '{}',
@@ -395,8 +440,9 @@ async def test_0020_repairs_incomplete_0019_database_and_preserves_data(tmp_path
                     id, assessment_id, engagement_id, target_id,
                     execution_mode, max_concurrency, status, preparation_state,
                     selected_tools_json, total_children,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'sequential', 1, 'queued', 'preparing', '[]', 1, ?, ?)
+                    created_at, updated_at, execution_class
+                ) VALUES (?, ?, ?, ?, 'sequential', 1, 'queued', 'preparing', '[]', 1, ?, ?,
+                'simulation')
                 """,
                 (str(uuid4()), assessment_id, engagement_id, target_id, ts, ts),
             )
@@ -409,7 +455,7 @@ async def test_0020_is_idempotent_on_already_complete_0019_schema(tmp_path: Path
     db_url = f"sqlite+aiosqlite:///{db_path}"
     cfg = _alembic_config(db_url)
 
-    await asyncio.to_thread(command.upgrade, cfg, REV_0019)
+    await asyncio.to_thread(command.upgrade, cfg, "head")
 
     db = DatabaseManager(db_url)
     dns = _FakeDNSClient()
@@ -425,11 +471,11 @@ async def test_0020_is_idempotent_on_already_complete_0019_schema(tmp_path: Path
                         id, assessment_id, engagement_id, target_id,
                         execution_mode, max_concurrency, status, preparation_state,
                         selected_tools_json, total_children,
-                        created_at, updated_at
+                        created_at, updated_at, execution_class
                     ) VALUES (
                         :id, :aid, :eid, :tid,
                         'sequential', 1, 'failed', 'failed',
-                        '[]', 1, :ts, :ts
+                        '[]', 1, :ts, :ts, 'simulation'
                     )
                     """
                 ),
@@ -445,6 +491,7 @@ async def test_0020_is_idempotent_on_already_complete_0019_schema(tmp_path: Path
             assessment_id = assessment.id
     finally:
         await db.dispose()
+    _revert_to_0019_state(db_path)
 
     with _connect(db_path) as conn:
         triggers_before = _triggers(conn)
@@ -453,7 +500,7 @@ async def test_0020_is_idempotent_on_already_complete_0019_schema(tmp_path: Path
     await asyncio.to_thread(command.upgrade, cfg, "head")
 
     with _connect(db_path) as conn:
-        assert _alembic_version(conn) == REV_0020
+        assert _alembic_version(conn) == REV_0021
         assert INDEX_NAME in _table_indexes(conn, "assessments")
         assert "preparation_state" in _table_columns(conn, "assessment_runs")
         triggers_after = _triggers(conn)
@@ -481,7 +528,7 @@ def test_0020_downgrade_and_full_roundtrip(tmp_path: Path) -> None:
 
     command.upgrade(cfg, "head")
     with _connect(db_path) as conn:
-        assert _alembic_version(conn) == REV_0020
+        assert _alembic_version(conn) == REV_0021
         assert "preparation_state" in _table_columns(conn, "assessment_runs")
         assert INDEX_NAME in _table_indexes(conn, "assessments")
         assert EXPECTED_TRIGGERS.issubset(_triggers(conn).keys())
@@ -513,7 +560,7 @@ def test_0020_downgrade_and_full_roundtrip(tmp_path: Path) -> None:
     # Re-upgrade 0018 -> head restores everything.
     command.upgrade(cfg, "head")
     with _connect(db_path) as conn:
-        assert _alembic_version(conn) == REV_0020
+        assert _alembic_version(conn) == REV_0021
         assert "deleted_at" in _table_columns(conn, "assessments")
         assert "preparation_state" in _table_columns(conn, "assessment_runs")
         assert INDEX_NAME in _table_indexes(conn, "assessments")

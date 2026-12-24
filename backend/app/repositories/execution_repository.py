@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import cache
 from types import MappingProxyType
 from typing import Any, Protocol
 
@@ -26,6 +27,8 @@ from app.db.base import UTCDateTime
 from app.db.models.assessment import AssessmentModel
 from app.db.models.cleanup import ExecutionCleanupTaskModel
 from app.db.models.execution import AssessmentExecutionModel
+from app.domain.execution_adapters import ExecutionAdapterRegistry
+from app.domain.execution_classification import ExecutionClass, RecordedNetworkMode
 from app.domain.executions import (
     ACTIVE_EXECUTION_STATUSES,
     DEFAULT_TIMEOUT_SECONDS,
@@ -48,6 +51,12 @@ _PRESENTED_CLEANUP: dict[str, CleanupStatus] = {
     CleanupOutcome.FAILED.value: CleanupStatus.FAILED,
     CleanupOutcome.OWNERSHIP_UNKNOWN.value: CleanupStatus.FAILED,
 }
+
+
+@cache
+def _default_registry() -> ExecutionAdapterRegistry:
+    """Closed registry used only to *classify* rows; classification is not enablement."""
+    return ExecutionAdapterRegistry.default()
 
 
 def _normalize_utc(timestamp: datetime) -> datetime:
@@ -97,6 +106,8 @@ def _to_domain(model: AssessmentExecutionModel) -> AssessmentExecutionRecord:
         llm_model_id=model.llm_model_id,
         runtime_kind=model.runtime_kind,
         daemon_id=model.daemon_id,
+        execution_class=ExecutionClass(model.execution_class),
+        network_mode=RecordedNetworkMode(model.network_mode),
     )
 
 
@@ -276,6 +287,9 @@ class SQLAlchemyExecutionRepository:
         commit: bool = True,
     ) -> AssessmentExecutionRecord:
         utc_now = _normalize_utc(now)
+        # Class and network mode are derived from the closed registry, never from the caller. An
+        # unregistered tool/version raises NotFoundError (fail closed) before any row is written.
+        classification = _default_registry().classify(tool_id=tool_id, tool_version=tool_version)
         # Validate all domain invariants before persisting
         validated = AssessmentExecutionRecord(
             id=execution_id,
@@ -306,6 +320,8 @@ class SQLAlchemyExecutionRepository:
             llm_model_id=llm_model_id,
             runtime_kind=runtime_kind,
             daemon_id=daemon_id,
+            execution_class=classification.execution_class,
+            network_mode=classification.network_mode,
         )
 
         row = AssessmentExecutionModel(
@@ -348,6 +364,8 @@ class SQLAlchemyExecutionRepository:
             llm_model_id=validated.llm_model_id,
             runtime_kind=validated.runtime_kind,
             daemon_id=validated.daemon_id,
+            execution_class=validated.execution_class.value,
+            network_mode=validated.network_mode.value,
         )
         self._session.add(row)
         try:

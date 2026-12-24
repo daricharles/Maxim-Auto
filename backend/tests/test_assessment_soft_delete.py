@@ -161,12 +161,12 @@ async def test_migration_0019_roundtrip_and_sqlite_triggers(tmp_path: Path) -> N
             await s.execute(
                 text(
                     """
-                    INSERT INTO assessment_runs (
+                    INSERT INTO assessment_runs (execution_class,
                         id, assessment_id, engagement_id, target_id,
                         execution_mode, max_concurrency, status,
                         selected_tools_json, total_children,
                         created_at, updated_at
-                    ) VALUES (
+                    ) VALUES ('simulation',
                         :id, :aid, :eid, :tid,
                         'sequential', 1, 'queued',
                         '[]', 2, :ts, :ts
@@ -229,12 +229,12 @@ async def test_migration_0019_roundtrip_and_sqlite_triggers(tmp_path: Path) -> N
                 await s.execute(
                     text(
                         """
-                        INSERT INTO assessment_runs (
+                        INSERT INTO assessment_runs (execution_class,
                             id, assessment_id, engagement_id, target_id,
                             execution_mode, max_concurrency, status,
                             selected_tools_json, total_children,
                             created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation',
                             :id, :aid, :eid, :tid,
                             'sequential', 1, 'queued',
                             '[]', 1, :ts, :ts
@@ -256,13 +256,13 @@ async def test_migration_0019_roundtrip_and_sqlite_triggers(tmp_path: Path) -> N
                 await s.execute(
                     text(
                         """
-                        INSERT INTO assessment_executions (
+                        INSERT INTO assessment_executions (execution_class, network_mode,
                             id, assessment_id, engagement_id, target_id, attempt_number,
                             checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds, created_at, updated_at
-                        ) VALUES (
+                        ) VALUES ('simulation', 'none',
                             :id, :aid, :eid, :tid, 2,
                             :snap_a, :snap_b,
                             'allow', '["SCOPE_MATCHED_OFFLINE"]',

@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     ForeignKey,
@@ -60,6 +61,10 @@ class EngagementModel(Base):
         nullable=False,
         default="deny",
         server_default="deny",
+    )
+    # ADR-020 (migration 0021). Stored only: nothing consults it yet and no API sets it.
+    permitted_execution_classes_json: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=lambda: ["simulation"], server_default='["simulation"]'
     )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)

@@ -7,6 +7,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.execution_classification import (
+    CLASS_BASIS_LEGACY_UNCLASSIFIED,
+    CLASS_BASIS_RECORDED,
+    ExecutionClass,
+    RecordedNetworkMode,
+)
 from app.domain.execution_preparation import ExecutionPreparationResult
 from app.domain.executions import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -81,6 +87,10 @@ class ExecutionRead(BaseModel):
     tool_slot_index: int | None = None
     runtime_kind: RuntimeKind | None = None
     daemon_id: str | None = None
+    # ADR-020: recorded, code-derived. `unclassified`/`unrecorded` marks a legacy row.
+    execution_class: ExecutionClass = ExecutionClass.UNCLASSIFIED
+    network_mode: RecordedNetworkMode = RecordedNetworkMode.UNRECORDED
+    class_basis: str = CLASS_BASIS_LEGACY_UNCLASSIFIED
 
     @classmethod
     def from_domain(cls, record: AssessmentExecutionRecord) -> ExecutionRead:
@@ -115,6 +125,13 @@ class ExecutionRead(BaseModel):
             tool_slot_index=record.tool_slot_index,
             runtime_kind=None if record.runtime_kind is None else RuntimeKind(record.runtime_kind),
             daemon_id=record.daemon_id,
+            execution_class=record.execution_class,
+            network_mode=record.network_mode,
+            class_basis=(
+                CLASS_BASIS_LEGACY_UNCLASSIFIED
+                if record.execution_class is ExecutionClass.UNCLASSIFIED
+                else CLASS_BASIS_RECORDED
+            ),
         )
 
 

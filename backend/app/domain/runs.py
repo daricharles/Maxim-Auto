@@ -20,6 +20,7 @@ from typing import Any
 from uuid import UUID
 
 from app.core.exceptions import ValidationAppError
+from app.domain.execution_classification import ExecutionClass
 from app.domain.executions import ACTIVE_EXECUTION_STATUSES, ExecutionStatus
 
 MAX_RUN_TOOL_SLOTS = 8
@@ -171,8 +172,11 @@ class AssessmentRunRecord:
     created_at: datetime
     updated_at: datetime
     preparation_state: RunPreparationState = RunPreparationState.READY
+    execution_class: ExecutionClass = ExecutionClass.UNCLASSIFIED
 
     def __post_init__(self) -> None:
+        if not isinstance(self.execution_class, ExecutionClass):
+            raise ValidationAppError("Run execution_class must be an ExecutionClass.")
         _require_uuid(self.id, "id")
         _require_uuid(self.assessment_id, "assessment_id")
         _require_uuid(self.engagement_id, "engagement_id")

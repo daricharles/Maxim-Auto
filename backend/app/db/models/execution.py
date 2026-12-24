@@ -55,6 +55,14 @@ class AssessmentExecutionModel(Base):
             name="execution_disabled_phase_3d1",
         ),
         CheckConstraint(
+            "execution_class IN ('unclassified', 'simulation', 'real')",
+            name="valid_execution_class",
+        ),
+        CheckConstraint(
+            "network_mode IN ('unrecorded', 'none', 'internal_only', 'restricted_egress')",
+            name="valid_execution_network_mode",
+        ),
+        CheckConstraint(
             "("
             "(status = 'policy_blocked' "
             "AND checkpoint_b_outcome IN ('deny', 'indeterminate') "
@@ -220,3 +228,11 @@ class AssessmentExecutionModel(Base):
     # Daemon that owns this execution's resources; NULL is legacy rootful.
     runtime_kind: Mapped[str | None] = mapped_column(String(16), nullable=True)
     daemon_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # ADR-020 (migration 0021). Written once at insert by the repository, derived from the closed
+    # adapter registry (never caller-supplied) and immutable thereafter (DB triggers).
+    execution_class: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="unclassified", server_default="unclassified"
+    )
+    network_mode: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="unrecorded", server_default="unrecorded"
+    )

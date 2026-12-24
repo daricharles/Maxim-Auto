@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from functools import cache
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -14,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import ConflictError
 from app.db.models.assessment import AssessmentModel
 from app.db.models.run import AssessmentRunModel
+from app.domain.execution_adapters import ExecutionAdapterRegistry
+from app.domain.execution_classification import ExecutionClass, classify_homogeneous
 from app.domain.runs import (
     ACTIVE_RUN_STATUSES,
     AssessmentRunRecord,
@@ -21,6 +24,13 @@ from app.domain.runs import (
     RunPreparationState,
     RunStatus,
 )
+
+
+@cache
+def _default_registry() -> ExecutionAdapterRegistry:
+    """Closed registry used only to *classify* runs; classification is not enablement."""
+    return ExecutionAdapterRegistry.default()
+
 
 _ACTIVE_RUN_VALUES: tuple[str, ...] = tuple(s.value for s in ACTIVE_RUN_STATUSES)
 
@@ -57,6 +67,7 @@ def _to_domain(model: AssessmentRunModel) -> AssessmentRunRecord:
         created_at=_normalize_utc(model.created_at),
         updated_at=_normalize_utc(model.updated_at),
         preparation_state=RunPreparationState(model.preparation_state),
+        execution_class=ExecutionClass(model.execution_class),
     )
 
 
@@ -65,6 +76,11 @@ class SQLAlchemyAssessmentRunRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    @property
+    def session(self) -> AsyncSession:
+        """The session this repository writes through (read-only access for eligibility)."""
+        return self._session
 
     async def create(
         self,
@@ -82,6 +98,13 @@ class SQLAlchemyAssessmentRunRepository:
         commit: bool = True,
     ) -> AssessmentRunRecord:
         ts = _normalize_utc(now)
+        # The run's class is derived from its tools in the closed registry (never supplied by
+        # the caller) and must be homogeneous. Unregistered tools raise (fail closed).
+        registry = _default_registry()
+        run_class = classify_homogeneous(
+            registry.classify(tool_id=str(item["tool_id"]), tool_version=str(item["tool_version"]))
+            for item in selected_tools
+        )
         model = AssessmentRunModel(
             id=run_id,
             assessment_id=assessment_id,
@@ -91,6 +114,7 @@ class SQLAlchemyAssessmentRunRepository:
             max_concurrency=max_concurrency,
             status=status.value,
             preparation_state=preparation_state.value,
+            execution_class=run_class.value,
             selected_tools_json=[dict(item) for item in selected_tools],
             total_children=len(selected_tools),
             completed_children=0,

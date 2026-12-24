@@ -26,7 +26,7 @@ from app.core.database_guard import (
 from app.serve import prepare_database
 from tests.conftest import BACKEND_ROOT, TEST_API_TOKEN
 
-HEAD = "20261224_0020"
+HEAD = "20261224_0021"
 OLD = "20261218_0015"
 
 

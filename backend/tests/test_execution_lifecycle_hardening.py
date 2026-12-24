@@ -234,7 +234,7 @@ async def test_concurrency_same_assessment_separate_assessments_and_queued_races
                 return await exec_svc.prepare_execution(
                     assessment_id=a1.id,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                     tool_image_digest=VALID_DIGEST,
                 )
 
@@ -253,7 +253,7 @@ async def test_concurrency_same_assessment_separate_assessments_and_queued_races
                 return await exec_svc.prepare_execution(
                     assessment_id=aid,
                     tool_id="mock-scanner",
-                    tool_version="0.1.0",
+                    tool_version="1.0.0",
                 )
 
         res_sep = await asyncio.gather(_prep_separate(a2.id), _prep_separate(a3.id))
@@ -337,7 +337,7 @@ async def test_concurrency_same_assessment_separate_assessments_and_queued_races
             attempt2 = await exec_svc_next.prepare_execution(
                 assessment_id=a2.id,
                 tool_id="mock-scanner",
-                tool_version="0.1.0",
+                tool_version="1.0.0",
             )
             assert attempt2.execution is not None
             assert attempt2.execution.attempt_number == 2
@@ -366,7 +366,7 @@ async def test_cancellation_trust_boundary_verifier_cleanup_and_audit_rollback(
 
             # 1. QUEUED -> CANCELLED works without cleanup verifier; repeat is idempotent
             q_res = await exec_svc_no_verifier.prepare_execution(
-                assessment_id=a1.id, tool_id="mock-scanner", tool_version="0.1.0"
+                assessment_id=a1.id, tool_id="mock-scanner", tool_version="1.0.0"
             )
             assert q_res.execution is not None
             c1 = await exec_svc_no_verifier.request_cancellation(
@@ -384,7 +384,7 @@ async def test_cancellation_trust_boundary_verifier_cleanup_and_audit_rollback(
 
             # 2. RUNNING -> CANCELLING; verifier absent MUST fail closed
             r_res = await exec_svc_no_verifier.prepare_execution(
-                assessment_id=a2.id, tool_id="mock-scanner", tool_version="0.1.0"
+                assessment_id=a2.id, tool_id="mock-scanner", tool_version="1.0.0"
             )
             assert r_res.execution is not None
             await exec_repo.transition_status(
@@ -482,7 +482,7 @@ async def test_cancellation_trust_boundary_verifier_cleanup_and_audit_rollback(
 
             # 3. Trusted verifier returning FAILED cleanup -> FAILED (never CANCELLED)
             f_res = await exec_svc_no_verifier.prepare_execution(
-                assessment_id=a3.id, tool_id="mock-scanner", tool_version="0.1.0"
+                assessment_id=a3.id, tool_id="mock-scanner", tool_version="1.0.0"
             )
             assert f_res.execution is not None
             await exec_repo.transition_status(
@@ -531,7 +531,7 @@ async def test_reconciliation_evidence_validation_and_barrier_cancellation_race(
             audit_svc = AuditService(SQLAlchemyAuditRepository(session))
 
             res1 = await exec_svc.prepare_execution(
-                assessment_id=a1.id, tool_id="mock-scanner", tool_version="0.1.0"
+                assessment_id=a1.id, tool_id="mock-scanner", tool_version="1.0.0"
             )
             assert res1.execution is not None
             snap_b = res1.execution.checkpoint_b_snapshot_id
@@ -613,7 +613,7 @@ async def test_reconciliation_evidence_validation_and_barrier_cancellation_race(
         async with db.session_factory() as s_prep:
             _, exec_svc_prep = _build_services(s_prep)
             res2 = await exec_svc_prep.prepare_execution(
-                assessment_id=a2.id, tool_id="mock-scanner", tool_version="0.1.0"
+                assessment_id=a2.id, tool_id="mock-scanner", tool_version="1.0.0"
             )
             assert res2.execution is not None
             exec2_id = res2.execution.id
@@ -768,7 +768,7 @@ async def test_migration_0011_cancellation_cleanup_trigger_and_reversibility(
             exec_repo = SQLAlchemyExecutionRepository(session)
 
             res = await exec_svc.prepare_execution(
-                assessment_id=a1.id, tool_id="mock-scanner", tool_version="0.1.0"
+                assessment_id=a1.id, tool_id="mock-scanner", tool_version="1.0.0"
             )
             assert res.execution is not None
 

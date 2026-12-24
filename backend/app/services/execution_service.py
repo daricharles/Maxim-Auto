@@ -42,6 +42,12 @@ from app.db.session import _extract_sqlalchemy_session, assert_shared_sqlalchemy
 from app.domain.assessments import AssessmentStatus
 from app.domain.audit import AuditOutcome
 from app.domain.dns_policy import DNSValidationStatus
+from app.domain.execution_adapters import ExecutionAdapterRegistry
+from app.domain.execution_classification import (
+    REASON_ADAPTER_NOT_REGISTERED,
+    ExecutionCreationDeniedError,
+    creation_denial_reasons,
+)
 from app.domain.execution_preparation import ExecutionPreparationResult
 from app.domain.executions import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -60,6 +66,7 @@ from app.repositories.assessment_repository import AssessmentRepository
 from app.repositories.execution_repository import ExecutionRepository
 from app.services.audit_service import AuditService
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
+from app.services.execution_eligibility import load_engagement_permitted_classes
 from app.services.work_guard import assert_work_allowed
 
 logger = logging.getLogger(__name__)
@@ -133,6 +140,7 @@ class ExecutionService:
         cleanup_verifier: CleanupVerifier | None = None,
         now_fn: Callable[[], datetime] | None = None,
         runtime_binding: Callable[[], Awaitable[RuntimeBinding]] | None = None,
+        adapter_registry: ExecutionAdapterRegistry | None = None,
     ) -> None:
         assert_shared_sqlalchemy_session(
             assessment_repository,
@@ -152,6 +160,8 @@ class ExecutionService:
         self._cleanup_verifier = cleanup_verifier
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
         self._runtime_binding = runtime_binding
+        # Closed registry used to derive the class; callers can never supply one.
+        self._adapter_registry = adapter_registry or ExecutionAdapterRegistry.default()
 
     async def resolve_runtime_binding(self) -> RuntimeBinding | None:
         """The binding for new executions; None where no runtime is configured."""
@@ -181,6 +191,61 @@ class ExecutionService:
             await session.rollback()
         if session.get_bind().dialect.name == "sqlite":
             await session.execute(text("BEGIN IMMEDIATE"))
+
+    async def _require_creation_eligibility(
+        self,
+        *,
+        assessment_id: str,
+        engagement_id: str,
+        tool_id: str,
+        tool_version: str,
+        actor: str,
+        source: str,
+    ) -> None:
+        """ADR-020 D10 creation denial: runs before Checkpoint B and before any row exists.
+
+        The class comes from the closed registry (exact id and version), never from the
+        caller. Denies unless the class is eligible (M1: simulation only) and permitted by
+        the engagement. Writes an `execution.creation_denied` audit event and no execution.
+        """
+        reasons: tuple[str, ...]
+        classes: list[str] = []
+        try:
+            classification = self._adapter_registry.classify(
+                tool_id=tool_id, tool_version=tool_version
+            )
+        except NotFoundError:
+            reasons = (REASON_ADAPTER_NOT_REGISTERED,)
+        else:
+            classes = [classification.execution_class.value]
+            permitted = await load_engagement_permitted_classes(
+                _extract_sqlalchemy_session(self._execution_repository), engagement_id
+            )
+            reasons = creation_denial_reasons(classification.execution_class, permitted)
+        if not reasons:
+            return
+        await self._end_read_transaction()
+        if self._audit_service is not None:
+            await self._audit_service.record_event(
+                event_type="execution.creation_denied",
+                actor=actor,
+                source=source,
+                outcome=AuditOutcome.DENIED,
+                resource_type="assessment",
+                resource_id=assessment_id,
+                metadata={
+                    "assessment_id": assessment_id,
+                    "engagement_id": engagement_id,
+                    "scope": "execution",
+                    "tool_id": tool_id,
+                    "tool_version": tool_version,
+                    "execution_classes": classes,
+                    "reason_codes": list(reasons),
+                },
+            )
+        raise ExecutionCreationDeniedError(
+            reasons, status_code=422 if reasons == (REASON_ADAPTER_NOT_REGISTERED,) else None
+        )
 
     async def prepare_execution(
         self,
@@ -277,6 +342,15 @@ class ExecutionService:
                     f"Assessment already has an active execution in status "
                     f"'{existing_active.status.value}'."
                 )
+
+        await self._require_creation_eligibility(
+            assessment_id=assessment.id,
+            engagement_id=assessment.engagement_id,
+            tool_id=tool_id,
+            tool_version=tool_version,
+            actor=actor,
+            source=source,
+        )
 
         origin_engagement_id = assessment.engagement_id
         origin_target_id = assessment.target_id
@@ -1003,6 +1077,8 @@ class ExecutionService:
                 "tool_version": record.tool_version,
                 "runtime_kind": record.runtime_kind,
                 "daemon_id": record.daemon_id,
+                "execution_class": record.execution_class.value,
+                "network_mode": record.network_mode.value,
                 "allows_execution": False,
             },
             commit=False,

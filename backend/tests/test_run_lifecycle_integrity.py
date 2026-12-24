@@ -233,14 +233,16 @@ async def test_na_slot1_failure_cancels_slot0_and_worker_skips_stopped_run_child
                             checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                             allows_execution, tool_id, tool_version, tool_config_json,
                             status, cleanup_status, timeout_seconds,
-                            run_id, tool_slot_index, created_at, updated_at
+                            run_id, tool_slot_index, created_at, updated_at,
+                            execution_class, network_mode
                         )
                         SELECT :new_id, assessment_id, engagement_id, target_id, 99,
                                checkpoint_a_snapshot_id, checkpoint_b_snapshot_id,
                                checkpoint_b_outcome, checkpoint_b_reason_codes_json,
                                0, tool_id, tool_version, tool_config_json,
                                'queued', 'not_started', 60,
-                               :rid, 1, :ts, :ts
+                               :rid, 1, :ts, :ts,
+                               execution_class, network_mode
                         FROM assessment_executions WHERE id = :cid
                         """
                     ),

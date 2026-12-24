@@ -157,6 +157,11 @@ pub struct BackendExecutionPayload {
     /// `None` only for executions recorded before runtime assignment existed.
     pub runtime_kind: Option<RuntimeKind>,
     pub daemon_id: Option<String>,
+    /// ADR-020: recorded, backend-derived. `unclassified` / `unrecorded` marks a legacy row.
+    /// Optional so a fixture or an older backend that omits them still deserializes.
+    pub execution_class: Option<String>,
+    pub network_mode: Option<String>,
+    pub class_basis: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

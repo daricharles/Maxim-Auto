@@ -29,6 +29,11 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.core.exceptions import ConflictError, ValidationAppError
+from app.domain.execution_classification import (
+    ExecutionClass,
+    RecordedNetworkMode,
+    require_consistent_classification,
+)
 from app.domain.policy import PolicyOutcome, PolicyReasonCode
 
 MAX_TOOL_ID_LEN = 128
@@ -242,8 +247,12 @@ class AssessmentExecutionRecord:
     llm_model_id: str | None = None
     runtime_kind: str | None = None
     daemon_id: str | None = None
+    # ADR-020: derived from the closed adapter registry; legacy rows are unclassified/unrecorded.
+    execution_class: ExecutionClass = ExecutionClass.UNCLASSIFIED
+    network_mode: RecordedNetworkMode = RecordedNetworkMode.UNRECORDED
 
     def __post_init__(self) -> None:
+        require_consistent_classification(self.execution_class, self.network_mode)
         # 1. Canonical UUID provenance validation
         _require_canonical_uuid(self.id, field_name="id")
         _require_canonical_uuid(self.assessment_id, field_name="assessment_id")

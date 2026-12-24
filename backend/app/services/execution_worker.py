@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import Select, and_, or_, select, text
+from sqlalchemy import Select, and_, or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ValidationAppError
@@ -33,6 +33,7 @@ from app.db.models.run import AssessmentRunModel
 from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
 from app.domain.execution_adapters import ExecutionAdapterRegistry, MockExecutionAdapter
+from app.domain.execution_classification import ELIGIBLE_EXECUTION_CLASSES, ExecutionClass
 from app.domain.executions import (
     ACTIVE_EXECUTION_STATUSES,
     AssessmentExecutionRecord,
@@ -82,6 +83,8 @@ from app.services.run_service import AssessmentRunService
 
 logger = logging.getLogger(__name__)
 
+LEGACY_CANCELLATION_REASON = "legacy_unclassified_execution"
+
 
 class LocalExecutionWorker:
     """Single-concurrency local worker executing queued assessments in isolated containers."""
@@ -114,7 +117,7 @@ class LocalExecutionWorker:
         self._evidence_pipeline = EvidenceNormalizationPipeline(evidence_store)
         self._dns_client = dns_client
         self._registry = registry
-        self._adapter_registry = adapter_registry or ExecutionAdapterRegistry()
+        self._adapter_registry = adapter_registry or ExecutionAdapterRegistry.default()
         self._broker = broker
         self._work_dir = work_dir
         self._worker_id = worker_id or f"local-worker-{uuid4().hex[:8]}"
@@ -212,7 +215,60 @@ class LocalExecutionWorker:
                 seen.add(rec.id)
                 reconciled_count += await self._reconcile_interrupted(rec)
         reconciled_count += await self._reconcile_interrupted_runs()
+        reconciled_count += await self._cancel_legacy_unclassified_queued()
         return reconciled_count
+
+    async def _cancel_legacy_unclassified_queued(self) -> int:
+        """Cancel every QUEUED legacy (`unclassified`) execution (ADR-020 D11, decision O-4).
+
+        Uses the ordinary queued-cancellation path with an audit event, so nothing is
+        deleted. A failure on one row is logged and does not stop the rest; the claim
+        predicate separately keeps such rows from ever being claimed.
+        """
+        cancelled = 0
+        seen: set[str] = set()
+        while True:
+            async with self._db_manager.session_factory() as session:
+                rows = (
+                    await session.execute(
+                        select(AssessmentExecutionModel.id, AssessmentExecutionModel.run_id)
+                        .where(
+                            AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value,
+                            AssessmentExecutionModel.execution_class
+                            == ExecutionClass.UNCLASSIFIED.value,
+                            AssessmentExecutionModel.id.not_in(seen) if seen else true(),
+                        )
+                        .order_by(AssessmentExecutionModel.created_at.asc())
+                        .limit(100)
+                    )
+                ).all()
+            if not rows:
+                return cancelled
+            for execution_id, run_id in rows:
+                seen.add(execution_id)
+                try:
+                    async with self._db_manager.session_factory() as session:
+                        service = ExecutionService(
+                            assessment_repository=SQLAlchemyAssessmentRepository(session),
+                            execution_repository=SQLAlchemyExecutionRepository(session),
+                            checkpoint_service=self._build_checkpoint_service(session),
+                            audit_service=AuditService(SQLAlchemyAuditRepository(session)),
+                            now_fn=self._now_fn,
+                        )
+                        await service.request_cancellation(
+                            execution_id=execution_id,
+                            reason=LEGACY_CANCELLATION_REASON,
+                            actor="system",
+                            source="legacy_classification_sweep",
+                        )
+                    cancelled += 1
+                    await self._reconcile_parent_run(run_id)
+                except Exception:
+                    logger.exception(
+                        "Could not cancel legacy unclassified execution %s",
+                        execution_id,
+                        extra={"execution_id": execution_id},
+                    )
 
     async def _reconcile_interrupted_runs(self) -> int:
         """Finalize multi-tool runs left in `preparation_state='preparing'` after a crash.
@@ -479,6 +535,11 @@ class LocalExecutionWorker:
             )
             .where(
                 AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value,
+                # ADR-020 stage 3: only an eligible recorded class is ever claimed. Legacy
+                # `unclassified` and `real` rows stay QUEUED (the class is immutable).
+                AssessmentExecutionModel.execution_class.in_(
+                    sorted(c.value for c in ELIGIBLE_EXECUTION_CLASSES)
+                ),
                 AssessmentModel.deleted_at.is_(None),
                 or_(
                     AssessmentExecutionModel.run_id.is_(None),

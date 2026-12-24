@@ -29,9 +29,9 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.core.exceptions import ConflictError
 from app.db.session import DatabaseManager
 from app.domain.execution_adapters import SHANNON_ADAPTER_VERSION, SHANNON_TOOL_ID
+from app.domain.execution_classification import ExecutionCreationDeniedError
 from app.domain.executions import (
     AssessmentExecutionRecord,
     CleanupStatus,
@@ -582,8 +582,9 @@ async def test_run_service_rejects_unready_shannon_and_worker_ingests_sarif(
     try:
         async with db_mgr.session_factory() as session:
             run_svc = _build_run_service(session, dns)
-            # Shannon fails closed at run creation when rootless Docker/image is not ready
-            with pytest.raises(ConflictError, match="ROOTLESS_DOCKER_REQUIRED"):
+            # ADR-020: a real adapter is denied at run creation (class eligibility) before its
+            # readiness is even consulted, so no run or child row can exist for it.
+            with pytest.raises(ExecutionCreationDeniedError, match="execution_class_not_eligible"):
                 await run_svc.create_run(
                     assessment_id=ctx["assessment_id"],
                     tool_slots=[

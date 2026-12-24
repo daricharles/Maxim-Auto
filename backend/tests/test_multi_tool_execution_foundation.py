@@ -38,6 +38,7 @@ from app.db.session import DatabaseManager
 from app.domain.dns_policy import DNSFamilyQueryStatus, DNSRecordType, RawAddressAnswer
 from app.domain.engagements import EngagementStatus, TargetType
 from app.domain.execution_adapters import (
+    SHANNON_ADAPTER_VERSION,
     SHANNON_PINNED_COMMIT_SHA,
     SHANNON_TOOL_ID,
     AdapterMountSpec,
@@ -678,8 +679,8 @@ async def test_runs_api_requires_bearer_token_and_creates_run(tmp_path: Path) ->
 def test_adapter_registry_shannon_rootless_fail_closed_and_docker_socket_rejected(
     tmp_path: Path,
 ) -> None:
-    registry = ExecutionAdapterRegistry()
-    shannon = registry.resolve(tool_id=SHANNON_TOOL_ID)
+    registry = ExecutionAdapterRegistry.default()
+    shannon = registry.resolve(tool_id=SHANNON_TOOL_ID, tool_version=SHANNON_ADAPTER_VERSION)
     assert isinstance(shannon, ShannonExecutionAdapter)
     assert shannon.capabilities.pinned_commit_sha == SHANNON_PINNED_COMMIT_SHA
     assert shannon.capabilities.requires_temporal_sidecar is True

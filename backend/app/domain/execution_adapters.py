@@ -21,6 +21,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from app.core.exceptions import NotFoundError, ValidationAppError
+from app.domain.execution_classification import ExecutionClassification, classify_adapter
 from app.domain.scanners import (
     MOCK_SCANNER_ID,
     MOCK_SCANNER_VERSION,
@@ -459,33 +460,55 @@ class ShannonExecutionAdapter:
 
 
 class ExecutionAdapterRegistry:
-    """Closed, application-managed registry of supported ExecutionAdapters (no dynamic plugins)."""
+    """Closed, application-managed registry of supported ExecutionAdapters (no dynamic plugins).
 
-    def __init__(self, adapters: tuple[ExecutionAdapter, ...] | None = None) -> None:
-        default_adapters: tuple[ExecutionAdapter, ...] = (
-            MockExecutionAdapter(),
-            ShannonExecutionAdapter(),
-        )
-        self._adapters: dict[tuple[str, str], ExecutionAdapter] = {}
-        self._by_tool_id: dict[str, ExecutionAdapter] = {}
-        for adapter in adapters or default_adapters:
+    Fail-closed (ADR-020 D4):
+    - Construction requires an explicit, non-empty tuple. An empty collection raises; it
+      never activates defaults. Defaults come only from `ExecutionAdapterRegistry.default()`.
+    - Resolution requires an exact `(tool_id, tool_version)` match. There is no id-only
+      fallback and no "latest version" behavior.
+    - A duplicate `(tool_id, tool_version)` raises rather than silently replacing an adapter.
+    """
+
+    def __init__(self, adapters: tuple[ExecutionAdapter, ...]) -> None:
+        if not isinstance(adapters, tuple) or not adapters:
+            raise ValidationAppError(
+                "ExecutionAdapterRegistry requires a non-empty tuple of adapters; "
+                "use ExecutionAdapterRegistry.default() for the built-in set."
+            )
+        registered: dict[tuple[str, str], ExecutionAdapter] = {}
+        for adapter in adapters:
             cap = adapter.capabilities
-            self._adapters[(cap.tool_id, cap.tool_version)] = adapter
-            self._by_tool_id[cap.tool_id] = adapter
+            key = (cap.tool_id, cap.tool_version)
+            if key in registered:
+                raise ValidationAppError(
+                    f"Duplicate execution adapter registration for {cap.tool_id!r} "
+                    f"version {cap.tool_version!r}."
+                )
+            # Fail closed on a simulation adapter that is not network-disabled.
+            classify_adapter(is_simulated=cap.is_simulated, network_mode=cap.network_mode)
+            registered[key] = adapter
+        self._adapters: dict[tuple[str, str], ExecutionAdapter] = registered
 
-    def resolve(self, *, tool_id: str, tool_version: str | None = None) -> ExecutionAdapter:
-        if tool_version is not None:
-            found = self._adapters.get((tool_id, tool_version))
-            if found is not None:
-                return found
-        found_by_id = self._by_tool_id.get(tool_id)
-        if found_by_id is not None and (
-            tool_version is None or found_by_id.capabilities.tool_version == tool_version
-        ):
-            return found_by_id
-        raise NotFoundError(
-            f"Execution adapter '{tool_id}' (version={tool_version!r}) is not registered."
-        )
+    @classmethod
+    def default(cls) -> ExecutionAdapterRegistry:
+        """The built-in adapter set. Registration is not enablement: real adapters stay denied."""
+        return cls((MockExecutionAdapter(), ShannonExecutionAdapter()))
+
+    def resolve(self, *, tool_id: str, tool_version: str) -> ExecutionAdapter:
+        if not isinstance(tool_id, str) or not isinstance(tool_version, str):
+            raise NotFoundError("Execution adapter identity requires an exact id and version.")
+        found = self._adapters.get((tool_id, tool_version))
+        if found is None:
+            raise NotFoundError(
+                f"Execution adapter '{tool_id}' (version={tool_version!r}) is not registered."
+            )
+        return found
+
+    def classify(self, *, tool_id: str, tool_version: str) -> ExecutionClassification:
+        """Class and network mode for an exact registered adapter, derived from capabilities."""
+        cap = self.resolve(tool_id=tool_id, tool_version=tool_version).capabilities
+        return classify_adapter(is_simulated=cap.is_simulated, network_mode=cap.network_mode)
 
     def list_capabilities(self) -> tuple[AdapterCapabilities, ...]:
         return tuple(a.capabilities for a in self._adapters.values())

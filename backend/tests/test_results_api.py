@@ -158,7 +158,10 @@ async def test_failed_run_reports_failure_without_fabricated_findings(tmp_path: 
             ]
             assert report["overview"]["latest_outcome"] == "failed"
             assert report["overview"]["finding_total"] == 0
-            assert report["notice"] is None
+            # The class comes from the persisted execution, so a zero-finding simulation is
+            # still labelled simulated (ADR-020 section 11), with no fabricated findings.
+            assert report["overview"]["simulated"] is True
+            assert report["notice"] is not None
             assert report["executions"][0]["exit_code"] == 3
     finally:
         await db.dispose()

@@ -94,7 +94,7 @@ async def list_execution_adapters(
     settings: Settings = Depends(get_app_settings),
     runtime_factory: ContainerRuntimeFactory = Depends(get_runtime_factory),
 ) -> ExecutionAdapterListResponse:
-    registry = ExecutionAdapterRegistry()
+    registry = ExecutionAdapterRegistry.default()
     builder = runtime_factory.builder(
         allow_rootful_constrained_build=settings.allow_rootful_constrained_build,
     )
