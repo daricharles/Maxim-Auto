@@ -67,6 +67,7 @@ from app.repositories.execution_repository import ExecutionRepository
 from app.services.audit_service import AuditService
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
 from app.services.execution_eligibility import load_engagement_permitted_classes
+from app.services.launch_permit import process_permit_authority
 from app.services.work_guard import assert_work_allowed
 
 logger = logging.getLogger(__name__)
@@ -705,6 +706,8 @@ class ExecutionService:
                         commit=False,
                     )
                 await self._execution_repository.commit()
+                # A permit minted for this execution must not start anything after this.
+                process_permit_authority().revoke_execution(execution_id)
                 return updated
 
             await self._execution_repository.rollback()

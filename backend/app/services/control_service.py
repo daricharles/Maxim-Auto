@@ -44,6 +44,7 @@ from app.services.audit_service import AuditService
 from app.services.authority import AuthorityClock
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
 from app.services.execution_service import ExecutionService
+from app.services.launch_permit import process_permit_authority
 from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.run_service import AssessmentRunService
@@ -377,6 +378,8 @@ class ControlPlane:
         if self._stop_since is None:
             self._stop_since = self._boot()
         self._block(True)
+        # ADR-020 6.7: every launch permit issued before the stop becomes unusable at once.
+        process_permit_authority().revoke_all()
         await self._cancel_all_work(STOP_REASON)
         return await self.status()
 

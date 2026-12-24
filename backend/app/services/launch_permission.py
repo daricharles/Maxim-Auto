@@ -240,6 +240,7 @@ class LaunchPermissionService:
         now = self._now().astimezone(UTC)
         decision_id = str(uuid4())
         execution_id = execution.id  # read before any rollback expires the instance
+        assessment_id = execution.assessment_id
         authority_ns = facts.authority_valid_until_boot_ns or 0
         metadata = {
             "assessment_id": execution.assessment_id,
@@ -341,8 +342,32 @@ class LaunchPermissionService:
             # I/O): default deny, never an unrecorded launch and never an escaping error.
             await self._session.rollback()
             logger.exception("Launch decision could not be recorded for %s", execution_id)
+            await self._audit_unrecorded(execution_id, assessment_id, actor, source)
             return self._unrecorded(R_RECORD_FAILED)
         return LaunchDecisionResult(evaluation, decision_id, request.request_hash)
+
+    async def _audit_unrecorded(
+        self, execution_id: str, assessment_id: str, actor: str, source: str
+    ) -> None:
+        """Audit a denial whose decision row could not be written. Never raises."""
+        try:
+            await self._audit.record_event(
+                event_type="execution.launch_denied",
+                actor=actor,
+                source=source,
+                outcome=AuditOutcome.DENIED,
+                resource_type="assessment_execution",
+                resource_id=execution_id,
+                metadata={
+                    "assessment_id": assessment_id,
+                    "stage": LaunchStage.PRELAUNCH.value,
+                    "reason_codes": [R_RECORD_FAILED],
+                    "decision_recorded": False,
+                    "allows_execution": False,
+                },
+            )
+        except Exception:
+            logger.exception("Unrecorded launch denial could not be audited for %s", execution_id)
 
     async def _record_unrecorded_denial(
         self, execution: AssessmentExecutionModel, actor: str, source: str, reason: str

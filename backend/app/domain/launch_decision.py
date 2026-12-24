@@ -668,3 +668,47 @@ def evaluate_fence(facts: FenceFacts) -> FenceEvaluation:
         container_timeout_seconds=timeout,
         final_spec=spec,
     )
+
+
+def fence_row_not_wider(prelaunch: Mapping[str, Any], fence: Mapping[str, Any]) -> bool:
+    """The non-widening table of ADR-020 section 8.2.1 over *stored* column values.
+
+    Mirrors trigger `trg_launch_decisions_fence_not_wider_insert` exactly (a property test
+    requires identical accept/reject results). Pure: it sees only the two rows, never live
+    state, so passing it is not authorization.
+    """
+    equal_fields = (
+        "execution_id",
+        "assessment_id",
+        "engagement_id",
+        "target_id",
+        "run_id",
+        "execution_class",
+        "adapter_id",
+        "adapter_version",
+        "network_mode",
+        "runtime_kind",
+        "daemon_id",
+        "deployment_fingerprint",
+        "controls_manifest_hash",
+        "boot_id",
+        "policy_snapshot_id",
+        "pinned_target_set_hash",
+        "pins_valid_until_boot_ns",
+        "lifetime_deadline_boot_ns",
+        "hostname_scope_basis",
+        "provision_request_hash",
+        "envelope_hash",
+        "resource_requirements_hash",
+    )
+    if prelaunch.get("stage") != "prelaunch" or prelaunch.get("outcome") != "provision_authorized":
+        return False
+    if fence.get("provision_decision_id") != prelaunch.get("id"):
+        return False
+    if any(fence.get(name) != prelaunch.get(name) for name in equal_fields):
+        return False
+    if fence["authority_valid_until_boot_ns"] > prelaunch["authority_valid_until_boot_ns"]:
+        return False
+    narrowed = json.loads(fence["engagement_permitted_classes_json"])
+    allowed = json.loads(prelaunch["engagement_permitted_classes_json"])
+    return all(c in allowed for c in narrowed) and fence["execution_class"] in narrowed

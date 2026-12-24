@@ -219,7 +219,58 @@ class LocalExecutionWorker:
                 reconciled_count += await self._reconcile_interrupted(rec)
         reconciled_count += await self._reconcile_interrupted_runs()
         reconciled_count += await self._cancel_legacy_unclassified_queued()
+        await self._report_orphaned_launch_decisions()
         return reconciled_count
+
+    async def _report_orphaned_launch_decisions(self) -> int:
+        """Report permitting fence decisions that no execution row points at (ADR-020 6.3).
+
+        The fence writes the decision and the binding in one transaction, so an orphan means a
+        bug or direct SQL. It authorizes nothing (authority is the execution row pointing at
+        the decision); this only makes it visible, once per decision. Failures are logged and
+        never block startup.
+        """
+        reported = 0
+        try:
+            async with self._db_manager.session_factory() as session:
+                orphans = (
+                    await session.execute(
+                        text(
+                            "SELECT d.id, d.execution_id, d.assessment_id, d.engagement_id "
+                            "FROM execution_launch_decisions d "
+                            "WHERE d.stage = 'fence' AND d.outcome = 'launch_permitted' "
+                            "AND NOT EXISTS (SELECT 1 FROM assessment_executions e "
+                            "WHERE e.launch_decision_id = d.id) "
+                            "AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.event_type = "
+                            "'execution.launch_decision_orphaned' "
+                            "AND a.resource_id = d.execution_id "
+                            "AND json_extract(a.metadata_json, '$.decision_id') = d.id) "
+                            "LIMIT 100"
+                        )
+                    )
+                ).all()
+                audit = AuditService(SQLAlchemyAuditRepository(session))
+                for decision_id, execution_id, assessment_id, engagement_id in orphans:
+                    await audit.record_event(
+                        event_type="execution.launch_decision_orphaned",
+                        actor=self._worker_id,
+                        source="execution_worker",
+                        outcome=AuditOutcome.FAILURE,
+                        resource_type="assessment_execution",
+                        resource_id=execution_id,
+                        metadata={
+                            "decision_id": decision_id,
+                            "assessment_id": assessment_id,
+                            "engagement_id": engagement_id,
+                            "allows_execution": False,
+                        },
+                        commit=False,
+                    )
+                    reported += 1
+                await session.commit()
+        except Exception:
+            logger.exception("Orphaned launch decision check failed")
+        return reported
 
     async def _cancel_legacy_unclassified_queued(self) -> int:
         """Cancel every QUEUED legacy (`unclassified`) execution (ADR-020 D11, decision O-4).

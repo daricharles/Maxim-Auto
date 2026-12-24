@@ -42,6 +42,7 @@ class LaunchPermit:
     deployment_fingerprint: str
     timeout_seconds: int
     nonce: str
+    epoch: int
     expires_monotonic: float
     signature: str
 
@@ -59,6 +60,7 @@ class LaunchPermit:
                 self.deployment_fingerprint,
                 str(self.timeout_seconds),
                 self.nonce,
+                str(self.epoch),
                 repr(self.expires_monotonic),
             )
         ).encode("utf-8")
@@ -79,7 +81,7 @@ class PermitAuthority:
         self._lock = threading.Lock()
         self._consumed: set[str] = set()
         self._revoked_executions: set[str] = set()
-        self._revoke_all = False
+        self._epoch = 0
 
     def _sign(self, permit: LaunchPermit) -> str:
         return hmac.new(self._key, permit._payload(), hashlib.sha256).hexdigest()
@@ -99,8 +101,9 @@ class PermitAuthority:
         timeout_seconds: int,
     ) -> LaunchPermit:
         with self._lock:
-            if self._revoke_all or execution_id in self._revoked_executions:
+            if execution_id in self._revoked_executions:
                 raise PermitError("Permit issuance is revoked.")
+            epoch = self._epoch
         unsigned = LaunchPermit(
             execution_id=execution_id,
             fence_decision_id=fence_decision_id,
@@ -113,6 +116,7 @@ class PermitAuthority:
             deployment_fingerprint=deployment_fingerprint,
             timeout_seconds=timeout_seconds,
             nonce=secrets.token_hex(16),
+            epoch=epoch,
             expires_monotonic=self._monotonic() + self._ttl,
             signature="",
         )
@@ -123,9 +127,13 @@ class PermitAuthority:
             self._revoked_executions.add(execution_id)
 
     def revoke_all(self) -> None:
-        """Emergency stop / deployment change: nothing issued so far may be used."""
+        """Emergency stop / deployment change: every permit issued so far becomes unusable.
+
+        New permits stay possible afterwards (the fence itself denies while the stop latch is
+        set), so a reset does not need a restart.
+        """
         with self._lock:
-            self._revoke_all = True
+            self._epoch += 1
 
     def verify_and_consume(
         self,
@@ -157,7 +165,7 @@ class PermitAuthority:
         if self._monotonic() >= permit.expires_monotonic:
             raise PermitError("Launch permit has expired.")
         with self._lock:
-            if self._revoke_all or execution_id in self._revoked_executions:
+            if permit.epoch != self._epoch or execution_id in self._revoked_executions:
                 raise PermitError("Launch permit was revoked.")
             if permit.nonce in self._consumed:
                 raise PermitError("Launch permit was already used.")

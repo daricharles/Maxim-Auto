@@ -408,8 +408,11 @@ def test_a_forged_foreign_expired_or_revoked_permit_is_refused() -> None:
     stopped.revoke_all()
     with pytest.raises(PermitError, match="revoked"):
         _verify(stopped, permit)
+    # Issuance is not blocked for good: the fence denies while the stop latch is set, and a
+    # later permit (after a reset) works. Only the permits issued before the stop are dead.
+    _verify(stopped, _issue(stopped))
     with pytest.raises(PermitError, match="revoked"):
-        _issue(stopped)
+        _verify(stopped, permit)
 
 
 def test_a_real_permit_is_never_accepted() -> None:
