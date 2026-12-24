@@ -584,6 +584,15 @@ function ReportBody({
             Open assessment
           </Button>
           <Button
+            component={RouterLink}
+            to={`/compare?engagementId=${t.engagement_id}&assessmentId=${o.assessment_id}`}
+            size="small"
+            variant="outlined"
+            data-testid="report-compare"
+          >
+            Compare attempts
+          </Button>
+          <Button
             size="small"
             variant="outlined"
             onClick={onDownload}

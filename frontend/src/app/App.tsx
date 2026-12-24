@@ -3,6 +3,7 @@ import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react
 import { BackendHealthProvider, useBackendHealth } from '../hooks/useBackendHealth';
 import { ActivityLogPage } from '../pages/ActivityLogPage';
 import { AssessmentsPage } from '../pages/AssessmentsPage';
+import { ComparisonPage } from '../pages/ComparisonPage';
 import { EngagementsTargetsPage } from '../pages/EngagementsTargetsPage';
 import { NewAssessmentPage } from '../pages/NewAssessmentPage';
 import { OverviewPage } from '../pages/OverviewPage';
@@ -48,6 +49,7 @@ export function AppRoutes() {
         <Route path="/targets/:engagementId" element={<EngagementsTargetsPage />} />
         <Route path="/findings" element={<ResultsPage view="findings" />} />
         <Route path="/reports" element={<ResultsPage view="reports" />} />
+        <Route path="/compare" element={<ComparisonPage />} />
         <Route path="/activity-log" element={<ActivityLogPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

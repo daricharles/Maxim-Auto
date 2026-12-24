@@ -41,7 +41,9 @@ export function resolveActiveNavKey(pathname: string): NavRouteKey {
   if (pathname.startsWith('/new-assessment')) return 'new-assessment';
   if (pathname.startsWith('/assessments') || pathname.startsWith('/targets')) return 'assessments';
   if (pathname.startsWith('/tools')) return 'tool-library';
-  if (pathname.startsWith('/reports') || pathname.startsWith('/findings')) return 'reports';
+  if (pathname.startsWith('/reports') ||
+    pathname.startsWith('/findings') ||
+    pathname.startsWith('/compare')) return 'reports';
   if (pathname.startsWith('/settings') || pathname.startsWith('/activity-log')) return 'settings';
   return 'overview';
 }
