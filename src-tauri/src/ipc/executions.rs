@@ -6,7 +6,10 @@
 //! - Rejects unknown request fields (`deny_unknown_fields`) and arbitrary URLs/methods/flags.
 
 use crate::backend::assessments::PolicyOutcome;
-use crate::backend::client::BackendApiClient;
+use crate::backend::client::{
+    BackendApiClient, BackendClientError, BackendReportDestinationPayload,
+    BackendReportExportPayload,
+};
 use crate::backend::engagements::ValidatedUuid;
 use crate::backend::executions::{
     BackendEvidenceIntegrityPayload, BackendEvidencePayload, BackendExecutionAdapterListPayload,
@@ -725,6 +728,165 @@ pub async fn get_assessment_report(
     request: AssessmentIdRequest,
 ) -> Result<AssessmentReportResponse, IpcError> {
     resolve_get_assessment_report(client.inner(), request).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDestinationResponse {
+    pub configured_directory: Option<String>,
+    pub effective_directory: Option<String>,
+    pub source: String,
+    pub updated_at: Option<String>,
+}
+
+impl From<BackendReportDestinationPayload> for ReportDestinationResponse {
+    fn from(p: BackendReportDestinationPayload) -> Self {
+        Self {
+            configured_directory: p.configured_directory,
+            effective_directory: p.effective_directory,
+            source: p.source,
+            updated_at: p.updated_at,
+        }
+    }
+}
+
+/// `directory: None` clears the setting and returns to the Desktop default.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateReportDestinationRequest {
+    pub directory: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportExportResponse {
+    pub filename: String,
+    pub directory: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub exported_at: String,
+    pub schema_version: String,
+}
+
+impl From<BackendReportExportPayload> for ReportExportResponse {
+    fn from(p: BackendReportExportPayload) -> Self {
+        Self {
+            filename: p.filename,
+            directory: p.directory,
+            sha256: p.sha256,
+            size_bytes: p.size_bytes,
+            exported_at: p.exported_at,
+            schema_version: p.schema_version,
+        }
+    }
+}
+
+pub async fn resolve_get_report_destination(
+    client: &BackendApiClient,
+) -> Result<ReportDestinationResponse, IpcError> {
+    let resp = client
+        .get_report_destination()
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_update_report_destination(
+    client: &BackendApiClient,
+    request: UpdateReportDestinationRequest,
+) -> Result<ReportDestinationResponse, IpcError> {
+    let directory = request
+        .directory
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty());
+    if directory
+        .as_ref()
+        .is_some_and(|d| d.len() > 4096 || d.contains('\0'))
+    {
+        return Err(IpcError::from(BackendClientError::InvalidRequest));
+    }
+    let resp = client
+        .update_report_destination(directory)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_export_assessment_report(
+    client: &BackendApiClient,
+    request: AssessmentIdRequest,
+) -> Result<ReportExportResponse, IpcError> {
+    let id = ValidatedUuid::parse(&request.assessment_id).map_err(IpcError::from)?;
+    let resp = client
+        .export_assessment_report(id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+#[tauri::command]
+pub async fn get_report_destination(
+    client: State<'_, BackendApiClient>,
+) -> Result<ReportDestinationResponse, IpcError> {
+    resolve_get_report_destination(client.inner()).await
+}
+
+#[tauri::command]
+pub async fn update_report_destination(
+    client: State<'_, BackendApiClient>,
+    request: UpdateReportDestinationRequest,
+) -> Result<ReportDestinationResponse, IpcError> {
+    resolve_update_report_destination(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn export_assessment_report(
+    client: State<'_, BackendApiClient>,
+    request: AssessmentIdRequest,
+) -> Result<ReportExportResponse, IpcError> {
+    resolve_export_assessment_report(client.inner(), request).await
+}
+
+#[cfg(test)]
+mod report_export_ipc_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn update_request_rejects_unknown_fields_and_accepts_null() {
+        assert!(serde_json::from_value::<UpdateReportDestinationRequest>(
+            json!({"directory": "/a", "extra": 1})
+        )
+        .is_err());
+        let r: UpdateReportDestinationRequest =
+            serde_json::from_value(json!({"directory": null})).expect("null clears");
+        assert_eq!(r.directory, None);
+    }
+
+    #[test]
+    fn export_response_serializes_camel_case() {
+        let r = ReportExportResponse {
+            filename: "a.json".into(),
+            directory: "/d".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 3,
+            exported_at: "t".into(),
+            schema_version: "1.0".into(),
+        };
+        let v = serde_json::to_value(r).expect("serialize");
+        assert!(v.get("sizeBytes").is_some() && v.get("exportedAt").is_some());
+        assert!(v.get("size_bytes").is_none());
+    }
+
+    #[test]
+    fn destination_errors_carry_distinct_codes() {
+        let required = IpcError::from(BackendClientError::ReportDestinationRequired);
+        let invalid = IpcError::from(BackendClientError::ReportDestinationInvalid);
+        assert_eq!(required.code, IpcErrorCode::ReportDestinationRequired);
+        assert_eq!(invalid.code, IpcErrorCode::ReportDestinationInvalid);
+        let v = serde_json::to_value(required).expect("serialize");
+        assert_eq!(v["code"], "report_destination_required");
+    }
 }
 
 #[cfg(test)]

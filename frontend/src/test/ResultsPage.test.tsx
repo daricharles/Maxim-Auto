@@ -243,6 +243,57 @@ describe("ResultsPage", () => {
     });
   });
 
+  it("exports a new report file and shows where it was written", async () => {
+    backend({
+      list_assessments: { items: [assessmentDto], total: 1, limit: 100, offset: 0 },
+      get_assessment_report: { report: report() },
+      export_assessment_report: {
+        filename: "cybersentinel_mock_no-llm_app_20261224T000000Z_ab12cd34.json",
+        directory: "/home/u/Desktop",
+        sha256: "d".repeat(64),
+        sizeBytes: 321,
+        exportedAt: "2026-12-24T00:00:00Z",
+        schemaVersion: "1.0",
+      },
+    });
+    renderPage("reports", DEEP);
+    fireEvent.click(await screen.findByTestId("report-export"));
+    const ok = await screen.findByTestId("report-export-success");
+    expect(ok).toHaveTextContent("/home/u/Desktop/cybersentinel_mock_no-llm_app");
+    expect(ok).toHaveTextContent("d".repeat(64));
+    expect(mockInvoke).toHaveBeenCalledWith("export_assessment_report", {
+      request: { assessmentId: ASSESS },
+    });
+  });
+
+  it("disables export while running and points to Settings when no folder exists", async () => {
+    let reject!: (e: unknown) => void;
+    mockInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_assessments") {
+        return { items: [assessmentDto], total: 1, limit: 100, offset: 0 };
+      }
+      if (cmd === "get_assessment_report") return { report: report() };
+      return new Promise((_res, rej) => {
+        reject = rej;
+      });
+    });
+    renderPage("reports", DEEP);
+    const button = await screen.findByTestId("report-export");
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toBeDisabled());
+    reject({
+      code: "report_destination_required",
+      message: "No report folder is set. Choose one in Settings.",
+    });
+    const err = await screen.findByTestId("report-export-error");
+    expect(err).toHaveTextContent(/choose one in settings/i);
+    expect(screen.getByRole("link", { name: /open settings/i })).toHaveAttribute(
+      "href",
+      "/settings",
+    );
+    expect(screen.getByTestId("report-export")).toBeEnabled();
+  });
+
   it("shows a failed integrity check instead of silently trusting evidence", async () => {
     const r = report();
     (r.evidence[0] as { integrity_verified: boolean }).integrity_verified =

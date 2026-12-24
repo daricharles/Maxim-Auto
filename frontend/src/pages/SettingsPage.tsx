@@ -21,6 +21,7 @@ import {
 } from '../components/Icons';
 import { PageHeader } from '../components/PageHeader';
 import { LLMProvidersCard } from '../components/settings/LLMProvidersCard';
+import { ReportDestinationCard } from '../components/settings/ReportDestinationCard';
 import { StatusBadge } from '../components/StatusBadge';
 import type { CrystallineTint } from '../theme/crystallineMuiTheme.js';
 import { useAppTheme } from '../theme/ThemeProvider';
@@ -302,6 +303,8 @@ export function SettingsPage() {
         </CardContent>
       </Card>
 
+      <ReportDestinationCard />
+
       <LLMProvidersCard />
 
       <Alert severity="info" icon={<IconInfoCircle />}>
@@ -309,7 +312,7 @@ export function SettingsPage() {
           Additional workspace settings planned for later phases
         </Typography>
         <Typography variant="caption" sx={{ color: 'inherit', display: 'block', mt: '2px' }}>
-          Report output directories, LLM proxy provider configuration, and engagement policy defaults will be added in subsequent phases.
+          LLM proxy provider configuration and engagement policy defaults will be added in subsequent phases.
         </Typography>
       </Alert>
     </Box>

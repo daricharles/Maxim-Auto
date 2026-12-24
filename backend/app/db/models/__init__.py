@@ -27,6 +27,7 @@ from app.db.models.launch_decision import (
     ExecutionLaunchDecisionModel,
 )
 from app.db.models.policy import PolicySnapshotModel, ScopeExclusionModel
+from app.db.models.report_settings import ReportSettingsModel
 from app.db.models.run import AssessmentRunModel
 from app.db.models.tool_profile import ToolProfileModel
 
@@ -47,6 +48,7 @@ __all__ = [
     "ExecutionLaunchDecisionModel",
     "LLMProviderModel",
     "PolicySnapshotModel",
+    "ReportSettingsModel",
     "RequestLedgerModel",
     "ScopeExclusionModel",
     "TargetModel",

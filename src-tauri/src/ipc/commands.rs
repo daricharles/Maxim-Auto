@@ -60,6 +60,8 @@ pub enum IpcErrorCode {
     SessionHeld,
     SessionNotHeld,
     RequestExpired,
+    ReportDestinationRequired,
+    ReportDestinationInvalid,
     OutcomeUnknown,
 }
 
@@ -179,6 +181,14 @@ impl From<BackendClientError> for IpcError {
             BackendClientError::RequestExpired => Self::new(
                 IpcErrorCode::RequestExpired,
                 "The request expired and was not performed.",
+            ),
+            BackendClientError::ReportDestinationRequired => Self::new(
+                IpcErrorCode::ReportDestinationRequired,
+                "No report folder is set and the Desktop could not be found. Choose one in Settings.",
+            ),
+            BackendClientError::ReportDestinationInvalid => Self::new(
+                IpcErrorCode::ReportDestinationInvalid,
+                "The report folder was refused or is no longer usable. Choose another in Settings.",
             ),
             BackendClientError::OutcomeUnknown { request_id } => Self::new(
                 IpcErrorCode::OutcomeUnknown,

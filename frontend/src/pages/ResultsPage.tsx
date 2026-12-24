@@ -33,6 +33,7 @@ import {
   listAssessmentFindings,
   verifyExecutionEvidence,
 } from "../lib/executionsIpc";
+import { exportAssessmentReport, ReportIpcError } from "../lib/reportsIpc";
 import type { CrystallineTint } from "../theme/crystallineMuiTheme.js";
 import type {
   AssessmentDto,
@@ -41,6 +42,7 @@ import type {
   EvidenceIntegrityResponse,
   FindingDto,
   FindingSeverity,
+  ReportExportResponse,
 } from "../types/ipc";
 
 export type ResultsView = "reports" | "findings";
@@ -452,6 +454,96 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
+type ExportState =
+  | { kind: "idle" }
+  | { kind: "exporting" }
+  | { kind: "done"; result: ReportExportResponse }
+  | { kind: "error"; message: string; needsFolder: boolean };
+
+function ReportExport({ assessmentId }: { assessmentId: string }) {
+  const [state, setState] = useState<ExportState>({ kind: "idle" });
+  const [prevId, setPrevId] = useState(assessmentId);
+  if (prevId !== assessmentId) {
+    setPrevId(assessmentId);
+    setState({ kind: "idle" });
+  }
+
+  async function handleExport() {
+    setState({ kind: "exporting" });
+    try {
+      const result = await exportAssessmentReport(assessmentId);
+      setState({ kind: "done", result });
+    } catch (err) {
+      const code = err instanceof ReportIpcError ? err.code : null;
+      setState({
+        kind: "error",
+        message: errorMessage(err, "Unable to export the report."),
+        needsFolder:
+          code === "report_destination_required" ||
+          code === "report_destination_invalid",
+      });
+    }
+  }
+
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "flex-end",
+        gap: "8px",
+      }}
+    >
+      <Button
+        size="small"
+        variant="contained"
+        onClick={() => void handleExport()}
+        disabled={state.kind === "exporting"}
+        data-testid="report-export"
+      >
+        {state.kind === "exporting" ? "Exporting..." : "Export report"}
+      </Button>
+      <Box role="status" aria-live="polite" sx={{ maxWidth: 520 }}>
+        {state.kind === "done" ? (
+          <Alert severity="success" data-testid="report-export-success">
+            <Typography variant="body2" sx={{ color: "inherit", fontWeight: 600 }}>
+              Report saved as a new file
+            </Typography>
+            <Typography
+              variant="caption"
+              sx={{ color: "inherit", display: "block", wordBreak: "break-all" }}
+            >
+              {state.result.directory}/{state.result.filename} ·{" "}
+              {state.result.sizeBytes} bytes · SHA-256 {state.result.sha256}
+            </Typography>
+          </Alert>
+        ) : null}
+        {state.kind === "error" ? (
+          <Alert
+            severity="error"
+            icon={<IconAlertTriangle />}
+            data-testid="report-export-error"
+            action={
+              state.needsFolder ? (
+                <Button
+                  component={RouterLink}
+                  to="/settings"
+                  size="small"
+                  variant="outlined"
+                >
+                  Open Settings
+                </Button>
+              ) : undefined
+            }
+          >
+            {state.message}
+          </Alert>
+        ) : null}
+      </Box>
+    </Box>
+  );
+}
+
 function ReportBody({
   report,
   onDownload,
@@ -473,14 +565,16 @@ function ReportBody({
         sx={{
           display: "flex",
           justifyContent: "space-between",
-          alignItems: "center",
+          alignItems: "flex-start",
+          flexWrap: "wrap",
+          gap: "12px",
         }}
       >
         <Typography variant="caption" color="text.secondary">
           Report schema {report.schema_version} · generated{" "}
           {formatUtcTimestamp(report.generated_at)}
         </Typography>
-        <Box sx={{ display: "flex", gap: "8px" }}>
+        <Box sx={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
           <Button
             component={RouterLink}
             to={`/assessments?engagementId=${t.engagement_id}&assessmentId=${o.assessment_id}`}
@@ -491,12 +585,13 @@ function ReportBody({
           </Button>
           <Button
             size="small"
-            variant="contained"
+            variant="outlined"
             onClick={onDownload}
             data-testid="report-download"
           >
             Download JSON
           </Button>
+          <ReportExport assessmentId={o.assessment_id} />
         </Box>
       </Box>
 

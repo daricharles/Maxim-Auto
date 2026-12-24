@@ -13,6 +13,7 @@ Security invariants:
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -72,6 +73,9 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat()
 
 
+LlmLookup = Callable[[Sequence[str]], Awaitable[Mapping[str, Mapping[str, Any]]]]
+
+
 class ResultsService:
     """Builds logs, integrity checks and reports from persisted execution results."""
 
@@ -82,7 +86,9 @@ class ResultsService:
         finding_repository: SQLAlchemyFindingRepository,
         evidence_repository: SQLAlchemyEvidenceRepository,
         evidence_store: LocalEvidenceStore,
+        llm_lookup: LlmLookup | None = None,
     ) -> None:
+        self._llm_lookup = llm_lookup
         self._executions = execution_repository
         self._findings = finding_repository
         self._evidence = evidence_repository
@@ -240,6 +246,7 @@ class ResultsService:
                 {"tool_id": tid, "tool_version": ver}
                 for tid, ver in sorted({(e.tool_id, e.tool_version) for e in executions})
             ],
+            "llm": await self._llm_section(executions),
             "executions": [self._execution_entry(e, *labels[e.id]) for e in executions],
             "findings_by_severity": by_severity,
             "severity_counts": {s: counts.get(s, 0) for s in _SEVERITY_ORDER},
@@ -251,6 +258,33 @@ class ResultsService:
                 else None
             ),
         }
+
+    async def _llm_section(self, executions: Sequence[AssessmentExecutionRecord]) -> list[Any]:
+        """Provider and model per execution: names and kinds only, never URLs or credentials."""
+        ids = sorted({e.llm_provider_id for e in executions if e.llm_provider_id})
+        known = dict(await self._llm_lookup(ids)) if self._llm_lookup and ids else {}
+        section: list[dict[str, Any]] = []
+        for provider_id in ids:
+            info = known.get(provider_id, {})
+            models = sorted(
+                {
+                    e.llm_model_id or str(info.get("default_model") or "")
+                    for e in executions
+                    if e.llm_provider_id == provider_id
+                }
+                - {""}
+            )
+            section.append(
+                {
+                    "provider_id": provider_id,
+                    "name": info.get("name"),
+                    "kind": info.get("kind"),
+                    "locality": info.get("locality"),
+                    "models": models,
+                    "execution_ids": [e.id for e in executions if e.llm_provider_id == provider_id],
+                }
+            )
+        return section
 
     @staticmethod
     def _execution_entry(
@@ -264,6 +298,8 @@ class ResultsService:
             "attempt_number": e.attempt_number,
             "tool_id": e.tool_id,
             "tool_version": e.tool_version,
+            "llm_provider_id": e.llm_provider_id,
+            "llm_model_id": e.llm_model_id,
             "status": e.status.value,
             "exit_code": e.exit_code,
             "cleanup_status": e.cleanup_status.value,

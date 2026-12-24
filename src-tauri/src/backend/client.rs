@@ -123,6 +123,10 @@ enum BackendEndpoint {
     AuditEventsProbe,
     AuditEvents,
     Preferences,
+    ReportDestination,
+    AssessmentReportExport {
+        assessment_id: ValidatedUuid,
+    },
     Engagements,
     EngagementById {
         engagement_id: ValidatedUuid,
@@ -259,6 +263,10 @@ impl BackendEndpoint {
             Self::AuditEventsProbe => Cow::Borrowed("/api/v1/audit/events?limit=1&offset=0"),
             Self::AuditEvents => Cow::Borrowed("/api/v1/audit/events"),
             Self::Preferences => Cow::Borrowed("/api/v1/settings/preferences"),
+            Self::ReportDestination => Cow::Borrowed("/api/v1/settings/report-destination"),
+            Self::AssessmentReportExport { assessment_id } => {
+                Cow::Owned(format!("/api/v1/assessments/{assessment_id}/report/export"))
+            }
             Self::Engagements => Cow::Borrowed("/api/v1/engagements"),
             Self::EngagementById { engagement_id } => {
                 Cow::Owned(format!("/api/v1/engagements/{engagement_id}"))
@@ -384,6 +392,10 @@ impl BackendEndpoint {
             Self::AuditEventsProbe => "/api/v1/audit/events?limit=1&offset=0",
             Self::AuditEvents => "/api/v1/audit/events",
             Self::Preferences => "/api/v1/settings/preferences",
+            Self::ReportDestination => "/api/v1/settings/report-destination",
+            Self::AssessmentReportExport { .. } => {
+                "/api/v1/assessments/{assessment_id}/report/export"
+            }
             Self::Engagements => "/api/v1/engagements",
             Self::EngagementById { .. } => "/api/v1/engagements/{engagement_id}",
             Self::EngagementPolicySettings { .. } => {
@@ -444,6 +456,9 @@ impl BackendEndpoint {
     const fn max_request_bytes(&self) -> usize {
         match self {
             Self::Preferences => MAX_REQUEST_BYTES,
+            Self::ReportDestination | Self::AssessmentReportExport { .. } => {
+                MAX_MUTATION_REQUEST_BYTES
+            }
             Self::ControlEmergencyStop => MAX_REQUEST_BYTES,
             Self::Engagements
             | Self::EngagementById { .. }
@@ -635,6 +650,35 @@ pub struct BackendPreferencesPayload {
     pub updated_at: Option<String>,
 }
 
+/// Typed deserialization of the report-destination setting.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendReportDestinationPayload {
+    pub configured_directory: Option<String>,
+    pub effective_directory: Option<String>,
+    pub source: String,
+    pub updated_at: Option<String>,
+}
+
+/// Typed request payload for `PUT /api/v1/settings/report-destination`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BackendReportDestinationUpdatePayload {
+    directory: Option<String>,
+}
+
+/// Typed deserialization of `POST /api/v1/assessments/{id}/report/export`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendReportExportPayload {
+    pub filename: String,
+    pub directory: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub exported_at: String,
+    pub schema_version: String,
+}
+
 /// Typed request payload for FastAPI `PUT /api/v1/settings/preferences`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -711,6 +755,10 @@ pub enum BackendClientError {
     SessionHeld,
     SessionNotHeld,
     RequestExpired,
+    /// No report directory is configured and no Desktop folder could be found.
+    ReportDestinationRequired,
+    /// The configured report directory was refused or is no longer usable.
+    ReportDestinationInvalid,
     /// A change was sent and no answer arrived. It may or may not have happened.
     OutcomeUnknown {
         request_id: String,
@@ -750,6 +798,8 @@ impl fmt::Display for BackendClientError {
             Self::SessionHeld => write!(f, "another instance controls the backend"),
             Self::SessionNotHeld => write!(f, "this instance does not control the backend"),
             Self::RequestExpired => write!(f, "request expired and was not performed"),
+            Self::ReportDestinationRequired => write!(f, "no report directory is available"),
+            Self::ReportDestinationInvalid => write!(f, "report directory was refused"),
             Self::OutcomeUnknown { request_id } => {
                 write!(f, "outcome of request {request_id} is unknown")
             }
@@ -1772,6 +1822,45 @@ impl BackendApiClient {
             .await
     }
 
+    /// Read `GET /api/v1/settings/report-destination`.
+    pub async fn get_report_destination(
+        &self,
+    ) -> Result<BackendReportDestinationPayload, BackendClientError> {
+        let resp: BackendReportDestinationPayload = self
+            .execute_get(&BackendEndpoint::ReportDestination)
+            .await?;
+        validate_report_destination_payload(resp)
+    }
+
+    /// Update `PUT /api/v1/settings/report-destination`; `None` clears the setting.
+    pub async fn update_report_destination(
+        &self,
+        directory: Option<String>,
+    ) -> Result<BackendReportDestinationPayload, BackendClientError> {
+        let payload = BackendReportDestinationUpdatePayload { directory };
+        let resp: BackendReportDestinationPayload = self
+            .execute_json_mutation(
+                Method::PUT,
+                &BackendEndpoint::ReportDestination,
+                &payload,
+                200,
+            )
+            .await?;
+        validate_report_destination_payload(resp)
+    }
+
+    /// Write a new report file via `POST /api/v1/assessments/{id}/report/export`.
+    pub async fn export_assessment_report(
+        &self,
+        assessment_id: ValidatedUuid,
+    ) -> Result<BackendReportExportPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::AssessmentReportExport { assessment_id };
+        let resp: BackendReportExportPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, &serde_json::json!({}), 201)
+            .await?;
+        validate_report_export_payload(resp)
+    }
+
     async fn execute_json_mutation<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         method: Method,
@@ -2059,6 +2148,17 @@ fn handle_json_status<T: DeserializeOwned>(
         );
         return Err(refusal);
     }
+    if status == 422 {
+        match error_reason(bytes).as_deref() {
+            Some("report_destination_required") => {
+                return Err(BackendClientError::ReportDestinationRequired);
+            }
+            Some("report_destination_invalid") => {
+                return Err(BackendClientError::ReportDestinationInvalid);
+            }
+            _ => {}
+        }
+    }
     match status {
         400 | 422 => {
             log_lifecycle(
@@ -2106,6 +2206,60 @@ fn handle_json_status<T: DeserializeOwned>(
 fn error_code(bytes: &[u8]) -> Option<String> {
     let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     body.get("error")?.get("code")?.as_str().map(str::to_string)
+}
+
+fn validate_report_destination_payload(
+    payload: BackendReportDestinationPayload,
+) -> Result<BackendReportDestinationPayload, BackendClientError> {
+    let bad = |m: &str| Err(BackendClientError::InvalidResponse(m.to_string()));
+    if !matches!(
+        payload.source.as_str(),
+        "configured" | "desktop_default" | "unavailable"
+    ) {
+        return bad("report destination source is not recognised");
+    }
+    if payload.source == "configured" && payload.effective_directory.is_none() {
+        return bad("configured report destination has no effective directory");
+    }
+    Ok(payload)
+}
+
+fn validate_report_export_payload(
+    payload: BackendReportExportPayload,
+) -> Result<BackendReportExportPayload, BackendClientError> {
+    let bad = |m: &str| Err(BackendClientError::InvalidResponse(m.to_string()));
+    let hex_ok = payload.sha256.len() == 64
+        && payload
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
+    if !hex_ok {
+        return bad("report export checksum is malformed");
+    }
+    let name = &payload.filename;
+    if name.is_empty()
+        || name.len() > 255
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name == "."
+        || name == ".."
+    {
+        return bad("report export file name is unsafe");
+    }
+    if payload.directory.is_empty() {
+        return bad("report export directory is missing");
+    }
+    Ok(payload)
+}
+
+fn error_reason(bytes: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    body.get("error")?
+        .get("details")?
+        .get("reason")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// A random version 4 UUID identifying one change.
@@ -2156,4 +2310,80 @@ fn validate_audit_events_payload(
         }
     }
     Ok(payload)
+}
+
+#[cfg(test)]
+mod report_export_client_tests {
+    use super::*;
+
+    fn export(sha: &str, name: &str) -> BackendReportExportPayload {
+        BackendReportExportPayload {
+            filename: name.to_string(),
+            directory: "/home/u/Desktop".to_string(),
+            sha256: sha.to_string(),
+            size_bytes: 10,
+            exported_at: "2026-12-24T00:00:00Z".to_string(),
+            schema_version: "1.0".to_string(),
+        }
+    }
+
+    #[test]
+    fn export_payload_accepts_well_formed() {
+        assert!(validate_report_export_payload(export(&"a".repeat(64), "r.json")).is_ok());
+    }
+
+    #[test]
+    fn export_payload_rejects_bad_checksum_and_unsafe_names() {
+        assert!(validate_report_export_payload(export("xyz", "r.json")).is_err());
+        assert!(validate_report_export_payload(export(&"A".repeat(64), "r.json")).is_err());
+        for name in ["", "..", "a/b.json", "a\\b.json", "a\0b"] {
+            assert!(validate_report_export_payload(export(&"a".repeat(64), name)).is_err());
+        }
+    }
+
+    #[test]
+    fn destination_payload_checks_source() {
+        let mk = |source: &str, eff: Option<&str>| BackendReportDestinationPayload {
+            configured_directory: None,
+            effective_directory: eff.map(str::to_string),
+            source: source.to_string(),
+            updated_at: None,
+        };
+        assert!(validate_report_destination_payload(mk("desktop_default", Some("/d"))).is_ok());
+        assert!(validate_report_destination_payload(mk("unavailable", None)).is_ok());
+        assert!(validate_report_destination_payload(mk("configured", None)).is_err());
+        assert!(validate_report_destination_payload(mk("other", None)).is_err());
+    }
+
+    #[test]
+    fn reason_is_read_only_from_details() {
+        let body = br#"{"error":{"code":"validation_error","details":{"reason":"report_destination_required"}}}"#;
+        assert_eq!(
+            error_reason(body).as_deref(),
+            Some("report_destination_required")
+        );
+        assert_eq!(error_reason(b"not json"), None);
+        assert_eq!(error_reason(br#"{"error":{"code":"x"}}"#), None);
+    }
+
+    #[test]
+    fn unprocessable_reasons_map_to_typed_errors() {
+        let endpoint = BackendEndpoint::ReportDestination;
+        let required = br#"{"error":{"code":"validation_error","details":{"reason":"report_destination_required"}}}"#;
+        let invalid = br#"{"error":{"code":"validation_error","details":{"reason":"report_destination_invalid"}}}"#;
+        let other = br#"{"error":{"code":"validation_error"}}"#;
+        let run = |b: &[u8]| handle_json_status::<serde_json::Value>(&endpoint, 422, 200, b);
+        assert!(matches!(
+            run(required),
+            Err(BackendClientError::ReportDestinationRequired)
+        ));
+        assert!(matches!(
+            run(invalid),
+            Err(BackendClientError::ReportDestinationInvalid)
+        ));
+        assert!(matches!(
+            run(other),
+            Err(BackendClientError::InvalidRequest)
+        ));
+    }
 }

@@ -35,6 +35,8 @@ export type IpcErrorCode =
   | 'session_held'
   | 'session_not_held'
   | 'request_expired'
+  | 'report_destination_required'
+  | 'report_destination_invalid'
   | 'outcome_unknown';
 
 export interface IpcError {
@@ -955,4 +957,22 @@ export interface ControlStateDto {
   /** Null when the backend could not be asked. Never treat that as stopped. */
   stop: StopStatusDto | null;
   error: IpcError | null;
+}
+
+export type ReportDestinationSource = 'configured' | 'desktop_default' | 'unavailable';
+
+export interface ReportDestinationResponse {
+  configuredDirectory: string | null;
+  effectiveDirectory: string | null;
+  source: ReportDestinationSource;
+  updatedAt: string | null;
+}
+
+export interface ReportExportResponse {
+  filename: string;
+  directory: string;
+  sha256: string;
+  sizeBytes: number;
+  exportedAt: string;
+  schemaVersion: string;
 }

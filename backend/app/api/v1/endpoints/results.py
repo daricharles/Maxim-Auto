@@ -11,10 +11,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     get_app_settings,
     get_assessment_service,
+    get_db_session,
     get_engagement_service,
     get_evidence_repository,
     get_execution_repository,
@@ -32,6 +34,7 @@ from app.schemas.executions import ExecutionRead, FindingListResponse, FindingRe
 from app.services.assessment_service import AssessmentService
 from app.services.engagement_service import EngagementService
 from app.services.evidence_store import LocalEvidenceStore
+from app.services.report_export_service import lookup_llm_providers
 from app.services.results_service import ResultsService
 from app.services.target_service import TargetService
 
@@ -43,12 +46,14 @@ def get_results_service(
     exec_repo: SQLAlchemyExecutionRepository = Depends(get_execution_repository),
     finding_repo: SQLAlchemyFindingRepository = Depends(get_finding_repository),
     evidence_repo: SQLAlchemyEvidenceRepository = Depends(get_evidence_repository),
+    session: AsyncSession = Depends(get_db_session),
 ) -> ResultsService:
     return ResultsService(
         execution_repository=exec_repo,
         finding_repository=finding_repo,
         evidence_repository=evidence_repo,
         evidence_store=LocalEvidenceStore(settings.work_dir / "evidence"),
+        llm_lookup=lambda ids: lookup_llm_providers(session, ids),
     )
 
 

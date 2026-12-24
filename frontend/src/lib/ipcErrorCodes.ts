@@ -25,5 +25,7 @@ export const IPC_ERROR_CODES: readonly IpcErrorCode[] = [
   'session_held',
   'session_not_held',
   'request_expired',
+  'report_destination_required',
+  'report_destination_invalid',
   'outcome_unknown',
 ];
