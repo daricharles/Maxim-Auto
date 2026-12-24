@@ -77,6 +77,7 @@ from app.services.evidence_normalizer import (
 )
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
+from app.services.launch_permission import LaunchPermissionService
 from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
 from app.services.run_service import AssessmentRunService
@@ -771,6 +772,37 @@ class LocalExecutionWorker:
                 event_type="execution.prelaunch_denied",
             )
         deadline = authority.deadline
+
+        # ADR-020 stage 4 (prelaunch): one append-only decision, recorded before anything
+        # starts. A denial, or any failure to record, fails the execution. This verdict is
+        # not permission to start by itself; the fence stage adds that later.
+        async with self._db_manager.session_factory() as session:
+            decision = await LaunchPermissionService(
+                session,
+                adapter_registry=self._adapter_registry,
+                now_boot_fn=self._authority.now,
+                now_fn=self._now_fn,
+            ).decide_prelaunch(
+                execution_id=execution.id,
+                policy_snapshot_id=(
+                    prelaunch.checkpoint_result.snapshot_id
+                    if prelaunch.checkpoint_result is not None
+                    else None
+                ),
+                checkpoint_allowed=prelaunch.authorized,
+                authority_deadline_boot_s=deadline,
+                actor=self._worker_id,
+                source="execution_worker",
+            )
+        if not decision.allowed:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason="Launch denied: " + ", ".join(decision.evaluation.reason_codes),
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.failed",
+                reason_codes=list(decision.evaluation.reason_codes),
+            )
         revoked_authority: list[str] = []
 
         # Step 3: Transition PREPARING -> RUNNING (or complete cancellation if cancelled mid-prep)

@@ -22,6 +22,10 @@ from app.db.models.environment import (
 )
 from app.db.models.execution import AssessmentExecutionModel
 from app.db.models.finding import ExecutionEvidenceModel, ExecutionFindingModel
+from app.db.models.launch_decision import (
+    ExecutionLaunchArtifactModel,
+    ExecutionLaunchDecisionModel,
+)
 from app.db.models.policy import PolicySnapshotModel, ScopeExclusionModel
 from app.db.models.run import AssessmentRunModel
 from app.db.models.tool_profile import ToolProfileModel
@@ -39,6 +43,8 @@ __all__ = [
     "ExecutionCleanupTaskModel",
     "ExecutionEvidenceModel",
     "ExecutionFindingModel",
+    "ExecutionLaunchArtifactModel",
+    "ExecutionLaunchDecisionModel",
     "LLMProviderModel",
     "PolicySnapshotModel",
     "RequestLedgerModel",

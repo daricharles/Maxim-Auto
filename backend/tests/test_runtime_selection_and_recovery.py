@@ -646,6 +646,20 @@ async def test_migration_preserves_triggers_and_backfills_legacy_rows(
         await asyncio.to_thread(command.downgrade, config, "20261218_0015")
     # Only to manufacture a legacy database: the real downgrade has no way past this.
     monkeypatch.setattr(migration_guard, "require_nothing_to_lose", lambda _connection: None)
+    # The worker also wrote append-only launch evidence (migration 0022), which a real downgrade
+    # refuses to discard. Clear it on this temporary database so the legacy state can be built.
+    async with db.session_factory() as session:
+        for table in ("execution_launch_artifacts", "execution_launch_decisions"):
+            await session.execute(text(f"DROP TRIGGER IF EXISTS trg_{table}_no_delete"))
+        rows = await session.execute(
+            text("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_launch_%'")
+        )
+        for (name,) in rows.all():
+            await session.execute(text(f"DROP TRIGGER {name}"))
+        await session.execute(text("DELETE FROM execution_launch_artifacts"))
+        await session.execute(text("DELETE FROM execution_launch_decisions"))
+        await session.commit()
+    await db.dispose()
     await asyncio.to_thread(command.downgrade, config, "20261218_0015")
     before = await _triggers(db)
     await db.dispose()
