@@ -28,7 +28,9 @@ const exported = {
 };
 
 describe("report export IPC wrappers", () => {
-  beforeEach(() => mockInvoke.mockReset());
+  beforeEach(() => {
+    mockInvoke.mockReset();
+  });
 
   it("rejects bad identifiers and folders before calling the backend", async () => {
     for (const bad of ["", "nope", `${ID}/../x`]) {

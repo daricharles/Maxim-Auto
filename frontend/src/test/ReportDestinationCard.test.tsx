@@ -30,7 +30,9 @@ function renderCard() {
 }
 
 describe("ReportDestinationCard", () => {
-  beforeEach(() => mockInvoke.mockReset());
+  beforeEach(() => {
+    mockInvoke.mockReset();
+  });
 
   it("shows the Desktop default and disables clearing", async () => {
     mockInvoke.mockResolvedValue(desktop);

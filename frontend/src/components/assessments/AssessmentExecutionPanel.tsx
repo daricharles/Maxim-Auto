@@ -29,9 +29,11 @@ import type {
   ExecutionStatus,
   FindingDto,
   FindingSeverity,
+  PrepareExecutionRequest,
 } from "../../types/ipc";
 import { IconAlertTriangle, IconInfoCircle, IconRefresh } from "../Icons";
 import { StatusBadge } from "../StatusBadge";
+import { RerunExecutionDialog } from "./RerunExecutionDialog";
 import type { CrystallineTint } from "../../theme/crystallineMuiTheme.js";
 
 export interface AssessmentExecutionPanelProps {
@@ -140,6 +142,8 @@ export function AssessmentExecutionPanel({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [rerunOpen, setRerunOpen] = useState(false);
+  const [rerunError, setRerunError] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [execution, setExecution] = useState<ExecutionDto | null>(null);
@@ -243,9 +247,12 @@ export function AssessmentExecutionPanel({
     return () => window.clearInterval(timer);
   }, [execution, loadExecutionDetails]);
 
-  async function handleStartExecution() {
+  /** Queues one new attempt; returns a user-facing error message, or null on success. */
+  async function launch(
+    request: Omit<PrepareExecutionRequest, "assessmentId">,
+  ): Promise<string | null> {
     if (isSubmitting || isActive) {
-      return;
+      return null;
     }
     userStartedRef.current = true;
     setIsSubmitting(true);
@@ -257,31 +264,49 @@ export function AssessmentExecutionPanel({
     setIntegrity({});
     setConfirmCancel(false);
     try {
-      const resp = await prepareExecution({
-        assessmentId,
-        toolId: "mock-scanner",
-        toolVersion: "1.0.0",
-        toolConfig: {
-          scenario,
-          finding_count: scenario === "empty" ? 0 : findingCount,
-        },
-        timeoutSeconds: 60,
-      });
+      const resp = await prepareExecution({ assessmentId, ...request });
       if (resp.execution) {
         setExecution(resp.execution);
-      } else {
-        setError(
-          resp.explanation || "Execution could not be queued by Checkpoint B.",
-        );
+        return null;
       }
-    } catch (err) {
-      setError(
-        err instanceof ExecutionIpcError
-          ? err.message
-          : "Failed to start execution.",
+      return (
+        resp.explanation || "Execution could not be queued by Checkpoint B."
       );
+    } catch (err) {
+      return err instanceof ExecutionIpcError
+        ? err.message
+        : "Failed to start execution.";
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleStartExecution() {
+    const message = await launch({
+      toolId: "mock-scanner",
+      toolVersion: "1.0.0",
+      toolConfig: {
+        scenario,
+        finding_count: scenario === "empty" ? 0 : findingCount,
+      },
+      timeoutSeconds: 60,
+    });
+    if (message) setError(message);
+  }
+
+  async function handleConfirmRerun() {
+    if (!execution) return;
+    setRerunError(null);
+    const message = await launch({
+      toolId: execution.toolId,
+      toolVersion: execution.toolVersion,
+      toolConfig: execution.toolConfig,
+      timeoutSeconds: execution.timeoutSeconds,
+    });
+    if (message) {
+      setRerunError(message);
+    } else {
+      setRerunOpen(false);
     }
   }
 
@@ -466,6 +491,21 @@ export function AssessmentExecutionPanel({
               >
                 Refresh
               </Button>
+              {!isActive && TERMINAL_STATUSES.has(execution.status) ? (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<IconRefresh />}
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setRerunError(null);
+                    setRerunOpen(true);
+                  }}
+                  data-testid="rerun-execution-button"
+                >
+                  Rerun
+                </Button>
+              ) : null}
               {isActive && !confirmCancel ? (
                 <Button
                   size="small"
@@ -780,6 +820,14 @@ export function AssessmentExecutionPanel({
           ) : null}
         </Box>
       ) : null}
+      <RerunExecutionDialog
+        open={rerunOpen}
+        execution={execution}
+        isSubmitting={isSubmitting}
+        error={rerunError}
+        onClose={() => setRerunOpen(false)}
+        onConfirm={() => void handleConfirmRerun()}
+      />
     </Box>
   );
 }
