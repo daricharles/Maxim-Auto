@@ -21,13 +21,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.creation_broker.canonical import canonical_bytes
-from app.creation_broker.records import _Closed
+from app.creation_broker.canonical import ClosedModel, canonical_bytes
 
 DOMAIN = b"cybersentinel.creation-broker.v1\x00"
 MAX_RECORD_BYTES = 256 * 1024
 
-M = TypeVar("M", bound=_Closed)
+M = TypeVar("M", bound=ClosedModel)
 
 
 class SignatureError(Exception):
@@ -41,8 +40,8 @@ class SignedRecord(BaseModel):
     signature: str
 
 
-def _message(kind: str, payload: bytes) -> bytes:
-    return DOMAIN + kind.encode("ascii") + b"\x00" + payload
+def _message(kind: str, payload: bytes, domain: bytes = DOMAIN) -> bytes:
+    return domain + kind.encode("ascii") + b"\x00" + payload
 
 
 def public_key_bytes(key: Ed25519PublicKey) -> bytes:
@@ -61,21 +60,22 @@ class RecordSigner:
     """Holds a private key. Custody (ADR-019) is the caller's concern."""
 
     private_key: Ed25519PrivateKey
+    domain: bytes = DOMAIN
 
     @classmethod
-    def generate(cls) -> RecordSigner:
-        return cls(Ed25519PrivateKey.generate())
+    def generate(cls, domain: bytes = DOMAIN) -> RecordSigner:
+        return cls(Ed25519PrivateKey.generate(), domain)
 
     @property
     def public_key(self) -> bytes:
         return public_key_bytes(self.private_key.public_key())
 
-    def sign(self, record: _Closed) -> SignedRecord:
+    def sign(self, record: ClosedModel) -> SignedRecord:
         kind = getattr(record, "kind", None)
         if not isinstance(kind, str):
             raise SignatureError("record has no kind")
         payload = canonical_bytes(record.canonical())
-        sig = self.private_key.sign(_message(kind, payload))
+        sig = self.private_key.sign(_message(kind, payload, self.domain))
         return SignedRecord(
             record_json=payload.decode("ascii"),
             signature=base64.b64encode(sig).decode("ascii"),
@@ -85,11 +85,12 @@ class RecordSigner:
 class RecordVerifier:
     """Verifies records against one pinned public key."""
 
-    def __init__(self, public_key: bytes) -> None:
+    def __init__(self, public_key: bytes, domain: bytes = DOMAIN) -> None:
         if len(public_key) != 32:
             raise ValueError("an Ed25519 public key is 32 bytes")
         self._key = Ed25519PublicKey.from_public_bytes(public_key)
         self.key_id = key_id(public_key)
+        self._domain = domain
 
     def verify(self, signed: SignedRecord, model: type[M], kind: str) -> M:
         payload = signed.record_json.encode("ascii") if signed.record_json.isascii() else b""
@@ -100,7 +101,7 @@ class RecordVerifier:
         except ValueError as exc:
             raise SignatureError("signature is not base64") from exc
         try:
-            self._key.verify(sig, _message(kind, payload))
+            self._key.verify(sig, _message(kind, payload, self._domain))
         except InvalidSignature as exc:
             raise SignatureError("signature does not verify") from exc
         try:

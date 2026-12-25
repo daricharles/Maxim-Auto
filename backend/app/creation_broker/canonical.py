@@ -11,6 +11,8 @@ import hashlib
 import json
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict
+
 
 class CanonicalError(ValueError):
     """The value has no canonical form."""
@@ -44,3 +46,15 @@ def canonical_bytes(value: Any) -> bytes:
 
 def sha256_hex(value: Any) -> str:
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
+
+
+class ClosedModel(BaseModel):
+    """Base for every protocol record: frozen, strict, no unknown fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    def canonical(self) -> dict[str, Any]:
+        return self.model_dump(mode="json")
+
+    def digest(self) -> str:
+        return sha256_hex(self.canonical())

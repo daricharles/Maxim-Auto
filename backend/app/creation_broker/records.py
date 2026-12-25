@@ -10,9 +10,9 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 
-from app.creation_broker.canonical import sha256_hex
+from app.creation_broker.canonical import ClosedModel, sha256_hex
 
 RECORD_VERSION: Literal[1] = 1
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -25,14 +25,8 @@ NetworkMode = Literal["none", "internal_only"]
 HostnameScopeBasis = Literal["not_applicable_no_network", "ip_literal_only", "resolved_pins"]
 
 
-class _Closed(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-
-    def canonical(self) -> dict[str, Any]:
-        return self.model_dump(mode="json")
-
-    def digest(self) -> str:
-        return sha256_hex(self.canonical())
+class _Closed(ClosedModel):
+    """Alias base kept for the record models below."""
 
 
 class MountRef(_Closed):
