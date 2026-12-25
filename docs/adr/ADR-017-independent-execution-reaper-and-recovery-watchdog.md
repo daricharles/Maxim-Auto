@@ -614,6 +614,67 @@ archived. That is a new installation, not an override.
 | Q-11 | Checkpoint cadence and journal read access for operator tooling | WP-3, WP-8 |
 | Q-10 | Ed25519/`cryptography` dependency approval (shared with ADR-019 Q-S-1) | WP-0 |
 
+## Amendment (2026-12-25, WP-0S results; documentation only)
+
+Evidence: `docs/HOST_SPIKE_REPORT.md` (one disposable VM: Ubuntu 26.04.1, kernel 7.0.0-48-generic, Docker 29.10.2,
+rootlesskit 3.4.0+dev, slirp4netns 1.3.3). Nothing below is implemented. The feasibility gate F-1 to F-4 of
+design §15.10 is **met on this host**, with the corrections and the one blocker recorded here and in ADR-018.
+
+| Question | Result | Recorded fact |
+|---|---|---|
+| Q-14 daemon-socket ACLs | **Resolved: works** | ACLs set by the daemon owner on `/run/user/<UID>` (traverse only) and `docker.sock` (rw) admit the creator and forwarder and refuse the backend. The socket node is recreated on daemon start and loses its ACL, so an owner-owned unit drop-in re-applies both with `ExecStartPost`. Verified after `restart`, after `SIGKILL` and after a **full VM reboot**, with no human step |
+| Q-15 per-execution UDS across four UIDs | **Resolved: works** | See the ACL set below. A read-only bind mount still permits `connect()`. A container with a different mapped UID is refused. The container cannot list the directory without `r` |
+| Q-16 output extraction | **Resolved: works, with rules** | See "Extraction rules" |
+| Q-19 id-map reads | **Resolved** | See below |
+| Q-20 daemon restart | **Resolved: containers do not survive** | See below |
+
+**Q-15 minimum ACL set** (each entry set by the owner of the object; no group, no `other` access, no root
+container, no `nsenter`):
+
+| Object | Entry | Set by |
+|---|---|---|
+| `runtime/` | backend traverse; **daemon owner traverse** | root at provisioning |
+| `runtime/<exec>/` | backend `rwx` (the delegated grant); **daemon owner traverse**; container mapped id traverse | root (first two), reaper (third) |
+| socket inside it | container mapped id `rw` | backend (owner) |
+
+The daemon owner's traverse entries are required because the daemon `stat`s the bind-mount source; without them
+the mount fails with `invalid mount config ... permission denied`.
+
+**Q-19.** Any account, including the backend, can read `/proc/<dockerd pid>/uid_map` (`/proc` has no `hidepid`).
+The measured map is `0->runtime uid (1)` and `1->200000 (65536)`, so container uid 65532 maps to host
+`200000 + 65532 - 1 = 265531`. Rules: the mapped id is **read from the live map, never computed from `/etc/subuid`**
+(ADR-014 item 4); the daemon pid is identified from the **socket's peer credentials**, never by process name;
+if `/proc` is ever mounted with `hidepid`, the broker must obtain the map another way, so the host preflight
+checks it.
+
+**Q-20.** A user-service restart kills containers (`Exited (137)`), with or without `live-restore` (whole-service
+restart: `Exited (255)`). Full 64-hex ids and labels stayed stable. **Therefore:**
+- `live-restore` is not relied on and not enabled by the installer.
+- After any daemon restart, every registered intent is reconciled against `docker ps -a` by full id; none is
+  assumed running.
+- **`Exited` from the daemon is a claim, not proof.** During one failed-daemon window a container process was
+  alive while Docker reported its container exited. The cause is **unexplained and uncharacterized**. Cleanup
+  verification must therefore also confirm no process remains in the execution's cgroup before `verified`.
+
+**Extraction rules (`collect_output`).** Source is exactly the declared output root, never a caller-supplied
+path. Never `docker cp -L`. Accept only regular files and directories; refuse symlinks, hard links, devices, FIFOs
+and sockets by tar entry type. Enforce per-file, total-byte and file-count caps **on the stream** and abort at the
+first breach (a sparse 300 MiB file expands to a full stream). Refuse absolute names and names containing `..`
+before writing. Files are written by the broker into a location it owns. A hard-linked pair loses its second
+name; the adapter manifest declares "no hard links" and a violation is a recorded parser error.
+
+**Output staging preparation.** A fresh volume root is owned by container-root, so the tool user cannot write.
+Provisioning runs a bounded init container with exactly `CAP_CHOWN`, no network, no other mounts, removed
+immediately, with its own intent. This is a **named, closed exception** to "all capabilities dropped"; tool
+containers keep none.
+
+**Resource limits.** CPU, memory and PID limits are enforced and visible. **`--storage-opt size` is silently
+ignored on this daemon** (a container wrote 200 MB past a 64 MB option) and must not appear in policy or be
+reported as a limit. A size-bounded `tmpfs` is enforced. Writable-volume size has no Docker-level bound here.
+The daemon's data-root is ext4 without project quotas (`prjquota` not enabled); enabling that changes the host
+filesystem and was **not** measured. Writable paths for tools are therefore tmpfs or the extraction-capped
+output root. The attestation records each limit as "measured enforced" or "not enforced".
+
 ## Implementation status
 
 Not implemented. No reaper, forwarder, creation broker, runtime account, unit, ledger, key, labels or IPC exist.

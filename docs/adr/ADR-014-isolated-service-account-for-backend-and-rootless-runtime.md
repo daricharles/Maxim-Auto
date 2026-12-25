@@ -122,3 +122,26 @@ R-8 in ADR-017.
 **Dependency note.** Ed25519 authorization and AES-256-GCM remain the preferred mechanisms and the `cryptography`
 dependency is still **pending explicit user approval**. There is **no unsigned fallback**; any alternative needs
 a separate security review.
+
+## Amendment 3 (2026-12-25, WP-0S results; documentation only)
+
+Evidence: `docs/HOST_SPIKE_REPORT.md` (one disposable VM, Ubuntu 26.04.1, kernel 7.0.0-48-generic, Docker 29.10.2).
+Nothing here is implemented; no host is configured by this ADR.
+
+- **The daemon runs as `cybersentinel-runtime` under linger and starts at boot with no login.** Verified after a
+  full VM reboot. The generated rootless unit uses `Restart=on-failure`, which does **not** restart the daemon
+  after a clean exit (a `SIGTERM` to `dockerd` ended the service with status 0) and then hits
+  `start-limit-hit` after repeated restarts. The `Restart=always` stated above is therefore **not met by the
+  default unit**. Require a drop-in owned by the runtime account that sets `Restart=always`, a restart delay and
+  `StartLimitIntervalSec=0`.
+- **ACL drop-in.** The same drop-in directory carries the `ExecStartPost` lines that re-apply the creator and
+  forwarder grants (ADR-017 Q-14). It is owned by the runtime account and not editable by the backend.
+- **`live-restore` is not enabled** by the installer. It was measured not to preserve containers (ADR-017 Q-20).
+- **Rootful `dockerd` on the same host.** The VM also starts a root `dockerd` at boot (installed by the distro
+  package). The creation broker and forwarder must hard-code the rootless socket path, must never honour
+  `DOCKER_HOST`, a Docker context or the default `/var/run/docker.sock`, and the host preflight reports a running
+  rootful daemon. Whether the installer masks it is an operator decision; this ADR does not make it.
+- **Accounts.** The five accounts and the runtime account's subordinate range `200000-265535` worked as specified
+  and are disjoint from the others. Nothing here adds a group, shared UID or world-readable permission.
+- **Network range.** The daemon's slirp4netns network uses `10.0.2.0/24`, which overlapped this host's own NIC.
+  The installer must set a non-overlapping range (whether the setup tool can is **not measured**).

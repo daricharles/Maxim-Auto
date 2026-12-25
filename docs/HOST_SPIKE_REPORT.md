@@ -45,8 +45,9 @@ output seen in this run; items I did not test are listed as untested.
   Memory=67108864, PidsLimit=50, ReadonlyRootfs=true, CapDrop=[ALL]; inside, `memory.max`=67108864,
   `pids.max`=50, `cpu.max`=`50000 100000`. uid_map: `0 999 1`, `1 200000 65536`.
 - `hello-world --network none` ran (one image pull over the VM's network).
-- **Gap:** no AppArmor profile appears in the container security options. Container-level AppArmor is not
-  in effect for rootless containers on this host. seccomp is.
+- **Gap (measured further in the follow-up run below):** no AppArmor profile appears in the container security
+  options, and the daemon silently ignores `--security-opt apparmor=`. Container-level AppArmor is not in effect
+  for rootless containers on this host. seccomp is.
 - Workaround rejected: none needed.
 
 ### F-2 / Q-14: socket access via ACLs, no groups — pass
@@ -157,12 +158,74 @@ Runbook ACLs alone were **not** enough. The complete minimum, each set by the ow
    common LANs; `meta skuid` rules are per daemon, so per-execution allowlists need either serialized
    executions or a separate daemon account per execution. Choose before building the egress control.
 
+## Follow-up run (same day): AppArmor attach, id map, IPv6 and DNS, quota, reboot
+
+Same VM and procedure rules. Test artifacts were removed after each step.
+
+| Item | Result |
+|---|---|
+| AppArmor attach (ADR-018 §3.2/§3.3) | **fail: the option is silently ignored** |
+| Q-19 unprivileged id-map read | **pass** (with a `hidepid` caveat) |
+| §7 IPv6 / DNS under a deny-all rule | recorded |
+| Data-root quota | facts only, not enabled |
+| F-2 full-reboot persistence | **pass** |
+
+### AppArmor attach: fail
+
+- Baseline: a default container reported `runc (unconfined)`. The daemon processes `rootlesskit`, `slirp4netns` run
+  under same-named profiles in `(unconfined)` mode; `dockerd` and `containerd` inherit `rootlesskit (unconfined)`.
+- A root-owned profile `cs-spike-test` (enforce, one deny rule) was loaded with `apparmor_parser -r`; the kernel listed it
+  as `(enforce)`. A rootless container started with `--security-opt apparmor=cs-spike-test` ran with no error, but:
+  `AppArmorProfile` empty, `/proc/1/attr/current` and `/proc/self/attr/current` = `runc (unconfined)`, the denied write
+  succeeded (exit 0), and no `apparmor="DENIED"` record existed for the profile. The write also succeeded in an
+  unconfined control container, so the control step of the §3.3 canary was satisfied and the profile was the only
+  difference, yet it had no effect.
+- Controls: stock `docker-default` behaved identically; a **nonexistent** profile name started normally.
+- Not determined: why. Not measured: any other attach mechanism.
+- Cleanup: both containers removed; the profile was unloaded (`apparmor_parser -R`) and its file deleted.
+
+### Q-19: pass
+
+As `cybersentinel`, `cybersentinel-creator` and `cybersentinel-reaper`, `cat /proc/<dockerd pid>/uid_map` succeeded:
+`0 999 1`, `1 200000 65536` (gid_map `0 983 1`, `1 200000 65536`). `/etc/subuid` is `0644`. `readlink /proc/<pid>/ns/user`
+was refused. `/proc` is mounted without `hidepid` (`rw,nosuid,nodev,noexec,relatime`). Caveat: a `hidepid` mount would
+change this. The map reported through the container (`cat /proc/self/uid_map`) matched.
+
+### §7 IPv6 and DNS egress
+
+Dummy loopback addresses `203.0.113.10/32` and `fd00:cafe::10/128` with a local HTTP listener each (removed afterwards).
+- Default bridge, no rule: IPv4 reached; IPv6 "Network is unreachable" (the default bridge has no IPv6).
+- IPv6-enabled network (`--ipv6 --subnet fd00:dead:beef::/64`): the container got an address but no default route
+  (`ip -6 route` showed only the connected `/64` and link-local); the IPv6 target was unreachable. IPv4 still reached.
+- Container DNS: `nameserver 10.0.2.3` (the daemon's forwarder), which resolved a local name (`wp0s-lab`).
+- With `table inet cs_spike2 { chain out { type filter hook output priority 0; policy accept; meta skuid 999 counter drop } }`:
+  IPv4 from the default bridge and from the IPv6 network **timed out**; container DNS **timed out**; `docker version`
+  through the Unix socket **still worked**; a `--network none` container **still ran**; counters 19 packets dropped; the
+  spike account's own request to the listener still succeeded. The test of an `--internal` network in this step was
+  invalid (the network had been removed earlier); the earlier run already showed it unreachable.
+- Not tested: image pulls under the rule (would reach an external registry; expected to fail by design).
+
+### Data-root quota: facts only
+
+The data-root is on `/` (ext4, `/dev/mapper/ubuntu--vg-ubuntu--lv`, `rw,relatime`), no `prjquota` option; `xfs_quota` is
+installed but the filesystem is not xfs. The image store is the containerd snapshotter (`overlayfs`). Enabling project
+quotas would change the host filesystem and was **not** done, so a quota-based disk limit is **unmeasured**.
+
+### F-2 full-reboot persistence: pass
+
+Before: boot id `99414696-bad3-4a05-85fa-b2c89c1e8e71`. Rebooted with `systemd-run --on-active=5 systemctl reboot`. The
+tunnel returned on its own with boot id `d5bbf01b-eddc-41d8-91d5-2964cde75412`. Without any login as the runtime account:
+rootless `rootlesskit` and `dockerd` were running as `cybersentinel-runtime` (linger); both `ExecStartPost` lines had
+exited 0; `/run/user/999` had `cybersentinel-creator:--x` and `cybersentinel-forwarder:--x`; `docker.sock` had `rw-` for
+both; the creator and forwarder connected (server 29.10.2); `cybersentinel` was refused. Images persisted and no containers
+remained. The **rootful** root `dockerd` also started at boot on this VM.
+
 ## State left on the VM (not cleaned)
 
 - Accounts `cybersentinel`, `cybersentinel-creator`, `cybersentinel-forwarder`, `cybersentinel-reaper`.
 - `cybersentinel-runtime` with its running rootless daemon, the ACL drop-in, `daemon.json`
   (`live-restore: true`), images `hello-world`, `busybox`, `python:3-slim`, linger.
-- `~claude-spike/asrt.sh`, `~claude-spike/f3run.sh`, ACLs on `/run/user/999`.
+- `~claude-spike/asrt.sh`, `~claude-spike/f3run.sh`, ACLs on `/run/user/999`, `/home/cybersentinel-runtime/.config/docker/daemon.json` (`live-restore: true`, left from the Q-20 test).
 - The spike key line in `~claude-spike/.ssh/authorized_keys`.
 
 Removed: all test containers, the volume, the `csint` network, the `cs_spike` nft table, the 203.0.113.10

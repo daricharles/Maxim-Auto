@@ -267,6 +267,47 @@ refuses to start (and tells the reaper to clean up) when any check fails; the br
 objects, removal remains the reaper's. Surface S1 (the rootless daemon and its helpers) now belongs to the
 `cybersentinel-runtime` account and is qualified separately. Nothing else in this ADR changes.
 
+## Amendment (2026-12-25, WP-0S results; documentation only)
+
+Evidence: `docs/HOST_SPIKE_REPORT.md` and `docs/adr/DRAFT-WP0S-amendments.md` (Amendment 1). One disposable VM:
+Ubuntu 26.04.1, kernel 7.0.0-48-generic, Docker 29.10.2 (containerd image store), rootlesskit 3.4.0+dev,
+`kernel.apparmor_restrict_unprivileged_userns=1`. Per §3.4, this qualifies nothing beyond that tuple.
+
+**Measured: the rootless daemon silently ignores `--security-opt apparmor=`.**
+- A root-owned profile (`enforce`, with a deny rule) loaded with `apparmor_parser -r` and appeared as
+  `(enforce)` in `/sys/kernel/security/apparmor/profiles`.
+- A rootless container started with `apparmor=<that profile>`: `docker run` accepted it with no error;
+  `docker inspect` `AppArmorProfile` was empty; `/proc/1/attr/current` and `/proc/self/attr/current` inside
+  reported `runc (unconfined)`; the write the profile denies **succeeded** (and also succeeded in an unconfined
+  control); no `apparmor="DENIED"` record existed for the profile.
+- The stock `docker-default` profile behaved identically. A **nonexistent** profile name also started
+  normally. The daemon never attaches a profile and never reports that it did not.
+- Surface S1: `rootlesskit` and `slirp4netns` run under profiles of the same names in `(unconfined)` mode;
+  `dockerd` and `containerd` inherit `rootlesskit (unconfined)`. These are the distribution's userns-permitting
+  profiles and confine nothing.
+
+**Consequences under the existing text.**
+- §3.2's pre-start inspection (`AppArmorProfile` must equal the approved name) **works as designed**: it would
+  deny every execution on this host. The fail-closed gate is validated. The assumption behind §2, that the
+  daemon can be told to apply an approved profile, is **not** met on this host.
+- §3A: S1, S2 and S3 are recorded as **unconfined (measured)** on this host. Q-AA-6 keeps its default:
+  an unconfined S1 is **not acceptable** for system mode.
+- §4: add the row "rootless daemon cannot attach an approved profile": `confinement_unavailable`; all executions
+  and builds refused. There is no downgrade path.
+
+**Decision (owner, 2026-12-25): path (a).** ADR-018 stays fail closed. Seccomp, dropped capabilities,
+no-new-privileges and a non-root user are **not** substitutes and must not be offered as a fallback. Finding a
+mechanism that attaches an approved profile to a rootless container is a **research item**. **No real-execution
+build may rely on container confinement until a candidate mechanism passes the §3.3 canary** (attachment, mode,
+control, denial evidence, negative count) on the disposable host. Until then `real` is unsupported on a rootless
+daemon of this class.
+
+**Research candidates, not measured, not recommended.** Any other mechanism that attaches a profile to the
+container's processes (for example an in-container `aa_change_onexec` through a reviewed entrypoint, or a
+different runtime configuration). Each would move where confinement is enforced and needs its own revision of
+this ADR and its own canary before it is trusted. The execution controls manifest is unchanged: every
+required-control flag stays `False`.
+
 ## Implementation status
 
 Not implemented. No profile exists, no host configuration was touched, and application code

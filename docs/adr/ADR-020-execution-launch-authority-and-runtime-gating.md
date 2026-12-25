@@ -1211,3 +1211,92 @@ The owner replied "Yes, I approve" to the M1/M2 planning review. That approves c
 | D | Minimum useful runtime applies to `real` only (§6.6) | Applied |
 
 Implementation of M1 and M2 follows the staged plan in the planning review: Stage 1 (class model, registry fix, `0021`), Stage 2 (eligibility, engagement classes, legacy sweep, reporting), Stage 3 (evaluator, artifacts, `0022`, prelaunch decision), Stage 4 (fence, permit, worker integration), Stage 5 (hardening), each with a review checkpoint before the next.
+
+## 18. Amendment (2026-12-25, WP-0S results; documentation only)
+
+Evidence: `docs/HOST_SPIKE_REPORT.md` (one disposable VM: Ubuntu 26.04.1, kernel 7.0.0-48-generic, Docker 29.10.2). **Nothing
+in this amendment is implemented.** The controls manifest is unchanged: every required-control flag stays `False`, `real`
+stays denied at every stage, and `MockExecutionAdapter` stays in place. Do not read anything here as permission to
+start broker, reaper or egress implementation.
+
+### 18.1 Restricted egress: owner decision, Option A (2026-12-25)
+
+§7.3 stands. The spike confirmed its premises and added rules:
+
+- **Qualified [Measured].** `docker network create --internal` works for the runtime account. A container on it had
+  no default route and reached nothing, including a listener on a host-local address. The "[Docker semantics, to be
+  qualified]" note in §7.3 is resolved for this host.
+- **The default rootless bridge is forbidden [Measured].** A container on it reached a service bound to a host-local
+  address. The broker must never create or attach a container to the default bridge or any network other than
+  `none` or its own `cs-internal-<id>`. Before `start`, the broker inspects `HostConfig.NetworkMode` and the network's
+  `Internal` flag and refuses on any mismatch, in the same way as the AppArmor check in ADR-018 §3.2.
+- **Root-owned deny-all backstop [Measured].** The slirp4netns process runs as the runtime account, so container
+  traffic carries that UID. An `nft` rule in the output hook of an `inet` table matching `meta skuid <runtime uid>` with
+  `drop` blocked container IPv4 and container DNS (timeouts), left the Docker API (a Unix socket) and `none`-network
+  containers working, was not editable from inside the container, and did not affect other accounts. The match is
+  **per daemon, not per container**, which is acceptable because the rule is deny-all. It is a backstop, not the scope
+  control: scope remains the backend proxy (§7.5).
+- **IPv6 [Measured].** An IPv6-enabled network gave a container an address but **no default route**; a local IPv6
+  target was unreachable with and without the rule. No IPv6 egress path was found. The `inet` table covers both
+  families regardless.
+- **DNS [Measured].** Container DNS goes through the daemon's forwarder (`10.0.2.3`) to the host resolver. A container
+  on `none` or `--internal` has no resolver path. A tool that needs hostname resolution gets it only through the proxy
+  (§7.5 pinned IPs).
+- **Address overlap [Measured].** slirp4netns defaults to `10.0.2.0/24`, which collided with this host's own NIC. The
+  installer must configure a non-overlapping range (whether the setup tool can is **not measured**).
+
+**Consequence: the proxy limitation (accepted).** A tool that cannot reach its target through the HTTP(S) proxy shim
+(raw sockets, non-HTTP protocols, tools that ignore proxy settings) is **unsupported**. The network is never loosened to
+accommodate it. The adapter manifest declares its transport, and an adapter needing more is refused at registration.
+
+**Consequence: build/assessment phase switch (new, unspecified).** The backstop is deny-all during assessment and
+relaxed only for the build phase (image pulls). The switch is a root-owned component that:
+1. may change only the runtime account's rule in its own `nft` table;
+2. takes the phase from the broker's signed request and writes an audit record for every switch;
+3. refuses to relax while any assessment container is registered;
+4. has no authority over scope, targets, engagements or policy.
+This component, its identity and its key custody (ADR-019) are **not yet specified** and need their own section
+before any implementation. Option B (per-execution host-firewall allowlists, serialized executions or a daemon account
+per execution) is **rejected** for this ADR; reopening it needs its own review.
+
+### 18.2 Runtime directory subjects (§7.8.1 to §7.8.3)
+
+- **Add `daemon_owner` to the closed subject set.** The daemon must traverse the bind-mount source or the mount fails.
+  `rt_dir_v1` becomes: owner full; `backend` rwx within its execution directory only; `daemon_owner` traverse only;
+  `container_mapped_id` traverse only (the "only if qualification shows it is required" condition is now resolved:
+  **required**); group none; other none; no default entries.
+- **Add `rt_root_v1`** for the `runtime/` parent: owner full; `backend` traverse only; `daemon_owner` traverse only;
+  group none; other none. Without it the backend cannot reach its own execution directory.
+- `rt_socket_v1` is **confirmed unchanged** (owner read/write; `container_mapped_id` connect only), including with a
+  read-only bind mount.
+- §7.8.1: the mapped id is `subuid_base + container_uid - 1` for the daemon measured (container 65532 -> 265531),
+  but remains **read from the live id map** through the pid obtained from the socket's peer credentials, never computed
+  from `/etc/subuid` (ADR-017 Q-19). The id map is readable by any account unless `/proc` uses `hidepid`.
+- §7.8.4 is unchanged: observed must **equal** declared, and `daemon_owner` is now part of declared.
+
+### 18.3 Output staging and extraction
+
+Output staging needs a provisioning step (bounded `CAP_CHOWN` init container) and a fixed set of extraction rules
+(fixed root, never `-L`, no links or special files, stream-level byte and count caps). The rules and the closed
+exception are recorded in ADR-017's WP-0S amendment and apply here to the "Output staging" row of §7.8.2.
+
+### 18.4 What this changes for `real`
+
+With ADR-018's amendment, **`real` is unsupported on a rootless daemon of the measured class until an attach mechanism
+passes the §3.3 canary** (owner decision, path (a)). The preceding feasibility findings (ACL model, socket transport,
+extraction, restart semantics, egress) do not unblock `real` on their own.
+
+### 18.5 Tool qualification backlog (held)
+
+Qualification of a first real tool is **on hold until AppArmor attach passes** (owner decision, 2026-12-25).
+- **Shannon:** the only tool with an adapter. It is refused by the real-request builder today because it needs a
+  source mount (deferred, D8), a Temporal sidecar and an LLM broker (ADR-009). None is supported yet.
+- **ARTEX:** appears only as a candidate in `docs/ARCHITECTURE.md`, `docs/SYSTEM_MODE_ROADMAP.md` and ADR-013. It has
+  **no repository URL and no inspection on record**; nothing may be assumed about it.
+- **ADR-019 key custody** (where the Ed25519 signing keys live and who can read them) is still undecided, to be
+  confirmed after the VM checks close.
+
+### 18.6 Not measured (recorded so it is not assumed)
+
+Host project quotas on the data-root (ext4, `prjquota` not enabled; enabling changes the host filesystem); concurrent
+executions under any option; a non-overlapping slirp range; the phase-switch component; any AppArmor attach mechanism.
