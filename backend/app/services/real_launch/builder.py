@@ -275,8 +275,7 @@ def requests_agree(bundle: RealRequestBundle) -> tuple[str, ...]:
     return tuple(f"request_mismatch_{name}" for name, left, right in pairs if left != right)
 
 
-def build_provision_record(
-    signer: RecordSigner,
+def make_provision_record(
     bundle: RealRequestBundle,
     *,
     prelaunch_decision_id: str,
@@ -284,8 +283,8 @@ def build_provision_record(
     now_ms: int,
     nonce: str,
     validity_ms: int = 60_000,
-) -> SignedRecord:
-    """Sign a provision record for exactly this bundle. Refuses a disagreeing bundle."""
+) -> ProvisionRecord:
+    """The provision record for exactly this bundle. Refuses a disagreeing bundle."""
     problems = requests_agree(bundle)
     if problems:
         raise RealRequestDenied(problems[0])
@@ -293,7 +292,7 @@ def build_provision_record(
     expires = min(now_ms + validity_ms, k.lifetime_deadline)
     if expires <= now_ms:
         raise RealRequestDenied("no_time")
-    record = ProvisionRecord(
+    return ProvisionRecord(
         execution_id=k.execution_id,
         execution_class="real",
         deployment_fingerprint=k.deployment_fingerprint,
@@ -306,5 +305,26 @@ def build_provision_record(
         request_hash=k.request_hash(),
         prelaunch_decision_id=prelaunch_decision_id,
         prelaunch_decision_hash=prelaunch_decision_hash,
+    )
+
+
+def build_provision_record(
+    signer: RecordSigner,
+    bundle: RealRequestBundle,
+    *,
+    prelaunch_decision_id: str,
+    prelaunch_decision_hash: str,
+    now_ms: int,
+    nonce: str,
+    validity_ms: int = 60_000,
+) -> SignedRecord:
+    """Sign a provision record for exactly this bundle. Refuses a disagreeing bundle."""
+    record = make_provision_record(
+        bundle,
+        prelaunch_decision_id=prelaunch_decision_id,
+        prelaunch_decision_hash=prelaunch_decision_hash,
+        now_ms=now_ms,
+        nonce=nonce,
+        validity_ms=validity_ms,
     )
     return signer.sign(record)
