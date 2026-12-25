@@ -20,6 +20,7 @@ dependencies = [
     "idna>=3.10,<4.0",
     "dnspython>=2.7.0,<3.0.0",
     "httpx>=0.28.0,<1.0.0",
+    "cryptography>=46.0.0,<47.0.0",
 ]
 
 [project.optional-dependencies]
