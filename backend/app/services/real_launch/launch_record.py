@@ -12,13 +12,13 @@ receipt's expiry and the broker's launch validity.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 from app.creation_broker.canonical import sha256_hex
 from app.creation_broker.receipt import ReceiptError, verify_receipt
 from app.creation_broker.records import LaunchRecord, ProvisionReceipt, ProvisionRecord
 from app.creation_broker.signing import RecordSigner, RecordVerifier, SignedRecord
-from app.domain.execution_classification import ExecutionClass
-from app.domain.launch_decision import FinalLaunchSpec
+from app.domain.execution_classification import ExecutionClass, RecordedNetworkMode
 from app.services.real_launch.builder import (
     NS_PER_MS,
     RealRequestBundle,
@@ -27,6 +27,35 @@ from app.services.real_launch.builder import (
 )
 
 LAUNCH_VALIDITY_MS = 30_000  # equals the broker's default launch validity
+
+
+class FinalSpecLike(Protocol):
+    """The fields a launch record needs from either the simulation or the real final spec."""
+
+    @property
+    def request_hash(self) -> str: ...
+    @property
+    def envelope_hash(self) -> str: ...
+    @property
+    def execution_id(self) -> str: ...
+    @property
+    def execution_class(self) -> ExecutionClass: ...
+    @property
+    def adapter_id(self) -> str: ...
+    @property
+    def adapter_version(self) -> str: ...
+    @property
+    def network_mode(self) -> RecordedNetworkMode: ...
+    @property
+    def runtime_kind(self) -> str: ...
+    @property
+    def daemon_id(self) -> str: ...
+    @property
+    def boot_id(self) -> str: ...
+    @property
+    def effective_deadline_boot_ns(self) -> int: ...
+    @property
+    def final_spec_hash(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +93,7 @@ class BuiltLaunchRecord:
     record_hash: str
 
 
-def _spec_problem(spec: FinalLaunchSpec, bundle: RealRequestBundle) -> str | None:
+def _spec_problem(spec: FinalSpecLike, bundle: RealRequestBundle) -> str | None:
     b, k = bundle.backend_request, bundle.broker_request
     if spec.execution_class is not ExecutionClass.REAL:
         return "spec_class_not_real"
@@ -90,7 +119,7 @@ def build_launch_record(
     signer: RecordSigner,
     bundle: RealRequestBundle,
     *,
-    spec: FinalLaunchSpec,
+    spec: FinalSpecLike,
     fence: FenceDecisionRef,
     provision_record: ProvisionRecord,
     signed_receipt: SignedRecord,
