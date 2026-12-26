@@ -1,8 +1,12 @@
 # DRAFT: Docker API forwarder specification (prerequisite for backlog item C)
 
-**Status:** Draft specification for owner review. **Documentation only.** Nothing here is implemented, installed or tested on any host. No code, migration,
+**Status:** Draft specification. **Owner decisions of 2026-12-26 on §14 and §8A are recorded below;** §8A is accepted and has been applied to ADR-017 as a dated amendment, which governs where it differs from this draft. **Documentation only.** Nothing here is implemented, installed or tested on any host. No code, migration,
 control flag or `MockExecutionAdapter` change. **`real` stays denied** and every required-control flag stays `False`. ADR-020 §18 still says not to start broker,
 reaper or egress implementation; this contract is the prerequisite for backlog item **C** (the K3 forwarder signing domains), it is not permission to build.
+
+**Owner decisions (2026-12-26):** approved as the prerequisite for **C-1 (host-free signing layer) only**, not for service work; the §6 reduction is a requirement; `issued_boot_id`
+is added to the snapshot; the `X-CS-Authorization` header and `POST /_cs/snapshot` wire shapes are accepted; the §10 limits are provisional, to be tuned on a disposable host; and the
+epoch ordering rule is to be extracted from ADR-017 §13 and proposed here (§8A) before C-1/C-2 start.
 
 **Sources.** ADR-017 §2 (forwarder, §2.3 authorization, §2.4 allow-list, §2.6 rejection codes, §2.7 independence, §2.9 gates) and its 2026-12-25 amendment (ACL
 set, Q-20), `docs/REAPER_ENGINEERING_DESIGN.md` §1.1, ADR-019 Part B (K3, domains), ADR-020 §20.5 (domains), `DRAFT-S1c-backlog-specs.md` §C. **Code read for alignment:**
@@ -90,7 +94,7 @@ Closed model; fields as in ADR-017 §2.3 **[Recorded]**, types **[Proposed]**:
 |---|---|
 | `version` | literal `1` |
 | `installation_id` | UUID string |
-| `ledger_epoch` | string, ≤ 64, `[A-Za-z0-9._:-]` |
+| `ledger_epoch` | **32 lowercase hex** (the reaper's ledger generates it with `secrets.token_hex(16)`, **[Recorded in code]**, `app.reaper.ledger`); anything else is refused |
 | `execution_id` | UUID string |
 | `daemon_id` | string, 1 to 128 (the engine ID) |
 | `action` | `"kill"` or `"remove"` |
@@ -107,8 +111,8 @@ Valid `(action, kind)` pairs: `kill+container`, `remove+container`, `remove+netw
 | Field | Type and limit |
 |---|---|
 | `version` | literal `1` |
-| `ledger_epoch` | as above |
-| `seq` | non-negative integer |
+| `ledger_epoch` | 32 lowercase hex, as above |
+| `seq` | non-negative integer; **per-epoch, strictly increasing across publications and across reaper restarts** (§8A) |
 | `installation_id` | UUID string |
 | `daemon_id` | string, 1 to 128 |
 | `active_execution_ids` | list of UUID strings, **at most 256** **[Proposed]** |
@@ -188,14 +192,49 @@ identity checked is the identity acted on **[Unverified: labels are immutable af
 1. Peer UID is the reaper's. Body within 64 KiB, `Content-Length` correct: else the §7-step-2 codes.
 2. Signature under the **snapshot domain**, pinned K3 key; closed-model parse: `snapshot_signature_invalid` **[Proposed code]**.
 3. `issued_boot_id` equals the forwarder's boot id; `expires_boot_ns` in the future and ≤ 60 s ahead: `snapshot_expired`.
-4. Ordering: the same `ledger_epoch` requires `seq` **strictly greater** than the stored one; a **different** epoch is accepted only if it compares as newer under the
-   reaper's epoch rule **[Owner decision needed: how epochs order; the ledger's rule in ADR-017 §13 governs and must be restated here]**; a regressed or equal `seq` is
-   `snapshot_regressed`.
+4. Epoch and sequence per **§8A**: `epoch_mismatch` **[Proposed code]** if the epoch is not the forwarder's accepted epoch; `snapshot_regressed` if `seq` is not strictly greater.
 5. `installation_id` equals the configured installation, `daemon_id` is non-empty: else `installation_label_missing`.
 6. Store **only the highest-`seq` verified snapshot** in memory. An **expired** snapshot disables destructive calls (§7 step 8) while reads continue.
 
 State is **memory only**. After a forwarder restart there is no snapshot, destructive calls are refused (`snapshot_missing_or_expired`), and the 30 s hold-off also applies;
 the reaper republishes on reconnect. Nothing about authority is ever read from disk.
+
+## 8A. Ledger epoch and sequence rules (extracted from ADR-017 §13 and the ledger code; **[Proposed]**)
+
+**What the sources say.**
+- **[Recorded in code]** An epoch is created once, when the ledger is first created, as `secrets.token_hex(16)`: 32 hex characters of randomness, stored in the ledger's `meta` row
+  and in an epoch marker file beside the database. A missing marker, a missing database or a mismatch refuses to start (`LedgerUnavailable`). **There is no ordering between two
+  epochs**; they are identifiers of a ledger **lineage**, not counters.
+- **[Recorded] ADR-017 §13, step 6:** a **new** epoch exists only after forensic recovery: `reaper init --replace`, a new `ledger_epoch` linked to the archived ledger's hash, and the
+  backend is told the new epoch **through an operator pin with an audit record**, "so it is not mistaken for rollback".
+- **[Recorded in code]** The reaper refuses `ready` when the backend's recorded checkpoint has a **different epoch**, or the same epoch with a **higher** sequence than the reaper's own
+  (`app.reaper.engine`). A rolled-back database is therefore detected by the reaper against the backend's checkpoints, not by the forwarder.
+
+**Consequence: "newer epoch" is not a thing.** My earlier §8 wording ("accepted only if it compares as newer") cannot be implemented. The rules are instead:
+
+1. **The forwarder has one accepted epoch, set by the operator.** It is a field of the forwarder's **root-owned configuration** (`accepted_ledger_epoch`, with `installation_id`), loaded
+   **at startup only**. There is no trust on first use and no learning of an epoch from a snapshot.
+2. **A snapshot or an authorization whose `ledger_epoch` differs is refused** with `epoch_mismatch`, regardless of its signature. This is the same pin discipline as the backend's.
+3. **An epoch change is an operator procedure,** performed as part of ADR-017 §13 step 6: after `reaper init --replace`, the operator updates the forwarder's accepted epoch and restarts it.
+   The restart clears the in-memory snapshot, replay cache and sequence, and starts the 30 s hold-off. **ADR-017 §13 step 6 currently lists only the backend pin; adding the forwarder to
+   that step is a consequential amendment, proposed here and not applied.**
+4. **No accepted epoch configured, or an unparseable one, means destructive requests are refused** (`epoch_mismatch`); reads continue.
+5. **Within the accepted epoch,** a snapshot is accepted only if its `seq` is **strictly greater** than the stored one, so a replayed or reordered snapshot is refused (`snapshot_regressed`).
+   An authorization carries the same epoch and must match the **stored snapshot's** epoch as well as the configured one.
+6. **`seq` must survive reaper restarts.** If it reset to zero when the reaper restarts while the forwarder keeps running, every later snapshot would be refused until the forwarder
+   restarted: a self-inflicted deadlock. So the reaper **persists a per-epoch snapshot counter in its ledger** and resumes above it **[Proposed requirement on the reaper side]**; it must
+   never publish a smaller or equal value within an epoch.
+7. **Honest limits.** After a forwarder restart its stored `seq` is empty, so a **rolled-back** reaper database could publish a lower `seq` that the forwarder accepts. The forwarder is
+   **not** the rollback detector. That protection is the reaper's refusal to go `ready` against the backend's newer checkpoint, the journal checkpoints, and the snapshots' short expiry
+   (ADR-017 §13); the three-way rollback case ADR-017 already states as undetectable stays undetectable here. A regressed `seq` seen **while the forwarder stays up** is a useful alarm and
+   is audited as `snapshot_regressed`.
+8. **Authorizations do not carry a `seq`.** Replay is bounded by the nonce cache, the 30 s expiry and the boot id (§7 steps 6 and 9); the epoch only binds them to the right ledger.
+
+**Status of §8A: accepted by the owner on 2026-12-26** (rules 1 to 5, the persisted counter of rule 6 as a requirement of the reaper contract, and the ADR-017 §13 step 6 amendment, now applied).
+
+**What this adds to the tests (C-2):** an authorization or snapshot with a different epoch is refused even with a valid signature; no accepted epoch configured refuses destructive calls;
+`seq` equal or lower is refused; a new epoch needs a restart with new configuration; a snapshot from the old epoch after the change is refused; epoch format other than 32 lowercase hex is
+refused at parse; two snapshots racing with the same `seq` accept at most one.
 
 ## 9. Reaper-side counterpart (not the forwarder, specified so the contract is closed)
 
@@ -227,7 +266,7 @@ authorization bytes, signatures, environment, labels beyond the ownership keys.
 Reason codes **[Recorded]**: `peer_uid_denied`, `not_allow_listed`, `bad_object_id`, `size_exceeded`, `no_authorization`, `auth_signature_invalid`, `auth_expired`,
 `auth_replayed`, `auth_object_mismatch`, `snapshot_missing_or_expired`, `snapshot_regressed`, `engine_id_mismatch`, `installation_label_missing`, `execution_not_active`,
 `kind_mismatch`, `daemon_unavailable`. **Additions proposed here:** `bad_request_framing`, `holdoff_after_restart`, `snapshot_signature_invalid`, `snapshot_expired`,
-`object_absent`, `replay_cache_full`, `domain_not_accepted`. Per-reason counters are exposed to the reaper, which raises `degraded` on a sustained rate.
+`object_absent`, `replay_cache_full`, `domain_not_accepted`, `epoch_mismatch`. Per-reason counters are exposed to the reaper, which raises `degraded` on a sustained rate.
 
 ## 12. Compromise analysis (what changes if a part is compromised)
 
@@ -268,19 +307,24 @@ cache full refuses; connection caps. Anything needing a real socket, real ACLs o
 
 **Open and unverified**
 - Label immutability after creation on the real daemon, and `404` semantics for already-removed objects (WP-5).
-- How ledger epochs order across epochs (restate ADR-017 §13's rule here); the exact epoch string format.
+- Epoch handling is now **proposed in §8A**; it needs the reaper-side persisted snapshot counter and an amendment to ADR-017 §13 step 6, neither done.
 - Whether the Docker daemon at the pinned API version accepts exactly the forwarded requests and responses as assumed, including `DELETE ...?force=1` on a running container.
 - Behaviour under daemon restart: the socket node is recreated and ACLs re-applied by the drop-in [Measured]; the forwarder's reconnect behaviour is untested.
 - The S1-c guest-channel transport (§3.2) is a hypothesis only.
 - Response-size and timeout values are provisional.
 
-**Decisions for the owner (none taken here)**
-1. Approve this contract as the prerequisite for backlog item **C-1** (host-free signing layer), not for any service implementation?
-2. §6: the **inspect and list reduction** (secrets never pass through the forwarder). Accept as a requirement?
-3. §4.3: add **`issued_boot_id`** to the snapshot payload (a small addition to ADR-017 §2.3's tuple)?
-4. §4.4: `X-CS-Authorization` header and `POST /_cs/snapshot` as the wire shapes?
-5. §8 item 4: state the **epoch ordering rule** now (I will extract it from ADR-017 §13 and propose it), or leave it to C-2?
-6. Limits in §10: acceptable provisionally, to be tuned on a disposable host?
+**Decisions (owner, 2026-12-26)**
+1. Approved as the prerequisite for **C-1 (host-free signing layer) only**; not for any service implementation.
+2. §6 inspect and list reduction: **accepted as a requirement.**
+3. `issued_boot_id` in the snapshot (§4.3): **accepted.**
+4. Wire shapes (§4.4): **accepted** (`X-CS-Authorization`, `POST /_cs/snapshot`).
+5. Epoch ordering: **extract and propose now** (done: §8A); the proposal itself awaits review.
+6. §10 limits: **accepted as provisional,** to be tuned on a disposable host.
+
+**Decisions on §8A (owner, 2026-12-26): all accepted.**
+1. Rules 1 to 5: one operator-pinned `accepted_ledger_epoch` per forwarder (32 lowercase hex), no ordering across epochs, no learning from snapshots, strict `seq` within an epoch, `epoch_mismatch` on mismatch.
+2. Rule 6: the persisted per-epoch snapshot counter in the reaper ledger is a required part of the reaper contract.
+3. ADR-017 §13 step 6: the operator pin step covers the forwarder as well as the backend (applied as a dated amendment).
 
 ## 15. Limits of this draft
 

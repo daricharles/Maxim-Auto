@@ -686,6 +686,50 @@ The daemon's data-root is ext4 without project quotas (`prjquota` not enabled); 
 filesystem and was **not** measured. Writable paths for tools are therefore tmpfs or the extraction-capped
 output root. The attestation records each limit as "measured enforced" or "not enforced".
 
+## Amendment (2026-12-26, forwarder contract: epoch pin and snapshot rules; documentation only)
+
+Source: `docs/adr/DRAFT-forwarder-spec.md` (§4, §6, §8, §8A), reviewed and accepted by the owner on 2026-12-26 as the prerequisite for backlog item C-1 (the host-free signing layer)
+only. **Nothing here is implemented**: no forwarder exists, no code, migration, flag or host change is made by this amendment, `real` stays denied, and `MockExecutionAdapter` stays.
+Existing text of §2 and §13 is **not rewritten**; where this amendment differs, it governs.
+
+**1. §13 step 6 extended: the operator pin covers the forwarder as well as the backend.** After `reaper init --replace` creates a new `ledger_epoch`, the operator step that tells the
+backend the new epoch through a pin with an audit record **also** sets the **forwarder's `accepted_ledger_epoch`** in its root-owned configuration and restarts the forwarder. The
+restart clears the forwarder's in-memory snapshot, replay cache and sequence and starts its 30 s hold-off. A new epoch is never accepted from a snapshot, never learned, and never
+inferred. The same step applies at first installation, when the first epoch is created.
+
+**2. Epochs are identifiers of a ledger lineage, not counters.** An epoch is 32 lowercase hex characters (the ledger generates it with `secrets.token_hex(16)`). **No ordering exists
+between epochs**, and no component may compare two epochs as "newer" or "older". Format validation is strict: anything else is refused at parse.
+
+**3. Forwarder acceptance rules (§2.3 items 3 and 4, §2.6).**
+- The forwarder has exactly one accepted epoch. A snapshot or an authorization carrying a different `ledger_epoch` is refused with the new reason code `epoch_mismatch`, regardless of
+  its signature. No accepted epoch configured, or an unparseable one, refuses destructive requests (reads continue).
+- Within the accepted epoch a snapshot is accepted only if its `seq` is **strictly greater** than the stored one; otherwise `snapshot_regressed`. Authorizations carry the epoch but no `seq`.
+- The snapshot tuple of §2.3 item 4 gains **`issued_boot_id`** (the boot id to which `expires_boot_ns` is relative), as the authorization already has.
+- `epoch_mismatch` is added to the closed reason-code set of §2.6, together with the codes proposed in the forwarder specification (`bad_request_framing`, `holdoff_after_restart`,
+  `snapshot_signature_invalid`, `snapshot_expired`, `object_absent`, `replay_cache_full`, `domain_not_accepted`).
+
+**4. Required of the reaper: a persisted per-epoch snapshot counter.** The reaper keeps a counter per epoch in its ledger and resumes above its last persisted value after any restart. It
+**never publishes a smaller or equal `seq` within an epoch.** Without this, a reaper restart while the forwarder keeps running would leave every later snapshot refused until the forwarder
+restarted. This is part of the reaper contract and a test requirement for the reaper's implementation.
+
+**5. The forwarder is not the rollback detector.** After its own restart the forwarder's stored `seq` is empty, so a rolled-back reaper database could publish a lower `seq` that the
+forwarder accepts. Rollback detection remains as §13 states: the reaper refuses `ready` against the backend's newer checkpoint, journal checkpoints support the operator, and the
+snapshots' short expiry bounds exposure. The rollback of the reaper database, the backend database **and** the journal together stays undetectable by this design, as §13 already says. A
+regressed `seq` seen while the forwarder stays up is audited as `snapshot_regressed` and is treated as an alarm.
+
+**6. Other forwarder decisions accepted with the specification (§2.3, §2.4, §2.6).**
+- **Inspect and list reduction (requirement):** the forwarder returns a **projection**, never the daemon's body: identity, state, `cybersentinel.*` labels only, network mode, runtime,
+  the profile annotation and the image digest. It **never** returns `Config.Env`, `Config.Cmd`, `Config.Entrypoint`, mount sources, binds or log paths, so tool secrets never reach the
+  reaper through the forwarder.
+- **Wire shapes:** the authorization travels in the `X-CS-Authorization` request header (base64 of the signed record, capped at 4 KiB), keeping the "no request body" rule for destructive
+  requests; the snapshot is published with `POST /_cs/snapshot`, the single request allowed a body (at most 64 KiB, `Content-Length`, no chunking).
+- **Limits** in the specification (§10) are accepted as **provisional**, to be tuned on a disposable host.
+- **Signing domains** are those decided in ADR-020 §20.5: `cybersentinel.reaper-forwarder-authz.v1\x00` and `cybersentinel.reaper-intent-snapshot.v1\x00`. The forwarder accepts no other domain.
+
+**Not changed.** The forwarder remains a separate account and unit; the daemon-socket ACL model of the 2026-12-25 amendment; the allow-list's rejected set; the 30 s authorization expiry and
+restart hold-off; and the requirement that qualification (§2.9, WP-5) happens on a disposable host with real UIDs. **Not tested:** everything in this amendment; it is a contract, and no
+forwarder, reaper counter or operator step exists to test.
+
 ## Implementation status
 
 Not implemented. No reaper, forwarder, creation broker, runtime account, unit, ledger, key, labels or IPC exist.
