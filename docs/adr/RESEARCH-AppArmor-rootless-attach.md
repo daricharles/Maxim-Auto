@@ -312,8 +312,71 @@ against the pre-session baseline: no `cs-` profiles in the kernel list, none in 
 were deleted from the scratchpad after this section was written. **For you:** remove `claude-spike` and `/etc/sudoers.d/claude-spike`.
 Both approved sessions are now used; a further session needs a concrete pass that requires it and your approval.
 
-**Next, needing your decision (not started).** Whether to approve a Phase 2 to build and test C-2 (and optionally C-3 hardening) in a
-third VM session, and how to proceed on S1.
+**Next.** Phase 2 (C-2 wrapper) was approved and run; see §10.
+
+## 10. Phase 2 results (2026-12-26, session 3, approved by the owner as an exception to the 2-session cap)
+
+Run on `wp0s-lab` (same boot id) with a fresh throwaway key and `claude-spike`. **Scope limit: the rootless daemon was not
+reconfigured.** Registering a runtime needs a `daemon.json` change and a daemon restart, which the standing rules forbid, so I tested
+the wrapper **at the runc level**: `runc` was started from `nsenter` into the daemon's user and mount namespaces as the namespace root
+(the same place dockerd's runc runs), through the prototype wrapper, with a hand-built OCI bundle that mirrors the production
+restrictions (no capabilities, `noNewPrivs`, read-only root, own pid/net/ipc/uts/mount namespaces, 1 MiB tmpfs at `/canary`, uid
+65532, no user namespace of its own, as Docker does). The Docker-to-runtime path is therefore **not** proven (see "Not tested").
+
+**The prototype wrapper** (`cs-runc`, root-owned, 755, a small Python script run with `-I`) did one thing for `create`/`run`: read
+`annotations["io.cybersentinel.apparmor-profile"]` from the bundle's `config.json`; refuse (exit 125) unless it matches
+`^cs-[a-z0-9][a-z0-9-]{0,62}$`; set `process.apparmorProfile` to it, overwriting whatever was there; write the spec atomically; exec
+the real `/usr/bin/runc`. Other subcommands pass through untouched.
+
+| # | Result |
+|---|---|
+| 2.0 | **Baseline without the wrapper:** runc 1.5.3 via the same path gives `runc (unconfined)` and the deny write is **allowed**: the runc-level setup reproduces Docker's behaviour |
+| 2.1 | **Attach, mode, denial:** with the annotation set, the container's own init is `cs-canary-v1 (enforce)` from its first instruction (no shim, no re-exec); the allowed write works, the denied write fails with `Permission denied` |
+| 2.2 | **Control:** `cs-canary-control-v1` lets the same write succeed |
+| 2.3 | **Evidence and count:** exactly one `apparmor="DENIED" operation="mknod" profile="cs-canary-v1" name="/canary/deny/<token>"` record per confined run (two runs, 1 each); 0 for the control; 0 kernel WARN/BUG lines |
+| 2.4 | **Fail-closed, annotation:** no annotation, a malformed one (`../unconfined`), and a pre-set `process.apparmorProfile=unconfined` with no annotation were all refused by the wrapper with exit 125 before runc ran |
+| 2.5 | **Fail-closed, unknown name:** `cs-does-not-exist` makes runc fail at create (`unable to apply apparmor profile ... no such file or directory`, exit 1); no process of the tool ran |
+| 2.6 | **Host attestation:** a detached container's init (`sleep`, found through `runc state`) read `cs-canary-v1 (enforce)` from `/proc/<pid>/attr/current` as root, the creator, the backend account and `claude-spike`. The spec holds the name; Docker's own field would not (Phase 1, 1.8) |
+| 2.7 | **Stop path:** with `peer=rootlesskit` and `peer=runc` signal-receive rules in the profile, `runc kill` returned 0, the container reached `stopped`, and no signal denial was logged |
+| 2.8 | **Docker side, read-only:** the client and server (API 1.57) accept `--annotation`, and `docker inspect` shows it in `HostConfig.Annotations` (with `AppArmorProfile` empty and runtime `runc`); a `--runtime` name that is not registered is rejected (`unknown or invalid runtime name`), which fails closed |
+
+**New finding: audit records can be lost to the kernel's ratelimit.** My first run of the wrapper cases produced the correct behaviour
+but **no** `DENIED` records for the canary. Ten `apparmor="DENIED"` records from an unrelated `who` profile (a login-time process of my
+own SSH session) arrived in the same second and used up the burst (`kernel.printk_ratelimit=5`, `burst=10`). Rerunning with a 7 s gap
+gave the expected single record per run. So **ADR-018 §3.3 part 4 and the §8 denial collector must not treat "no record" as "no
+denial"**: the canary must be retried after a quiet interval, the collector must say it may be lossy, and enforcement must never
+depend on the log. The decision to allow or deny is the kernel's and was correct in every run.
+
+**What this settles.**
+
+- **C-2 works at the runc level.** The wrapper's single operation is sufficient: with a validated annotation, runc applies the
+  profile to the container init directly, and everything in the §3.3 canary passes. No in-container shim is needed, so C-3 is **not
+  required** if the registration step below works.
+- **The two fail-closed paths are both real.** Missing or malformed input is refused by the wrapper; an unloaded profile is refused
+  by runc. The wrapper cannot itself check that the profile is loaded (the daemon's namespace cannot read the policy list, RC-2a), so
+  that check is runc's, and it was shown to work.
+
+**Not tested (and why).**
+
+1. **Registering `cs-runc` with the rootless daemon** (`runtimes` in its `daemon.json`, plus a restart that applies the ACL
+   drop-in). Needs a daemon change, so it needs your explicit approval. Everything above says it should work; none of it proves it.
+2. **That containerd's shim invokes the wrapper with the arguments I assumed** (the wrapper only handles `create`/`run` and
+   `--bundle`; the shim's real `create` call may differ) and that Docker passes the annotation into the bundle's `config.json`.
+3. **Who owns the wrapper and its directory in production** (root-owned and not writable by the daemon user is a requirement; here
+   it lived in a root-owned `/tmp` directory and was exercised only through `sudo`).
+4. **The signal rules against the daemon's real label** (`rootlesskit`): the stop here was sent by runc, not by dockerd.
+5. Persistence across daemon restart or reboot; profile integrity per §3.1; the F-3/F-4 paths under a real tool profile; concurrency;
+   build containers (S3) and sidecars (S4); and S1 (the daemon itself, still unconfined and still a separate blocker).
+
+**Cleanup.** Both profiles unloaded and their files removed, `/tmp/cs-p2` (wrapper, bundles, runc state, rootfs export) removed, the
+two probe containers removed. Verified: no `cs-` profiles in the kernel list or `/etc/apparmor.d`, no containers, networks `bridge`,
+`host`, `none`, images `busybox`, `hello-world`, `python` still present, `daemon.json` still `{"live-restore": true}`, no stray `runc`
+processes, same boot id. The private key and helper files were deleted from the scratchpad after this section was written. **For you:**
+remove `claude-spike` and `/etc/sudoers.d/claude-spike`.
+
+**Next, needing your decision (not started).** Approve a bounded session to register the wrapper with the rootless daemon (one
+`daemon.json` edit and restart, restored afterward) and rerun the canary through `docker run --annotation`, including a stop by
+`docker kill`. Separately, decide how to proceed on S1.
 
 ## Sources, and their limits
 
