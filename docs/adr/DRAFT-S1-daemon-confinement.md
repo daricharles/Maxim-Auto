@@ -1,0 +1,170 @@
+# DRAFT: S1 (rootless daemon) confinement, comparison memo
+
+**Status:** Draft for owner review. **Documentation only.** Nothing here is implemented, configured or tested. No VM session is
+requested by this memo; one is recommended for owner approval in §7. `real` stays denied; every required-control flag stays `False`.
+
+**Related:** ADR-018 (§3A, Q-AA-6, last amendment), ADR-014 (decision 2, amendments), ADR-017, ADR-020 §19,
+`docs/adr/RESEARCH-AppArmor-rootless-attach.md` §3 (S1-a, S1-b) and §8 to §11.
+
+**Evidence tags.** **[Measured]** = observed on `wp0s-lab` (Ubuntu 26.04.1, kernel 7.0.0-48-generic, Docker 29.10.2, runc 1.5.3,
+rootlesskit 3.4.0+dev, `apparmor_restrict_unprivileged_userns=1`). **[Recorded]** = stated in a project ADR. **[Unverified]** = from
+my general knowledge of systemd or AppArmor, not checked against this host or re-fetched against documentation in this session. Treat every
+**[Unverified]** line as a hypothesis the test in §7 would settle, not as a fact.
+
+---
+
+## 1. The question
+
+S2 and S3 (assessment and build containers) now have a proven attach mechanism (ADR-018 amendment, `cs-runc`). **S1 is not covered by it.**
+S1 is the rootless `dockerd`, containerd, runc invocations, `rootlesskit`, `newuidmap`/`newgidmap`, slirp4netns and helpers, all running
+as `cybersentinel-runtime` (uid 999). ADR-018 Q-AA-6 defaults to "an unconfined S1 is **not acceptable** for system mode", and the
+last amendment says `real` stays unsupported until S1 has an accepted, measured answer.
+
+This memo compares three ways to answer it and says whether any is worth a VM session. It does not decide Q-AA-6; that is the owner's.
+
+## 2. What is measured about S1 today
+
+- **[Measured]** `dockerd` and containerd run as label `rootlesskit (unconfined)`; `rootlesskit` and `slirp4netns` run under the
+  distribution's userns-permitting profiles in `unconfined` mode, which confine nothing.
+- **[Measured]** `dockerd` runs in its own user namespace (uid_map `0 999 1`, `1 200000 65536`) with `CapEff` full inside it, `NoNewPrivs 0`, `Seccomp 0`.
+- **[Measured]** Inside that namespace the policy list is unreadable (`Permission denied`), which is why Docker cannot attach profiles (research §8). An S1 profile
+  does not change that; `cs-runc` already works around it for S2/S3.
+- **[Measured]** An unconfined process can change its exec label to a loaded profile, and a confined container cannot leave it (research §9, §10).
+- **[Recorded]** ADR-014 decision 2: the rootless daemon runs as the account's systemd **user** service with linger, "because Docker does not
+  support rootless `dockerd` as a system unit". The measured design (F-1, F-2, the ACL drop-in, `Restart=always`) is built on that.
+
+## 3. What an enforcing S1 profile would have to allow (derived requirements)
+
+Any S1 profile, by any mechanism, must permit at least the following or the daemon, `cs-runc`, the stop path or the canary breaks. These come from
+the measurements; the AppArmor semantics behind some are **[Unverified]**.
+
+1. **User namespaces.** With `apparmor_restrict_unprivileged_userns=1`, a confined process may create an unprivileged userns only if its profile
+   carries a `userns,` permission. **[Unverified]** (Ubuntu behaviour as I understand it; the sysctl value is **[Measured]**.)
+2. **Capabilities inside the namespace.** The daemon uses a broad capability set inside its userns (`CapEff` full, **[Measured]**). A profile
+   that denies them breaks the daemon; one that allows them removes most of the value of capability mediation.
+3. **Exec transitions.** A confined parent decides the transition for every program it executes (dockerd, containerd, the shims, runc, `cs-runc`,
+   rootlesskit, slirp4netns). To keep the whole process tree confined the profile uses an inheriting rule (`ix`) for them; a `Px` rule would hand
+   the child to its own attachment profile (today `unconfined`). **[Unverified]**
+4. **`change_profile` to the tool profiles.** runc writes `exec <profile>` to the proc attribute file; under a confined runc that needs
+   `change_profile -> cs-...`. Without it the S2/S3 mechanism fails closed (every launch refused) once S1 is confined. **[Unverified]**
+5. **Signals.** The daemon and runc must be able to **send** signals to the confined containers (`signal (send) peer=cs-...`); the tool profiles
+   already allow receipt from `rootlesskit` and `runc` peers (**[Measured]**, §9 to §11). The labels change if S1 is confined, so **the tool profiles' peer
+   labels change too** and the stop canary must be re-run.
+6. **Mounts, pivot_root, the data-root, the runtime directory, the ACL'd socket, `/proc` and `/sys` as Docker uses them.** This is the bulk of
+   the authoring work. Nothing was learned about it in the spike beyond "it runs unconfined".
+7. **Network.** slirp4netns, the proxy sockets and the broker/reaper sockets. The nftables backstop (ADR-020 §18.1) is outside AppArmor.
+
+**What an S1 profile can add that DAC does not (honest bound).** uid 999 already owns only its own files, plus the ACL'd socket and what
+ADR-014/017 grant. A realistic S1 profile mostly (a) denies reads and writes of host paths outside the daemon's data-root and runtime
+directory, (b) denies mounts of non-approved host paths (bind-mount of `/home`, `/etc`), (c) restricts ptrace and signals to its own tree, and (d)
+bounds network families. Those are real and cheap to canary (§7). It will **not** make a runc or kernel escape harmless: a full-capability
+process inside the userns remains powerful, and an allow-everything-needed profile is broad by necessity. This is hardening of a contained
+daemon, not a second isolation boundary.
+
+## 4. The three candidates
+
+### S1-a: run the daemon as a **system** unit with `User=cybersentinel-runtime` and `AppArmorProfile=`
+
+- **Mechanism:** systemd applies the profile on exec of the service. Needs systemd built with AppArmor support (the distribution's is, **[Unverified]**).
+- **Against ADR-014:** it **reverses decision 2** (lingering user service) and invalidates the measured F-1/F-2 arrangement: socket path under
+  `/run/user/999`, the ACL drop-in (applied by a user unit's `ExecStartPost`), the user manager's cgroup delegation, linger, and the
+  reboot and restart evidence collected for them. Everything measured would need re-measuring.
+- **Blocker:** ADR-014 records that Docker does not support rootless `dockerd` as a system unit. Whether the unsupported part is a hard failure or only
+  an environment-setup problem (`XDG_RUNTIME_DIR`, cgroup delegation, PAM-less login) is **[Unverified]**; I would not assume the workaround exists.
+- **Cost/risk:** high (re-architecture plus the profile authoring in §3). **Verdict: not recommended** unless the owner wants the system-unit design for other reasons.
+
+### S1-a′ (new, proposed here): keep the user unit and apply the profile to its `ExecStart`
+
+- **Mechanism:** leave ADR-014's lingering user service as is; add a drop-in that starts the daemon through the same exec transition `cs-runc` already
+  proved: either systemd's `AppArmorProfile=` on the **user** unit, or an `aa-exec -p <profile> -- ...` wrapper in `ExecStart`. Both rely on the
+  kernel allowing an unconfined process to change its exec label to a loaded profile, which **[Measured]** works for an unprivileged container
+  process with no capabilities (research §9). Whether the user manager accepts `AppArmorProfile=`, and whether `aa-exec` is installed, is **[Unverified]**.
+- **Against ADR-014:** **no contradiction.** It adds a drop-in alongside the existing ACL drop-in (same class as the Phase 3 `daemon.json` edit:
+  small, root-installed, revertible); the user-service design, the socket, the ACLs and linger are unchanged. ADR-014 would only gain an amendment
+  recording the drop-in and its integrity entry.
+- **Cost/risk:** moderate. The mechanism is cheap to test; the profile authoring in §3 is where the cost sits (see §7 for splitting the two).
+- **Risks:** a profile that is too narrow breaks the daemon (fails closed: nothing runs, which is the safe direction); a profile that is too broad
+  gives little. A restart kills running containers (Q-16, **[Measured]**), so the test must not run beside real work.
+
+### S1-b: replace the distribution's `rootlesskit` profile with a root-owned **enforcing** one
+
+- **Mechanism:** the `rootlesskit` profile is attached by path, so the daemon inherits it; enforcing it confines `dockerd` and containerd as children.
+- **Against ADR-014:** no contradiction in service design.
+- **Problems:** (1) the profile is **package-managed**; replacing or editing it is a host-package conflict, and an upgrade can overwrite it
+  (**[Unverified]**; a local override include may exist, not checked). (2) `rootlesskit` and `slirp4netns` are separate profiles, so confining the
+  tree needs the inheritance in §3 point 3 either way. (3) It confines **every** rootlesskit user on the host, not only this account.
+  (4) It changes the profile label that the tool profiles name as a peer (§3 point 5).
+- **Verdict:** S1-a′ gives the same result with a profile this project owns. **Not recommended** over S1-a′.
+
+### S1-c: a dedicated VM or a different host class
+
+Two readings; both change the **argument**, not S1's label:
+
+- **c1, the runtime lives in a disposable VM (or microVM) per deployment or per execution.** A daemon compromise is contained by the VM boundary instead of an AppArmor profile.
+  S1 inside the VM may still be unconfined. This does not satisfy Q-AA-6 as written ("S1 confined"); it replaces the control. That is an **owner decision
+  and an ADR-018 revision** (the pivot ADR-018's amendment already says needs one: "does not weaken only if verified"), not something I can treat as equivalent.
+- **c2, a host class where rootful Docker with its native AppArmor attach is acceptable.** ADR-014 rejected rootful Docker because the daemon's reach is
+  equivalent to root on a shared workstation; inside a VM that rationale changes, which is exactly the c1 argument again.
+- **Product fit.** CyberSentinelAI is a local-first desktop app (AGENTS.md); requiring a VM per workstation is heavy and changes the install story. It fits a
+  server or "system mode" deployment better than the local MVP.
+- **Cost/risk:** the largest build and the largest documentation change (ADR-014, ADR-017, ADR-018, ADR-020 and the host-spike work all assume one host).
+  Its security argument is strongest, because it bounds the *consequence* of a runc or kernel escape, which an S1 profile does not.
+- **Verdict:** a legitimate long-term option, **not a thing to test on `wp0s-lab`**: the lab is already a VM, so a session there would measure nothing about c1.
+
+## 5. Comparison
+
+| | S1-a (system unit) | **S1-a′ (profile on the user unit)** | S1-b (enforce distro `rootlesskit`) | S1-c (VM / host class) |
+|---|---|---|---|---|
+| Contradicts ADR-014? | Yes (decision 2) | **No** | No | Reframes it (ADR-014, 017, 018, 020) |
+| Satisfies Q-AA-6 as written | If the profile works | **If the profile works** | If the profile works | **No**: replaces the control; needs owner decision |
+| Reuses measured design (F-1/F-2, ACLs, linger) | No, re-measure | **Yes** | Yes | Partly |
+| Reuses the mechanism already proven | No | **Yes (exec label transition)** | No | n/a |
+| Owns its profile | Yes | **Yes** | No (package-managed) | n/a |
+| Blast radius of the profile | One account | **One account** | Every rootlesskit user | n/a |
+| Bounds a runc/kernel escape | Weakly | Weakly | Weakly | **Strongest** |
+| Main risk | Docker may not run as a system unit | Profile authoring cost; user-manager support unverified | Package conflicts, host-wide effect | Product and install weight |
+| Verifiable on `wp0s-lab` | Yes, expensive | **Yes, cheap first stage** | Yes | **No** |
+
+## 6. Trade-offs against ADR-014 and Q-AA-6, in plain words
+
+- **ADR-014** is a measured design. Only S1-a′ and S1-b leave it intact, and S1-a′ does so with a profile the project owns.
+- **Q-AA-6** asks whether unconfined S1 is acceptable. Three honest answers exist, and the memo does not choose among them:
+  1. **Not acceptable** (current default): `real` stays blocked until S1 is confined. Then S1-a′ is the only candidate worth the cost.
+  2. **Acceptable with a stated compensating control** (for example c1): an explicit owner decision plus an ADR-018 revision that names the
+     control and how it is verified. This is not a silent weakening only if both are written down and approved.
+  3. **Acceptable as is:** not recommended. It would remove the only control between a daemon compromise and the host account's files.
+- An S1 profile will be **broad** (§3). If the owner chooses answer 1, the profile's honest description is "bounds a compromised daemon's file,
+  mount, ptrace and network reach", not "contains it". The ADR should say so in those words so that nobody later reads S1 confinement as isolation.
+
+## 7. Recommendation
+
+1. **No VM session for S1-a, S1-b or S1-c.** S1-a reverses ADR-014 for an unverified premise, S1-b has a host-wide blast radius, and S1-c cannot be measured on a VM.
+2. **S1-a′ is the only path worth a bounded test on `wp0s-lab`**, and only if the owner's answer to Q-AA-6 is "not acceptable" (answer 1 above).
+   If the owner prefers answer 2, the next step is a design memo on c1, not a session.
+3. **Split the test so the cheap part answers the open question first.**
+   - **Stage 1: mechanism only (one short session).** Install a minimal root-owned profile whose only effect is an `audit deny` on one canary path, plus the
+     allowances in §3 broad enough that the daemon runs (the daemon-start check is the test). Apply it through a drop-in on the existing user unit
+     (`AppArmorProfile=` first, `aa-exec` if the user manager refuses it). Pass criteria: `/proc/<pid>/attr/current` of `dockerd`, containerd, `rootlesskit` and runc reads
+     `<profile> (enforce)`; the daemon starts and the ACL set returns; a `cs-runc` S2 canary still passes (so §3 point 4 holds); `docker kill`/`stop` still work (§3 point 5);
+     a S1-side canary shows a denied operation by the daemon's own tree with one audit record (for example a bind-mount of a host path the profile denies, which
+     is refused by runc under the S1 profile) and a control that succeeds. Revert fully afterward (drop-in and profile removed, daemon restarted, baseline verified).
+   - **Stage 2: profile authoring (only if Stage 1 passes and the owner wants S1 as a hard gate).** Learn the real allow set in complain mode on the
+     spike workload, convert to enforce, re-run Stage 1's pass criteria and the F-3/F-4 paths. This is where the effort is, and where a second look at the "honest bound" in §3 is warranted before investing.
+4. **What Stage 1 would not prove:** that a *useful* S1 profile exists (Stage 2), behaviour across reboot or other versions, S3/S4 under S1, and anything about escapes.
+5. **Session cost.** The cap was two sessions and was extended to four by owner approval; Stage 1 is a fifth session and needs explicit approval, a fresh throwaway
+   key, and the same rules (local target, revert, `claude-spike` cleanup).
+
+## 8. Decisions this memo needs from the owner (none taken here)
+
+1. **Q-AA-6:** is an unconfined S1 acceptable for system mode, acceptable only with a named compensating control, or not acceptable?
+2. If "not acceptable": approve **Stage 1 of S1-a′** as a fifth, bounded session?
+3. If a compensating control is preferred: is c1 (VM boundary) the direction, so a separate design memo is written instead?
+4. Should a system-unit design (S1-a) be reconsidered **for reasons beyond AppArmor**? If not, it stays rejected.
+
+## 9. Limits of this memo
+
+- Docs only; no host was touched. Every **[Unverified]** line above is a hypothesis about systemd or AppArmor behaviour that I did not re-check against current
+  documentation in this session.
+- One host, one tuple. A different kernel, AppArmor, systemd or Docker may behave differently.
+- The "honest bound" in §3 is my judgement of what the profile can add, not a measurement.
+- Nothing here is an S1 result, and ADR-018 is not weakened by anything written here.
