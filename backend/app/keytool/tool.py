@@ -33,7 +33,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.creation_broker.canonical import ClosedModel
-from app.creation_broker.signing import RecordSigner, key_id, public_key_bytes
+from app.creation_broker.signing import (
+    RecordSigner,
+    RecordVerifier,
+    SignatureError,
+    SignedRecord,
+    key_id,
+    public_key_bytes,
+)
 
 KEYS = ("K1", "K2", "K3", "K4")
 ROTATION_DOMAIN = b"cybersentinel.key-rotation.v1\x00"
@@ -68,6 +75,7 @@ _EVENTS = {
     "pin": "signing_key_pinned",
     "rotate": "signing_key_rotated",
     "revoke": "signing_key_revoked",
+    "promote": "signing_key_rotated",
 }
 
 # One distinct exit code per refusal class (spec A.3).
@@ -89,6 +97,9 @@ EXIT_CODES = {
     "pin_exists": 23,
     "fingerprint_missing": 24,
     "already_revoked": 25,
+    "no_pending_key": 26,
+    "pin_missing": 27,
+    "statement_invalid": 28,
 }
 
 
@@ -641,6 +652,139 @@ class KeyTool:
             _canon(signed.model_dump()),
             mode=0o644, uid=lay.root_uid, gid=lay.root_gid, replace=False, host=self.host,
         )  # fmt: skip
+
+    def promote(self, key: str, fingerprint: str | None) -> KeyInfo:
+        """Make the pending key current. Requires the out-of-band fingerprint of the NEW key.
+
+        Order (each step is atomic and the whole verb can be re-run after a crash): pin files,
+        public record, private key, history. The old key is then revoked in the history, which
+        keeps it from ever being pinned again. Refuses before changing anything if a verifier
+        that pins the old key has no ``.next`` pin for the new one.
+        """
+        self._need_root()
+        key = self._key(key)
+        if not fingerprint:
+            raise _fail("fingerprint_missing", "the out-of-band fingerprint is required")
+        lay = self.layout
+        with _Dirs(self.layout, self.host, create=False) as dirs:
+            cur = self._load_pub(dirs, key, False)
+            if self._present(dirs, key, True):
+                new = self._load_pub(dirs, key, True)
+                old_id = cur.key_id
+                resumed = False
+            else:
+                found = self._rotation_old_id(dirs, key, cur)
+                if found is None:
+                    raise _fail("no_pending_key", f"{key} has no pending key")
+                new, old_id, resumed = cur, found, True
+            if not _HEX64.match(fingerprint) or not hmac.compare_digest(
+                fingerprint.encode("ascii"), new.key_id.encode("ascii")
+            ):
+                raise _fail("fingerprint_mismatch", "fingerprint does not match the new key")
+            if new.key_id in self._revoked_ids(dirs):
+                raise _fail("key_revoked", "a revoked key cannot be promoted")
+            if not resumed:
+                if key == "K3":
+                    self._verify_statement(dirs, cur, new)
+                self._require_next_pins(dirs, old_id, new)
+            self._move_pins(dirs, key, new)
+            keys_fd = dirs.root_dir(lay.keys, 0o755)
+            if not resumed:
+                os.rename(
+                    self._pub_name(key, True), self._pub_name(key, False),
+                    src_dir_fd=keys_fd, dst_dir_fd=keys_fd,
+                )  # fmt: skip
+                os.fsync(keys_fd)
+            self._move_private(dirs, key, new.mode)
+            entries = self._history(dirs)
+            if not any(
+                e.get("event") == "signing_key_revoked" and e.get("key_id") == old_id
+                for e in entries
+            ):
+                self._history_append(dirs, "revoke", key, old_id, f"superseded_by={new.key_id}")
+            if not any(
+                e.get("event") == "signing_key_rotated"
+                and e.get("key_id") == new.key_id
+                and str(e.get("detail", "")).startswith("promoted")
+                for e in entries
+            ):
+                self._history_append(dirs, "promote", key, new.key_id, f"promoted; old={old_id}")
+        self._audit("signing_key_promoted", key, key_id=new.key_id, old_key_id=old_id)
+        return KeyInfo(key, new.key_id, new.public_key, new.mode, False)
+
+    def _rotation_old_id(self, dirs: _Dirs, key: str, cur: KeyInfo) -> str | None:
+        """After a crash past the public-record swap: the old key id, from the rotate entry."""
+        for e in reversed(self._history(dirs)):
+            if e.get("event") == "signing_key_rotated" and e.get("key_id") == cur.key_id:
+                m = re.fullmatch(r"(?:pending|promoted); old=([0-9a-f]{64})", str(e.get("detail")))
+                if m and e.get("key") == key:
+                    return m.group(1)
+        return None
+
+    def _verify_statement(self, dirs: _Dirs, old: KeyInfo, new: KeyInfo) -> None:
+        keys_fd = dirs.root_dir(self.layout.keys, 0o755)
+        try:
+            raw = _read(
+                keys_fd, f"K3.rotation.{new.key_id}.json", uid=self.layout.root_uid, mode=0o644
+            )
+            stmt = RecordVerifier(base64.b64decode(old.public_key), ROTATION_DOMAIN).verify(
+                SignedRecord.model_validate_json(raw), KeyRotationStatement, "key_rotation"
+            )
+        except (ToolError, SignatureError, ValueError, OSError) as exc:
+            raise _fail("statement_invalid", "the K3 rotation statement does not verify") from exc
+        if (stmt.key, stmt.old_key_id, stmt.new_key_id, stmt.new_public_key) != (
+            "K3", old.key_id, new.key_id, new.public_key,
+        ):  # fmt: skip
+            raise _fail("statement_invalid", "the K3 rotation statement names other keys")
+
+    def _pin_ids(self, dirs: _Dirs, vfd: int, name: str) -> str | None:
+        if not _exists(vfd, name):
+            return None
+        try:
+            doc = json.loads(_read(vfd, name, uid=self.layout.root_uid, mode=0o644))
+        except ValueError as exc:
+            raise _fail("check_failed", f"pin {name} is unreadable") from exc
+        kid = doc.get("key_id") if isinstance(doc, dict) else None
+        return kid if isinstance(kid, str) else None
+
+    def _require_next_pins(self, dirs: _Dirs, old_id: str, new: KeyInfo) -> None:
+        lay = self.layout
+        key = new.key
+        pins_fd = dirs.optional_dir(lay.pins, 0o755)
+        if pins_fd is None:
+            return
+        for vname in sorted(os.listdir(pins_fd)):
+            vfd = dirs.root_dir(lay.pins / vname, 0o755)
+            if (
+                self._pin_ids(dirs, vfd, f"{key}.pub.json") == old_id
+                and self._pin_ids(dirs, vfd, f"{key}.next.pub.json") != new.key_id
+            ):
+                raise _fail("pin_missing", f"verifier {vname} has no pin for the new {key}")
+
+    def _move_pins(self, dirs: _Dirs, key: str, new: KeyInfo) -> None:
+        lay = self.layout
+        pins_fd = dirs.optional_dir(lay.pins, 0o755)
+        if pins_fd is None:
+            return
+        for vname in sorted(os.listdir(pins_fd)):
+            vfd = dirs.root_dir(lay.pins / vname, 0o755)
+            if self._pin_ids(dirs, vfd, f"{key}.next.pub.json") == new.key_id:
+                os.rename(f"{key}.next.pub.json", f"{key}.pub.json", src_dir_fd=vfd, dst_dir_fd=vfd)
+                os.fsync(vfd)
+
+    def _move_private(self, dirs: _Dirs, key: str, mode: str) -> None:
+        lay = self.layout
+        if mode == "a2":
+            fd = dirs.root_dir(lay.credentials, 0o700)
+            src, dst = f"{key}.next.cred", f"{key}.cred"
+        else:
+            fd = dirs.holder_dir(key, self._holder(key))
+            src, dst = f"{key}.next.key", f"{key}.key"
+        if _exists(fd, src):
+            os.rename(src, dst, src_dir_fd=fd, dst_dir_fd=fd)
+            os.fsync(fd)
+        elif not _exists(fd, dst):
+            raise _fail("key_absent", f"{key} has no private key to promote")
 
     def revoke(self, key: str) -> list[Path]:
         self._need_root()

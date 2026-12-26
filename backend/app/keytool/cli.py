@@ -106,6 +106,9 @@ def _parser() -> argparse.ArgumentParser:
     f.add_argument("--pending", action="store_true")
     r = sub.add_parser("rotate")
     r.add_argument("--key", required=True, choices=KEYS)
+    q = sub.add_parser("promote")
+    q.add_argument("--key", required=True, choices=KEYS)
+    q.add_argument("--fingerprint", default=None)
     v = sub.add_parser("revoke")
     v.add_argument("--key", required=True, choices=KEYS)
     sub.add_parser("check")
@@ -146,6 +149,9 @@ def main(
         elif args.verb == "rotate":
             i = tool.rotate(args.key)
             print(f"pending key_id={i.key_id}\npublic_key={i.public_key}", file=out)
+        elif args.verb == "promote":
+            i = tool.promote(args.key, args.fingerprint)
+            print(f"{i.key} promoted\nkey_id={i.key_id}", file=out)
         elif args.verb == "revoke":
             for path in tool.revoke(args.key):
                 print(f"removed pin {path}", file=out)

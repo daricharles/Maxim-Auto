@@ -23,6 +23,7 @@ from app.keytool.tool import (
     KeyTool,
     Layout,
     ToolError,
+    _Dirs,
 )
 
 
@@ -656,3 +657,235 @@ def test_wrapper_script_is_executable_and_isolated() -> None:
     text = script.read_text()
     assert os.access(script, os.X_OK)
     assert "-I" in text and "set -eu" in text and "eval" not in text
+
+
+# -- promote (T1.5) -----------------------------------------------------------------------------
+
+
+def staged(tool: KeyTool, key: str = "K1", mode: str = "a1") -> tuple[str, str]:
+    """A current key pinned by two verifiers, a pending key pinned beside it by both."""
+    old = tool.generate(key, mode)  # type: ignore[arg-type]
+    for v in ("broker", "creator"):
+        tool.pin_file(key, v, old.key_id)
+    new = tool.rotate(key)
+    for v in ("broker", "creator"):
+        tool.pin_file(key, v, new.key_id, pending=True)
+    return old.key_id, new.key_id
+
+
+def pinned(layout: Layout, verifier: str, name: str) -> str | None:
+    f = layout.pins / verifier / name
+    return json.loads(f.read_text())["key_id"] if f.exists() else None
+
+
+@pytest.mark.parametrize(("key", "mode"), [("K1", "a1"), ("K2", "a1"), ("K3", "a2"), ("K4", "a2")])
+def test_promote_swaps_pins_record_and_private_key(env: Env, key: str, mode: str) -> None:
+    tool, _, layout = env
+    old_id, new_id = staged(tool, key, mode)
+    info = tool.promote(key, new_id)
+    assert info.key_id == new_id and not info.pending
+    assert tool.show(key).key_id == new_id
+    with refuses("key_absent"):
+        tool.show(key, pending=True)
+    for v in ("broker", "creator"):
+        assert pinned(layout, v, f"{key}.pub.json") == new_id
+        assert pinned(layout, v, f"{key}.next.pub.json") is None
+    assert not list(layout.credentials.glob("*.next.*")) and not list(
+        layout.etc.rglob("*.next.key")
+    )
+    assert tool.check() == []
+    events = [json.loads(x) for x in (layout.keys / "history.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events[-2:]] == ["signing_key_revoked", "signing_key_rotated"]
+    assert events[-2]["key_id"] == old_id and events[-1]["key_id"] == new_id
+    assert tool.host.audit_log[-1][0] == "signing_key_promoted"  # type: ignore[attr-defined]
+
+
+def test_promote_the_old_key_can_never_be_pinned_again(env: Env) -> None:
+    tool, _, _ = env
+    old_id, new_id = staged(tool)
+    tool.promote("K1", new_id)
+    # the old record is gone, so pinning it by fingerprint finds a different key
+    with refuses("fingerprint_mismatch"):
+        tool.pin_file("K1", "late", old_id)
+
+
+def test_promote_needs_the_new_keys_out_of_band_fingerprint(env: Env) -> None:
+    tool, _, layout = env
+    old_id, new_id = staged(tool)
+    before = tree_bytes(layout.etc)
+    with refuses("fingerprint_missing"):
+        tool.promote("K1", None)
+    with refuses("fingerprint_mismatch"):
+        tool.promote("K1", old_id)  # the OLD fingerprint is not accepted
+    with refuses("fingerprint_mismatch"):
+        tool.promote("K1", "0" * 64)
+    with refuses("fingerprint_mismatch"):
+        tool.promote("K1", new_id.upper())
+    assert tree_bytes(layout.etc) == before
+
+
+def test_promote_without_a_pending_key_or_a_key(env: Env) -> None:
+    tool, _, _ = env
+    with refuses("key_absent"):
+        tool.promote("K1", "0" * 64)
+    info = tool.generate("K1", "a1")
+    with refuses("no_pending_key"):
+        tool.promote("K1", info.key_id)  # promoting the current key is not a rotation
+
+
+def test_promote_refuses_when_a_verifier_lacks_the_next_pin(env: Env) -> None:
+    tool, _, layout = env
+    old_id, new_id = staged(tool)
+    (layout.pins / "creator" / "K1.next.pub.json").unlink()
+    before = tree_bytes(layout.etc)
+    with refuses("pin_missing"):
+        tool.promote("K1", new_id)
+    assert tree_bytes(layout.etc) == before  # nothing at all was changed
+    assert tool.show("K1").key_id == old_id
+
+
+def test_promote_refuses_a_next_pin_for_another_key(env: Env) -> None:
+    tool, _, layout = env
+    _, new_id = staged(tool)
+    f = layout.pins / "broker" / "K1.next.pub.json"
+    doc = json.loads(f.read_text())
+    doc["key_id"] = "1" * 64
+    f.write_text(json.dumps(doc))
+    os.chmod(f, 0o644)
+    with refuses("pin_missing"):
+        tool.promote("K1", new_id)
+
+
+def test_promote_with_no_verifier_pinning_the_old_key_still_works(env: Env) -> None:
+    tool, _, _ = env
+    tool.generate("K1", "a1")
+    new = tool.rotate("K1")
+    assert tool.promote("K1", new.key_id).key_id == new.key_id
+
+
+def test_promote_k3_verifies_the_rotation_statement(env: Env) -> None:
+    tool, _, layout = env
+    _, new_id = staged(tool, "K3", "a2")
+    stmt = layout.keys / f"K3.rotation.{new_id}.json"
+    good = stmt.read_bytes()
+    before = tree_bytes(layout.etc)
+    stmt.unlink()
+    with refuses("statement_invalid"):
+        tool.promote("K3", new_id)  # missing
+    bad = json.loads(good)
+    bad["signature"] = base64.b64encode(bytes(64)).decode()
+    stmt.write_text(json.dumps(bad))
+    os.chmod(stmt, 0o644)
+    with refuses("statement_invalid"):
+        tool.promote("K3", new_id)  # forged
+    stmt.write_text("{not json")
+    os.chmod(stmt, 0o644)
+    with refuses("statement_invalid"):
+        tool.promote("K3", new_id)
+    stmt.write_bytes(good)
+    os.chmod(stmt, 0o644)
+    assert tree_bytes(layout.etc) == before
+    assert tool.promote("K3", new_id).key_id == new_id
+
+
+def test_promote_k3_rejects_a_statement_signed_by_another_key(env: Env) -> None:
+    tool, _, layout = env
+    _, new_id = staged(tool, "K3", "a2")
+    # a second K3-shaped statement made by K1 (a different key) under the same domain
+    other = tool.generate("K1", "a1")
+    assert other.key_id != new_id
+    stmt = layout.keys / f"K3.rotation.{new_id}.json"
+    stmt.unlink()
+    from app.creation_broker.signing import RecordSigner
+
+    raw = (layout.holder_dir("K1") / "K1.key").read_bytes()
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    signer = RecordSigner(Ed25519PrivateKey.from_private_bytes(raw), ROTATION_DOMAIN)
+    new = tool.show("K3", pending=True)
+    old = tool.show("K3")
+    forged = signer.sign(
+        KeyRotationStatement(
+            key="K3", old_key_id=old.key_id, new_key_id=new.key_id,
+            new_public_key=new.public_key, at="2026-12-26T00:00:00Z",
+        )
+    )  # fmt: skip
+    stmt.write_text(json.dumps(forged.model_dump()))
+    os.chmod(stmt, 0o644)
+    with refuses("statement_invalid"):
+        tool.promote("K3", new_id)
+
+
+def test_promote_refuses_a_revoked_pending_key(env: Env) -> None:
+    tool, _, layout = env
+    _, new_id = staged(tool)
+    with _Dirs(layout, tool.host, create=False) as dirs:  # as if an operator had revoked it
+        tool._history_append(dirs, "revoke", "K1", new_id)
+    with refuses("key_revoked"):
+        tool.promote("K1", new_id)
+
+
+class Crash(Exception):
+    pass
+
+
+# crash points: 2 pins, the record, the private key, 2 history lines
+@pytest.mark.parametrize("fail_at", [1, 2, 3, 4, 5, 6])
+def test_promote_is_resumable_after_a_crash_at_any_rename_or_append(
+    env: Env, monkeypatch: pytest.MonkeyPatch, fail_at: int
+) -> None:
+    tool, _, layout = env
+    old_id, new_id = staged(tool)
+    real_rename, real_append = os.rename, KeyTool._history_append
+    count = {"n": 0}
+
+    def tick() -> None:
+        count["n"] += 1
+        if count["n"] == fail_at:
+            raise Crash
+
+    def rename(*a: object, **k: object) -> None:
+        tick()
+        real_rename(*a, **k)  # type: ignore[arg-type]
+
+    def append(self: KeyTool, *a: object, **k: object) -> None:
+        tick()
+        real_append(self, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(KeyTool, "_history_append", append)
+    with pytest.raises(Crash):
+        tool.promote("K1", new_id)
+    monkeypatch.undo()
+    # re-running with the same fingerprint finishes exactly the remaining steps
+    info = tool.promote("K1", new_id)
+    assert info.key_id == new_id and tool.show("K1").key_id == new_id
+    assert tool.check() == []
+    events = [json.loads(x) for x in (layout.keys / "history.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events].count("signing_key_revoked") == 1
+    assert sum(1 for e in events if str(e["detail"]).startswith("promoted")) == 1
+    for v in ("broker", "creator"):
+        assert pinned(layout, v, "K1.pub.json") == new_id
+    assert old_id not in (layout.keys / "K1.pub.json").read_text()
+
+
+def test_promote_twice_is_refused_cleanly_after_completion(env: Env) -> None:
+    tool, _, layout = env
+    _, new_id = staged(tool)
+    tool.promote("K1", new_id)
+    before = tree_bytes(layout.etc)
+    tool.promote("K1", new_id)  # a completed promote is a no-op re-run (idempotent)
+    assert tree_bytes(layout.etc) == before
+
+
+def test_cli_promote(env: Env) -> None:
+    tool, _, _ = env
+    _, new_id = staged(tool)
+    assert run(env, "promote", "--key", "K1")[0] == EXIT_CODES["fingerprint_missing"]
+    assert (
+        run(env, "promote", "--key", "K1", "--fingerprint", "0" * 64)[0]
+        == EXIT_CODES["fingerprint_mismatch"]
+    )
+    code, out, _ = run(env, "promote", "--key", "K1", "--fingerprint", new_id)
+    assert code == 0 and f"key_id={new_id}" in out
+    assert run(env, "check")[0] == 0
