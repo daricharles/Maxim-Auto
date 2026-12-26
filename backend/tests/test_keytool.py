@@ -344,7 +344,7 @@ def test_pending_key_is_pinned_beside_the_current_pin(env: Env) -> None:
     assert tool.check() == []
 
 
-def test_pin_domains_subset_and_unspecified(env: Env) -> None:
+def test_pin_domains_subset_and_unspecified(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     tool, _, _ = env
     k3 = tool.generate("K3", "a1")
     fwd = ["cybersentinel.reaper-forwarder-authz.v1", "cybersentinel.reaper-intent-snapshot.v1"]
@@ -353,8 +353,12 @@ def test_pin_domains_subset_and_unspecified(env: Env) -> None:
     with refuses("bad_args"):
         tool.pin_file("K3", "other", k3.key_id, domains=["cybersentinel.creation-broker.v1"])
     k4 = tool.generate("K4", "a1")
+    assert json.loads(tool.pin_file("K4", "broker", k4.key_id).read_text())["domains"] == [
+        "cybersentinel.phase-ack.v1"
+    ]
+    monkeypatch.setitem(KEY_DOMAINS, "K4", ())  # a key with no specified domain cannot be pinned
     with refuses("domains_unspecified"):
-        tool.pin_file("K4", "broker", k4.key_id)
+        tool.pin_file("K4", "other", k4.key_id)
 
 
 def test_bad_verifier_name(env: Env) -> None:

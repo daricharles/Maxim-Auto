@@ -40,17 +40,17 @@ ROTATION_DOMAIN = b"cybersentinel.key-rotation.v1\x00"
 Mode = Literal["a1", "a2"]
 
 # Domains each key may sign in (what a pin file may list). K4 and K2's phase-switch domain are
-# "named when specified" (ADR-019 B.4): until then K4 cannot be pinned.
+# finalized for K2 and K4 with backlog item B; a key with no domain cannot be pinned.
 KEY_DOMAINS: dict[str, tuple[str, ...]] = {
     "K1": ("cybersentinel.creation-broker.v1",),
-    "K2": ("cybersentinel.creation-broker.v1",),
+    "K2": ("cybersentinel.creation-broker.v1", "cybersentinel.phase-request.v1"),
     "K3": (
         "cybersentinel.reaper.v1",
         "cybersentinel.reaper-forwarder-authz.v1",
         "cybersentinel.reaper-intent-snapshot.v1",
         "cybersentinel.reaper-no-assessment.v1",
     ),
-    "K4": (),
+    "K4": ("cybersentinel.phase-ack.v1",),
 }
 HOLDER_ACCOUNTS = {
     "K1": "cybersentinel",
