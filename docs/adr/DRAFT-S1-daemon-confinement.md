@@ -1,7 +1,7 @@
 # DRAFT: S1 (rootless daemon) confinement, comparison memo
 
-**Status:** Draft for owner review. **Documentation only.** Nothing here is implemented, configured or tested. No VM session is
-requested by this memo; one is recommended for owner approval in §7. `real` stays denied; every required-control flag stays `False`.
+**Status:** Draft for owner review. **Documentation only.** Nothing here is implemented. §1 to §9 were written before any test; **§10 records the
+Stage 1 session (2026-12-26)** and supersedes the predictions in §3 and §7 where they differ. `real` stays denied; every required-control flag stays `False`.
 
 **Related:** ADR-018 (§3A, Q-AA-6, last amendment), ADR-014 (decision 2, amendments), ADR-017, ADR-020 §19,
 `docs/adr/RESEARCH-AppArmor-rootless-attach.md` §3 (S1-a, S1-b) and §8 to §11.
@@ -168,3 +168,74 @@ Two readings; both change the **argument**, not S1's label:
 - One host, one tuple. A different kernel, AppArmor, systemd or Docker may behave differently.
 - The "honest bound" in §3 is my judgement of what the profile can add, not a measurement.
 - Nothing here is an S1 result, and ADR-018 is not weakened by anything written here.
+
+---
+
+## 10. Stage 1 results (2026-12-26, session 5 of the research series, approved by the owner)
+
+Run on `wp0s-lab` (same boot id as every earlier session) with a fresh throwaway key and `claude-spike`, mechanism only, fully reverted.
+Approved changes: a drop-in `20-s1.conf` (`[Service] AppArmorProfile=cs-s1-canary-v1`) on the lingering **user** unit `docker.service`,
+four temporary profiles, the Phase 3 runtime registration of the `cs-runc` wrapper in `daemon.json`, and several daemon restarts. Test
+containers ran as the creator account with the production restrictions. **The profile was a deliberately broad fixture** (all of the
+rules in §3 plus `/** rwlkmix`, `/ r`, and audited denies on one test path); it is not an authored S1 profile and proves nothing about
+one.
+
+| # | Result |
+|---|---|
+| 10.1 | **The user manager accepts `AppArmorProfile=`.** `systemctl --user show docker` reported it; no `aa-exec` wrapper was needed. `aa-exec` exists on the host but was not used. ADR-014's user-service design is untouched: the drop-in sat beside `10-acl.conf` |
+| 10.2 | **First start failed, and the failure was my fixture.** `slirp4netns` was denied `open` on `/`: the rule `/** ...` does not match the root directory itself. After adding `/ r,` the daemon started and the ACL set (creator and forwarder) was re-applied by the existing drop-in |
+| 10.3 | **The daemon tree is confined, but the label is a stack, not `(enforce)`.** `dockerd`, containerd and `rootlesskit` read `cs-s1-canary-v1//&rootlesskit (mixed)`, and `slirp4netns` reads `cs-s1-canary-v1//&slirp4netns (mixed)`. The kernel logged `change_profile unprivileged unconfined converted to stacking`: a transition from `unconfined` is stacked with the binary's own attached profile (the distribution's unconfined-flag `rootlesskit`). The S1 profile does enforce (10.2 and 10.5), but **a check for the exact string `<profile> (enforce)` cannot pass for S1** |
+| 10.4 | **S1-side canary, first design: failed to catch anything (my error).** File denies on a host path produced no record when the path was bind-mounted, because the bind mount is mediated by a **mount** rule, not by file reads. Adding an `audit deny mount options=(bind,rbind) <path> -> /**,` rule fixed it |
+| 10.5 | **S1-side canary, second design: passed.** With the mount deny, `docker run -v /srv/cs-s1-denied:/d` failed at `error mounting ... permission denied` (exit 126) and the kernel logged one `apparmor="DENIED" operation="mount" profile="cs-s1-canary-v1"` record; the control path mounted and read normally. The denial came from **runc running under the S1 profile** |
+| 10.6 | **S2 under a confined S1: FAILED.** With `cs-runc` and an S2 profile, both the canary and the control failed with `exec /bin/sh: operation not permitted`. The kernel logged `apparmor="DENIED" operation="exec" info="no new privs" target="cs-canary-v1"` (and once per stacked component, including `runc`). Matching the tool profile's denies to the S1 profile's did **not** change this, so my first hypothesis (a rules-subset test) was wrong |
+| 10.7 | **Inference (not separately proven): a confined process cannot change to a different confined profile under `no-new-privileges`.** NNP is mandatory for these containers (ADR-018) and runc sets it before the exec that applies the profile. When the pre-exec label contained only unconfined components (every earlier session), the transition passed. The next result is consistent with this: removing S1 confinement from `runc` removed the failure |
+| 10.8 | **Remedy tested once: `/usr/bin/runc Ux,` in the S1 profile.** The S2 canary then passed through Docker: label `cs-canary-v1//&unconfined (enforce)`, denied write `Permission denied`, one `mknod` audit record, the control (`cs-canary-control-v1//&unconfined (enforce)`) allowed the write, no kernel WARN/BUG lines. `docker kill` (forwarder account) and `docker stop -t 4` (creator account, on a container ignoring SIGTERM) both worked with no signal denials |
+| 10.9 | **But the S1 mount canary stopped working.** With `runc` exec'd `Ux`, the same denied bind mount **succeeded**, because the process doing the mount is no longer under the S1 profile. A second attempt through a `dockerd`-side bind volume of the denied path also succeeded and left no record. **With the carve-out, this session demonstrated no S1-side denial at all** |
+| 10.10 | **Signals.** Because `signal,` was allowed in the S1 profile and the stacked label still contains `rootlesskit`, the tool profiles' existing `peer=rootlesskit` rule matched and no signal denial occurred. A narrower S1 profile, or one without the `rootlesskit` component, would change the peer label (§3 point 5) |
+
+**Against the approved Stage 1 criteria.**
+
+| Criterion | Result |
+|---|---|
+| Daemon tree reads `(enforce)` | **Not as written:** `(mixed)` stacks (10.3). Enforcement itself was shown (10.2, 10.5) |
+| `cs-runc` S2 canary still passes | **Only with the `runc` carve-out** (10.6, 10.8) |
+| `docker kill` and `stop` work | Passed, with the carve-out (10.8) |
+| An S1-side denial leaves one audit record | **Passed without the carve-out** (10.5); **not demonstrated with it** (10.9) |
+| Full revert | Done; see below |
+
+**What this settles.**
+
+- **The mechanism exists** (10.1 to 10.3, 10.5): a lingering user unit can be confined by a root-owned profile through the same transition the S2/S3
+  mechanism uses, with no change to ADR-014.
+- **It conflicts with S2/S3 under `no-new-privileges`** (10.6, 10.7). The two requirements that each worked alone **cannot be met together with
+  the prototype designs**: a confined S1 that includes `runc`, and containers that change to a tool profile at exec under NNP.
+- **The carve-out that reconciles them removes the control that was demonstrated** (10.8, 10.9). It leaves `dockerd`, containerd, the shims,
+  `rootlesskit` and `slirp4netns` confined and `runc` outside the S1 profile, but this session did **not** show any denial that the remaining
+  confined parts would produce. So the carve-out version is **unmeasured as an S1 control**, not a pass.
+- **Stage 1 therefore does not give an accepted S1 result.** Q-AA-6 stays "not acceptable" (owner decision), `real` stays denied, and
+  ADR-018 is not weakened.
+
+**Verification string.** If this path is pursued, ADR-018's check must accept the **stacked** forms recorded here (`<tool>//&unconfined (enforce)`
+for S2, `<s1>//&rootlesskit (mixed)` for S1) as exact, host-measured strings per host, or avoid the stack. A check that accepts "any string containing
+`(enforce)`" would be too weak and is not proposed.
+
+**Options that follow (for the owner; none started).**
+
+1. **Stage 2 on the carve-out design:** author a real S1 profile with `runc` carved out, and find a daemon-side denial that holds without runc (for example the
+   daemon's own writes outside its data root). Question to answer first: *what does a confined `dockerd` and containerd, with an unconfined runc, still bound?*
+   (The honest bound in §3 gets smaller, because runc performs the mounts and the container setup.)
+2. **S1-c (VM boundary).** The owner deferred it unless Stage 1 fails. Stage 1 did not cleanly pass, so it is now a live option and the reason for it is recorded here: the
+   NNP interaction means a confined S1 and the S2/S3 attach mechanism need a carve-out that weakens what S1 confinement was meant to show.
+3. **Look for a way around the NNP check** that does not weaken NNP, for example making the S1 profile and the tool profile the *same stack members*, or applying the
+   tool profile before the NNP prctl. Unmeasured and, for the second, outside what runc exposes; I would not assume it exists.
+
+**Not tested.** A real S1 profile; the daemon's own denials with the carve-out; build containers and sidecars; reboot; persistence of the drop-in across daemon
+restarts (the revert restarted the daemon, but no confined container was kept across it); any other kernel, AppArmor, systemd or Docker version.
+
+**Cleanup.** `20-s1.conf` removed, `daemon.json` restored (sha256 `9b03171a...6b4`, the original), and `10-acl.conf` and `docker.service` match their
+original hashes. The daemon was restarted and is active; `dockerd`, containerd and `rootlesskit` read `rootlesskit (unconfined)` and `slirp4netns`
+reads `slirp4netns (unconfined)` again; the socket ACLs are back; the runtime list is `runc` only. All four profiles were unloaded and removed, the
+wrapper directory, the `/srv` fixture directories, the backup directory and my `/tmp` scripts were removed, and the test containers and volumes
+were removed. Verified: no `cs-` profiles in the kernel list or `/etc/apparmor.d`, no containers or volumes, networks `bridge`, `host`, `none`,
+images `busybox`, `hello-world` and `python` present, same boot id. The private key and helper files were deleted after this section was written.
+**For you:** remove `claude-spike` and `/etc/sudoers.d/claude-spike`.
