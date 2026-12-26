@@ -1,9 +1,13 @@
 # DRAFT: backlog specifications (`cybersentinel-keys`, phase switch, K3 forwarder signing domain)
 
-**Status:** Draft specifications for owner review. **Documentation only.** Nothing here is implemented, installed or tested. No code, migration, control
+**Status:** Draft specifications; **owner decisions 6 to 10 of 2026-12-26 are applied below** (marked **[Decided]**). Other proposals still await review. **Documentation only.** Nothing here is implemented, installed or tested. No code, migration, control
 flag or `MockExecutionAdapter` change; **`real` stays denied** and every required-control flag stays `False`. These specs close the "unspecified" items
 that ADR-019 Part B (B.3, B.4), ADR-017 §2.3 and §7, and ADR-020 §18.1 left open. Specifying them is not permission to build them: ADR-020 §18 still says
 not to start broker, reaper or egress implementation.
+
+**Owner decisions recorded (2026-12-26):** K3 forwarder domains accepted (C.2); the phase-switch no-assessment attestation uses its own domain (B.5, C.2); the
+relaxed state is limited to a provisional 900 s, root-configured, never beyond the authorized window (B.6); the key tool is `scripts/cybersentinel-keys` plus a backend library
+module (A.2); backlog order is **C, then A, then B** (D). Amendments to ADR-018 and ADR-020 record the same decisions.
 
 **Evidence tags.** **[Measured]** = observed on `wp0s-lab`. **[Recorded]** = stated in a project ADR or in the code I read. **[Unverified]** = depends on a
 tool or behaviour I have not checked on a target host (notably `systemd-creds`, TPM2, and `nft` details beyond the one measured rule). **[Proposed]** = a
@@ -26,7 +30,7 @@ different service account. It replaces ADR-017 §7's `reaper init`. It does **no
 ### A.2 Identity and placement **[Proposed]**
 
 - Runs **only as root** (`geteuid() == 0`, else refuse). Not a service, no listener, no daemon; an operator or installer runs it by hand.
-- Entry point `scripts/cybersentinel-keys`, with the logic in a small library module under the backend (alongside `creation_broker` and `reaper`) so it
+- **[Decided]** Entry point `scripts/cybersentinel-keys`, with the logic in a small library module under the backend (alongside `creation_broker` and `reaper`) so it
   can be tested host-free. Only the CLI wrapper touches real directories.
 - Dependency: `cryptography` (already declared, `>=46.0.0,<47.0.0`). **No new dependency.**
 
@@ -135,12 +139,12 @@ All use the existing format: `domain + kind + 0x00 + canonical payload`, Ed25519
 
 | Message | Signed by | Domain **[Proposed]** | Payload |
 |---|---|---|---|
-| Phase request | K2 | `cybersentinel.phase-request.v1\x00` | `{installation_id, daemon_id, execution_id, phase, nonce (128-bit), issued_boot_id, expires_boot_ns (≤ 30 s), request_seq}` |
-| No-assessment attestation | K3 | the existing `cybersentinel.reaper.v1\x00`, with a new `kind` | `{installation_id, ledger_epoch, daemon_id, assessment_resources_registered: 0, attestation_seq, issued_boot_id, expires_boot_ns (≤ 30 s), ledger_head_hash}` |
-| Acknowledgement | K4 | `cybersentinel.phase-ack.v1\x00` | `{request_nonce, phase_applied, applied_boot_ns, table_digest}` |
+| Phase request | K2 | `cybersentinel.phase-request.v1\x00` (proposed) | `{installation_id, daemon_id, execution_id, phase, nonce (128-bit), issued_boot_id, expires_boot_ns (≤ 30 s), request_seq}` |
+| No-assessment attestation | K3 | **[Decided]** `cybersentinel.reaper-no-assessment.v1\x00` (its own domain; `cybersentinel.reaper.v1\x00` is not reused) | `{installation_id, ledger_epoch, daemon_id, assessment_resources_registered: 0, attestation_seq, issued_boot_id, expires_boot_ns (≤ 30 s), ledger_head_hash}` |
+| Acknowledgement | K4 | `cybersentinel.phase-ack.v1\x00` (proposed) | `{request_nonce, phase_applied, applied_boot_ns, table_digest}` |
 
-Reusing `cybersentinel.reaper.v1` with a new `kind` is an **[Owner decision needed]** (alternative: a separate domain, as in §C, which is cleaner for the
-same reason); it must not allow the attestation to be replayed as any other kind.
+**[Decided]** The attestation is **not** carried under `cybersentinel.reaper.v1`: a separate domain means a verifier that knows only one domain can never be tricked into accepting
+the other, even if `kind` handling has a bug. The phase request and acknowledgement domains remain proposals.
 
 ### B.6 Freshness, replay, state
 
@@ -148,8 +152,9 @@ same reason); it must not allow the attestation to be replayed as any other kind
   (as the forwarder does), so anything captured earlier has expired.
 - A nonce replay cache in memory; `request_seq` must increase per installation; a reused nonce, an old sequence or a different `execution_id` is refused.
 - It keeps the **last applied phase** and the table digest in memory and re-reads the real `nft` state before acting; the real state wins, not its memory.
-- **Relaxed state is time-bounded:** a maximum duration after which the component restores deny-all by itself. (The duration is an **[Owner decision needed]**; it
-  must be shorter than the authorized execution window and must not extend it, per ADR-020 §6.6.)
+- **[Decided] Relaxed state is time-bounded:** a **provisional maximum of 15 minutes (900 s)**, set by the **root-owned service's own configuration** (not by the broker, the
+  backend or any message), after which the component restores deny-all by itself. It **never exceeds the authorized execution window** and never extends it (ADR-020 §6.6, §6.8);
+  where the window is shorter, the shorter value wins. The value is provisional and is revisited after a build-phase measurement on a disposable host.
 
 ### B.7 Lifecycle contract with the broker and reaper
 
@@ -193,14 +198,14 @@ forwarder, which authorizes destructive `kill` and `remove`). ADR-019 D-4 keeps 
 (`SIGNING_DOMAIN = b"cybersentinel.reaper.v1\x00"`). The **authorization domain is "named when the forwarder is specified"**, and the forwarder is not
 written. This section names it.
 
-### C.2 Proposed domains **[Proposed; Owner decision needed]**
+### C.2 Domains **[Decided: the four K3 domains below]**
 
 | Context | Domain | Verifier |
 |---|---|---|
 | Cleanup attestation (exists) | `cybersentinel.reaper.v1\x00` | Backend |
-| Forwarder destructive authorization | **`cybersentinel.reaper-forwarder-authz.v1\x00`** | Forwarder |
-| Forwarder intent snapshot | **`cybersentinel.reaper-intent-snapshot.v1\x00`** | Forwarder |
-| Phase-switch no-assessment attestation (B.5) | `cybersentinel.reaper.v1\x00` with a new `kind`, **or** **`cybersentinel.reaper-no-assessment.v1\x00`** | Phase-switch component |
+| Forwarder destructive authorization | `cybersentinel.reaper-forwarder-authz.v1\x00` **[Decided]** | Forwarder |
+| Forwarder intent snapshot | `cybersentinel.reaper-intent-snapshot.v1\x00` **[Decided]** | Forwarder |
+| Phase-switch no-assessment attestation (B.5) | `cybersentinel.reaper-no-assessment.v1\x00` **[Decided]** | Phase-switch component |
 
 Rationale for separate domains over separate `kind`s: a verifier that only knows one domain cannot be tricked into accepting a message from another, even if
 a bug in `kind` handling exists. The cost is one more constant and one more `RecordSigner`/verifier instance per context. The format (domain, kind, 0x00,
@@ -241,22 +246,21 @@ existing `ClosedModel` rules).
 
 ### C.8 Open
 
-The final domain strings (the owner may prefer different names); whether the phase-switch attestation shares `cybersentinel.reaper.v1` (B.5); and the
-forwarder's own specification, which is still **not written** and is a prerequisite for implementing C.
+The forwarder's own specification, which is still **not written** and is a prerequisite for implementing C.
 
 ---
 
-## D. Decisions needed from the owner (none taken here)
+## D. Decisions (owner, 2026-12-26) and the backlog order
 
-1. Approve the three specs as the basis for later implementation planning (not implementation)?
-2. **C.2:** accept the proposed domain names, or give different ones?
-3. **B.5:** the phase-switch no-assessment attestation: reuse `cybersentinel.reaper.v1` with a new kind, or a separate domain (recommended)?
-4. **B.6:** the maximum relaxed duration for the build phase, and who sets it.
-5. **A.2:** the entry point under `scripts/` plus a backend library module: acceptable?
-6. Order of the backlog: I would specify and then build **C**, then **A**, then **B**, because C is host-free and has code to extend, A needs a disposable host
-   only for `systemd-creds`, and B needs the most host work. Is that the order you want?
+1. **Specs approved as the basis for later implementation planning, not implementation.** ADR-020 §18 still says not to start broker, reaper or egress implementation.
+2. **C.2 domain names: accepted** (forwarder authorization, intent snapshot).
+3. **B.5: the no-assessment attestation uses its own domain, `cybersentinel.reaper-no-assessment.v1\x00`.**
+4. **B.6: provisional 900 s maximum relaxed duration**, root-configured in the phase-switch service, never exceeding the authorized execution window.
+5. **A.2: `scripts/cybersentinel-keys` plus a backend library module,** for host-free tests.
+6. **Backlog order: C (K3 forwarder signing domains), then A (`cybersentinel-keys`), then B (phase switch).** C is host-free and extends existing code; A needs a disposable host
+   only for `systemd-creds`; B needs the most host work. The forwarder's own specification (a prerequisite for implementing C) is **still unwritten** and is the next
+   documentation item before C can start.
 
 ## E. Limits
 
-Docs only; no host was touched. `systemd-creds`, TPM2 and `nft` behavior beyond the one measured `skuid` rule are unverified. The domains, file paths, durations
-and verbs are proposals. Nothing here changes a control flag or enables `real`.
+Docs only; no host was touched. `systemd-creds`, TPM2 and `nft` behavior beyond the one measured `skuid` rule are unverified. Decisions 6 to 10 are recorded above; the remaining domains, file paths and verbs are proposals. Nothing here changes a control flag or enables `real`.

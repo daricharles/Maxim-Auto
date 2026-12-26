@@ -1,6 +1,7 @@
 # DRAFT: S1-c revision notes for ADR-018 and ADR-020
 
-**Status:** Draft **proposed text** for owner review. **Documentation only.** Nothing below has been applied to ADR-018, ADR-020 or any other ADR.
+**Status:** Draft record. **Documentation only.** On 2026-12-26 the owner approved applying §1 and §2 as dated amendments; they were applied as such to ADR-018 and
+ADR-020 (the amendments are authoritative where they differ from this draft). Decisions in §4 are recorded there.
 No code, migration, control flag or `MockExecutionAdapter` change. **`real` stays denied** until the controls this text defines exist and are
 qualified; every required-control flag stays `False`.
 
@@ -169,13 +170,13 @@ remain deterministic code and are untouched by any host-class value.
 - **ADR-019:** signing keys stay on the host and never enter a guest; `DRAFT-S1c-backlog-specs.md` §A and §C extend Part B.
 - **`DRAFT-S1-daemon-confinement.md` and `DRAFT-S1c-vm-boundary.md`:** become the research record for this revision.
 
-## 4. Decisions still needed from the owner
+## 4. Decisions (owner, 2026-12-26)
 
-1. Approve applying §1 to ADR-018 and §2 to ADR-020 (documentation only)? If yes, I will apply them as dated amendments, not by rewriting existing text.
-2. **Lab flag:** must a `operator_attested_lab` host run only engagements carrying a lab flag set by the engagement owner?
-3. **c0 expiry:** is a short expiry (suggested 90 days maximum) with machine-identity binding right?
-4. Should c0 be limited to **local or lab targets**, or is that left to the engagement policy engine alone?
-5. Is the report/UI wording `operator_attested_lab (unverified)` acceptable, and never "isolated"?
+1. **Apply §1 to ADR-018 and §2 to ADR-020 as dated amendments: yes** (done; existing text not rewritten, only additive pointers).
+2. **Lab flag: yes.** A c0 host may run only engagements carrying an owner-set lab flag. The field does not exist yet and needs a later migration.
+3. **c0 expiry: yes**, 90-day maximum with machine-identity binding.
+4. **c0 targets:** scope stays with the engagement policy engine; the lab flag gates the engagement, not the scope.
+5. **Wording: yes**, `operator_attested_lab (unverified)`, never "isolated" or "verified".
 
 ## 5. Limits
 

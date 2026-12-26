@@ -3,7 +3,8 @@
 **Status:** Proposed (design only; nothing in this ADR is implemented or configured; revised 2026-12-21 after review, WP-0)
 **Date:** 2026-12-21
 **Related:** ADR-014, ADR-017; AGENTS.md "Environment and Container Security"
-**Amended 2026-12-26** (attach mechanism selected: see the last amendment; S1 remains an unresolved blocker)
+**Amended 2026-12-26** (attach mechanism selected: see the amendment of that title; S1 remains an unresolved blocker)
+**Amended 2026-12-26 (S1-c)** (Q-AA-6 resolved as a compensating control, not as S1 confinement: see the last amendment)
 
 ## Context
 
@@ -165,6 +166,7 @@ path-based profiles) and what the container's attach point is for our images.
 Q-AA-4. Interaction of the `no-new-privileges` flag with `aa_change_onexec` transitions.
 Q-AA-5. BuildKit worker confinement. Container `--security-opt` is **not** assumed to apply to it. Whether the worker's own AppArmor setting, or building inside a constrained container, is feasible is open per supported build path; each path is tested (§7), assigned to WP-7.
 Q-AA-6. Whether an unconfined or partially confined rootless daemon (surface S1) is acceptable for system mode. Default: no. WP-0 records the default; WP-7 provides the measurement.
+  > **Resolved 2026-12-26 by the S1-c amendment:** acceptable only inside a verified VM boundary (c1a) or, for lab use, an operator-attested disposable host (c0); otherwise not acceptable.
 
 Each is a test in the disposable-host work package; none is resolved here.
 
@@ -384,6 +386,109 @@ amendment may be cited as an S1 result. ADR-018 is not weakened.
 **Not tested (so not claimed).** A reboot with the runtime registered; profile integrity per §3.1; the output-write and socket paths
 under a real tool profile; concurrent executions; build containers (S3) and sidecars (S4) under the wrapper; other Docker, containerd or
 runc versions; and S1.
+
+## Amendment (2026-12-26, S1-c: compensating control for Q-AA-6; documentation only)
+
+Evidence and review record: `docs/adr/DRAFT-S1-daemon-confinement.md` (§10, Stage 1), `docs/adr/DRAFT-S1c-vm-boundary.md`,
+`docs/adr/DRAFT-S1c-ADR-revision-notes.md`. Nothing here is implemented. No VM technology was installed or tried on any host: every statement
+about a hypervisor below is an **unverified design hypothesis**, and the checks of 4 are **required** before any of it may be relied on. No required-control
+flag changes; `real` stays denied; `MockExecutionAdapter` stays.
+
+**Why.** Stage 1 of the S1 research showed that a confined rootless daemon and the `cs-runc` attach mechanism cannot both be kept under
+`no-new-privileges` without exec'ing `runc` unconfined, and that carve-out removed the only S1 denial that had been demonstrated. No accepted, measured S1
+confinement exists. The Stage 1 profile and the `runc Ux` carve-out are **shelved research**, not a mechanism.
+
+**Owner decisions (2026-12-26).** Q-AA-6 is resolved as a **compensating control** through a VM boundary (S1-c); an explicit revision of this ADR is required and
+fail-closed defaults are not weakened; the lab-only shape c0 is acceptable only as an operator-attested profile with its limit stated here; Linux-only `real` is
+acceptable and macOS and Windows are unsupported for `real`; the hypervisor spike is deferred and may be scoped later only on a host with real virtualization
+support.
+
+### 1. Resolution of Q-AA-6
+
+An **unconfined S1 is acceptable for system mode only inside** one of:
+
+- **c1a (or c1b): a verified VM boundary** (4), or
+- **c0: an operator-attested disposable host, for lab use only** (5).
+
+In every other configuration an unconfined S1 remains **not acceptable**, `real` is unsupported, and `confinement_unavailable` applies (§4 of the Decision).
+**S1 itself stays unconfined and is recorded as such** in the qualification record and the attestation file. This amendment does not claim S1 is confined.
+S2 and S3 attach (`cs-runc`, the four-part verification, audited denies, signal rules) **stands unchanged** and is required inside the guest, or on the attested
+host in the c0 case.
+
+### 2. Fail-closed is not weakened
+
+This amendment adds a second requirement and removes none. An absent, stale, unparseable, mismatching or unverifiable boundary attestation is **not attested**
+and `real` is refused. There is **no downgrade** from c1a to c0, from c0 to no boundary, or from either to a seccomp-only or capability-only substitute. A failure
+of any check stops the execution before tool code runs and records `confinement_unverified`; it is a block, not a warning. A policy-evaluation failure defaults
+to deny.
+
+### 3. New surface S0 and a host-boundary class
+
+Surface **S0, the VM boundary**, is added to §3A: the hypervisor process, its dedicated unprivileged account, its virtual devices and channel, its host-side
+network device and firewall rules, and its disk overlay. Its qualification record is the checks in 4, the AppArmor state of the VMM process under the ordinary
+§3.3 canary, and an explicit statement of what is **not** claimed (a hypervisor or host-kernel escape).
+
+The attestation file and every execution record carry a **host-boundary class**:
+
+| Class | Meaning | `real` allowed? |
+|---|---|---|
+| `vm_boundary_verified` | c1a or c1b: every check in 4 passes for this execution | Yes, if every other control passes |
+| `operator_attested_lab` | c0: the record in 5 is valid; the boundary is **not verified by software** | Only for an engagement carrying the **lab flag** (5), and every report and the UI show the class |
+| `none` (default) | no boundary | **No** |
+
+An unknown value, or a class that cannot be recomputed at the fence, is `none`.
+
+### 4. c1a verification (the S1 control)
+
+All checks are **host-side**, performed by the creation broker and re-verified at the fence and by the reaper where noted. A compromised guest can lie about
+itself, so **no guest-side result is evidence of host safety**. Each item is an unverified design until a spike runs it.
+
+1. **Configuration attestation.** The VMM configuration is built from a fixed template, hashed, and the hash is a frozen, signed field of the final launch
+   specification. The host re-reads the running VMM's configuration and requires equality. The template contains **no** shared host directory, **no**
+   host-device passthrough, **no** host-network bridge, exactly one approved virtual network device attached to a host-owned device, and exactly the approved guest
+   channel. Any extra device fails closed.
+2. **Guest image.** Its digest equals the pinned digest before boot. Each execution starts from a fresh overlay (c1b) or a verified revert (c1a).
+3. **Isolation canaries** (replacing "denial evidence" and "negative count" for S1). Before any tool code, the host has the guest agent attempt: host loopback,
+   host management addresses, the cloud-metadata address, other VMs and an unapproved destination. Each must fail **and** the host-side firewall counters for the
+   VM's device show exactly the expected drops. Counters are used rather than audit records because the kernel audit log is ratelimited and lost a canary record
+   in testing (research plan §10).
+4. **Resource canaries.** Memory, CPU and disk limits are VMM properties; the host observes them hold.
+5. **Kill canary.** Destroying the VM leaves no VMM process, device, overlay or firewall chain for the execution, verified by the reaper.
+6. **Channel canary.** The guest agent can invoke only approved verbs; malformed and oversized messages are refused.
+7. **S0 confinement.** The VMM process runs under a root-owned AppArmor profile and a dedicated account, qualified by the §3.3 canary on the host.
+8. **Guest-side S2/S3 canaries still run** before tool start and are recorded, but are never used as evidence of host safety.
+
+**Residual risk, recorded:** a hypervisor or host-kernel escape is **not** excluded. The hypervisor, its helpers and the host kernel must be kept patched, and the
+qualification record names their versions.
+
+### 5. c0: the operator-attested lab/runner profile, and its limit
+
+**The limit:** *software running inside a host cannot verify that the host is a VM boundary or that it holds no real data. Class `operator_attested_lab` records an
+operator's assertion. It is not a verified control and does not satisfy the checks in 4.*
+
+- A root-owned, read-only **host-class record** under `/etc/cybersentinel/` is written by an operator-run step with an audit event. It contains the assertion text
+  ("this host is disposable, holds no real data, and has no route to production or management networks"), the operator identity, the date, an **expiry of at most
+  90 days**, and a **binding to the machine identity** so a copy on another host is invalid.
+- It is checked at startup, at claim and at the fence. **Missing, expired, malformed or machine-mismatched means class `none`.**
+- **Wording is fixed:** every report, audit record and UI element shows `host_boundary: operator_attested_lab (unverified)`. It is never rendered as "isolated",
+  "verified" or "secure".
+- **Lab flag (decided):** a c0 host may run **only engagements that carry an owner-set lab flag**. The flag is a field of the engagement, set by the engagement owner;
+  it is not inferred and cannot be set by a tool, adapter or LLM. (The field does not exist yet; adding it needs a later migration, which this amendment does not
+  make.)
+- **Targets (decided):** which targets an engagement may touch stays entirely with the **engagement policy engine**. The lab flag gates the engagement, not the
+  scope; the host class never changes a scope decision.
+- **Every other control still applies:** S2/S3 attach and canaries, the egress backstop and proxy, the reaper, the broker, the keys and the `real` gating.
+
+### 6. Platforms
+
+`real` is **Linux-only**. On macOS and Windows `real` is **unsupported**: the readiness projection returns a non-ready result with the stable reason
+`platform_unsupported`, the UI says so, and there is no fallback. Simulation is unaffected on every platform.
+
+### 7. Not decided here
+
+The hypervisor and whether c1a is long-lived or per-run (**the spike is deferred**; it may be scoped later only on a host with real KVM or equivalent virtualization
+support, and a nested lab VM may not qualify); the guest image build and supply chain; TPM and measured boot; and the VMM account's `/dev/kvm` privilege. All are
+unverified.
 
 ## Implementation status
 

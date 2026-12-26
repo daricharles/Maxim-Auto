@@ -1347,3 +1347,70 @@ Evidence: `docs/adr/RESEARCH-AppArmor-rootless-attach.md` §8 to §11 and the ma
 
 A host reboot with the runtime registered; wrapper and profile integrity attestation; the socket (F-3) and output (F-4) paths under a
 real tool profile; concurrency; S3 and S4 under the wrapper; other runc, containerd or Docker versions; and S1.
+
+## 20. Amendment (2026-12-26, S1-c runtime and controls; documentation only)
+
+Evidence and review record: `docs/adr/DRAFT-S1c-ADR-revision-notes.md`, `docs/adr/DRAFT-S1c-backlog-specs.md` and the matching amendment in ADR-018 (S1-c).
+Nothing here is implemented, installed or tested on any host. **No code, migration, flag or adapter changes. Every required-control flag stays `False`; `real` stays denied; `MockExecutionAdapter` stays.** Read §9 together with 20.1.
+
+### 20.1 Controls manifest
+
+One control is added by this amendment (its flag is **`False`** and stays so until ADR-018's checks exist and are qualified):
+
+| Control | Requirement | Live fact |
+|---|---|---|
+| `C-VMBOUNDARY` | The host-boundary class is `vm_boundary_verified`, or `operator_attested_lab` for an engagement carrying the owner-set lab flag (ADR-018, S1-c amendment) | The boundary checks pass for this execution; for c0, the host-class record is valid, unexpired and machine-bound |
+
+`C-APPARMOR` continues to cover S2, S3 and S4 only, and its text is read as "S1 is covered by `C-VMBOUNDARY`". Neither control can be satisfied by the other.
+
+### 20.2 `FinalLaunchSpec` and broker validation (§6.5, §7.2)
+
+New **frozen, signed** fields: `host_boundary_class` (closed enum from ADR-018); for `vm_boundary_verified`, `vmm_config_digest`, `guest_image_digest` and
+`vm_instance_id`; for `operator_attested_lab`, the digest of the host-class record valid at the fence, and the engagement's lab flag. The fence recomputes the class
+and compares. The broker's independent validation rejects a spec that lacks the fields for its class, names an unknown class, or carries `operator_attested_lab`
+for an engagement without the lab flag. A mismatch is a launch denial with a stable reason code, **never a downgrade**.
+
+### 20.3 Runtime, egress and stop (§7.1, §7.3, §6.7)
+
+- Under c1a the `real` runtime is a **new implementation behind the existing runtime boundary**. `DockerCliRuntime`, the simulation path and the development modes are
+  unchanged, and `real` stays unavailable in them.
+- **Egress (§18.1).** Option A stands for c0 (per-daemon deny-all by `meta skuid`, **[Measured]**). Under c1a the deny-all backstop is keyed to the VM's **host-owned
+  network device**, which the guest cannot edit. The phase-switch component's matching key is a parameter, not a literal.
+- **Phase switch (decided parameters).** The relaxed state is **time-bounded**: a provisional maximum of **15 minutes (900 s)**, set by the root-owned service's own
+  configuration and **never exceeding the authorized execution window** (§6.6, §6.8). When it elapses, or on any failure, the component restores deny-all. The
+  no-assessment attestation uses its own signing domain, `cybersentinel.reaper-no-assessment.v1\x00`.
+- **Stop.** Under c1a an execution can be stopped by destroying the VM. `stopping` is shown until the reaper confirms the VMM process, device, overlay and firewall chain
+  are gone. The container-level stop remains the first step.
+- **Reaper (§7.6, ADR-017).** It stays outside the guest. Its ledger gains VM resource classes, and "cleanup verified" requires them absent.
+- **Provisioning time (§6.6)** includes VM start and the ADR-018 checks; exhausting it is a refusal.
+
+### 20.4 Platform and readiness
+
+The readiness projection gains one stable reason, `platform_unsupported`, for non-Linux hosts. It is a block, and simulation is unaffected.
+
+### 20.5 Signing domains (extends ADR-019 Part B)
+
+K3 serves several contexts under **distinct domains**; a signature in one never verifies in another, and each verifier loads only its own:
+
+| Context | Domain | Verifier |
+|---|---|---|
+| Cleanup attestation (exists in code) | `cybersentinel.reaper.v1\x00` | Backend |
+| Forwarder destructive authorization | `cybersentinel.reaper-forwarder-authz.v1\x00` | Forwarder |
+| Forwarder intent snapshot | `cybersentinel.reaper-intent-snapshot.v1\x00` | Forwarder |
+| No-assessment attestation (phase switch) | `cybersentinel.reaper-no-assessment.v1\x00` | Phase-switch component |
+
+K2's phase request needs its own domain (`cybersentinel.phase-request.v1\x00`, proposed) and K4's acknowledgement too (`cybersentinel.phase-ack.v1\x00`, proposed); they
+are specified in `DRAFT-S1c-backlog-specs.md` and are not decided by this amendment. K3 compromise still reaches every K3 context (ADR-019 B.5); this amendment does not
+claim otherwise.
+
+### 20.6 What does not change
+
+Every flag stays `False`. The hold on qualifying a first real tool continues. The independent reaper, the creation broker integration, the forwarder, the phase
+switch, the key tool and a real adapter are **unbuilt**. The engagement policy engine, authorization and scope remain deterministic code, untouched by any host-class
+value. **Backlog order (owner decision):** the K3 forwarder signing domain first, then `cybersentinel-keys`, then the phase switch; the key tool lives at
+`scripts/cybersentinel-keys` with a backend library module so it can be tested host-free.
+
+### 20.7 Not tested
+
+Everything virtualization-related; the lab-flag field and its migration; the host-class record and its machine binding; the `nft` device-keyed backstop; any c1a or c0
+deployment; reboot, restart and concurrency behaviour under any of them.
