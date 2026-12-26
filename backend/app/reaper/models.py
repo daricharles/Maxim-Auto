@@ -11,6 +11,12 @@ from pydantic import Field, field_validator
 from app.creation_broker.canonical import ClosedModel
 
 SIGNING_DOMAIN = b"cybersentinel.reaper.v1\x00"
+# Further K3 signing domains (ADR-020 §20.5, forwarder spec §4.1). One key, distinct domains: a
+# signature under one never verifies under another. SIGNING_DOMAIN stays the attestation domain.
+FORWARDER_AUTHZ_DOMAIN = b"cybersentinel.reaper-forwarder-authz.v1\x00"
+INTENT_SNAPSHOT_DOMAIN = b"cybersentinel.reaper-intent-snapshot.v1\x00"
+# Reserved for the phase switch; nothing uses it yet.
+NO_ASSESSMENT_DOMAIN = b"cybersentinel.reaper-no-assessment.v1\x00"
 VERSION: Literal[1] = 1
 
 HEARTBEAT_MS = 5_000
@@ -25,6 +31,8 @@ LABEL_RUNTIME = "cybersentinel.runtime_kind"
 OWNER_BROKER = "creation-broker"
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+# secrets.token_hex(16), see app.reaper.ledger
+EPOCH_RE = re.compile(r"^[0-9a-f]{32}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,126}$")
 

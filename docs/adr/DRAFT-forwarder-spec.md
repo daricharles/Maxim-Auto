@@ -98,13 +98,13 @@ Closed model; fields as in ADR-017 §2.3 **[Recorded]**, types **[Proposed]**:
 | `execution_id` | UUID string |
 | `daemon_id` | string, 1 to 128 (the engine ID) |
 | `action` | `"kill"` or `"remove"` |
-| `kind` | `"container"` or `"network"` |
+| `object_kind` | `"container"` or `"network"` (**named `object_kind`, not `kind`**: `kind` is the record discriminator the signing layer binds into every signature, so the record's own `kind` is `"authorization"`; corrected during C-1) |
 | `object_id` | 64 lowercase hex |
 | `nonce` | 32 lowercase hex (128-bit) |
 | `issued_boot_id` | string, ≤ 64 |
 | `expires_boot_ns` | non-negative integer, **≤ issuance + 30 s** by the signer's own clock |
 
-Valid `(action, kind)` pairs: `kill+container`, `remove+container`, `remove+network`. `kill+network` is **invalid** and refused.
+Valid `(action, object_kind)` pairs: `kill+container`, `remove+container`, `remove+network`. `kill+network` is **invalid** and refused.
 
 ### 4.3 `IntentSnapshot` payload
 
