@@ -182,3 +182,13 @@ remain deterministic code and are untouched by any host-class value.
 
 Docs only; no host was touched. §1.3 and the platform notes are untested hypotheses. The cost and effort of c1a are my judgement, not a work breakdown.
 Nothing here is an S1 confinement result, and nothing weakens ADR-018's fail-closed defaults.
+
+## 6. Names and domain confirmed (owner, 2026-12-26)
+
+Confirmed for ADR-014 (accounts) and ADR-019 (key domains); to be folded into the ADRs when they are revised:
+
+1. **`cybersentinel-reaper`**: the K3 holder, the reaper UID, and the forwarder socket's `SocketUser`.
+2. **`cybersentinel-forwarder`**: a dedicated unprivileged account for the forwarder service. The re-grant of its socket ACL after a daemon restart is still to be verified on the host (Session A).
+3. **`cybersentinel.key-rotation.v1\x00`**: the K3 rotation-statement domain, in the same `\x00`-terminated form as the signing layer. It sits beside the K3 domains: `cybersentinel.reaper-forwarder-authz.v1\x00`, `cybersentinel.reaper-intent-snapshot.v1\x00`, `cybersentinel.reaper-no-assessment.v1\x00`. The old K3 key signs the statement; `cybersentinel-keys promote` verifies it.
+
+Implemented in code before this note (`backend/app/keytool/`); nothing was run on a host. The ADR-020 draft needs no other change.

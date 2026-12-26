@@ -264,3 +264,7 @@ The forwarder's own specification, which is still **not written** and is a prere
 ## E. Limits
 
 Docs only; no host was touched. `systemd-creds`, TPM2 and `nft` behavior beyond the one measured `skuid` rule are unverified. Decisions 6 to 10 are recorded above; the remaining domains, file paths and verbs are proposals. Nothing here changes a control flag or enables `real`.
+
+## Confirmation note (2026-12-26)
+
+The `promote` verb is implemented (`backend/app/keytool/`). The accounts `cybersentinel-reaper` and `cybersentinel-forwarder` and the rotation domain `cybersentinel.key-rotation.v1\x00` are owner-confirmed; see `DRAFT-S1c-ADR-revision-notes.md` §6. The `systemd-creds` flags remain unverified until a host session.
