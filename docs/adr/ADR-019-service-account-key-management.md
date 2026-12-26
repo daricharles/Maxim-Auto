@@ -1,6 +1,6 @@
-# ADR-019: Service-account Secret Management
+# ADR-019: Service-account Secret and Signing-key Management
 
-**Status:** Proposed (design only; no store, dependency or provisioning exists; revised 2026-12-21 after review, WP-0)
+**Status:** Proposed (design only; no store, key tool or provisioning exists; revised 2026-12-21 after review, WP-0; **Part B (service signing keys) added 2026-12-26**)
 **Date:** 2026-12-21
 **Amends:** ADR-011 (narrowed for `system_unix`; see "Relationship to ADR-011")
 **Preserves:** ADR-009 (broker model), ADR-014, ADR-015
@@ -72,6 +72,12 @@ decision is:
 - AES-256-GCM as above; a random 256-bit DEK per secret version; a unique nonce per encryption;
   AAD binding reference, version and format; strict envelope validation; fail-closed authentication
   failure handling.
+
+> **Reconciled 2026-12-26 (documentation only).** The dependency is no longer pending. `cryptography` was approved by
+> the owner and is declared in `backend/pyproject.toml` as `cryptography>=46.0.0,<47.0.0` (added in commit `7dafed1`);
+> the creation-broker and reaper protocol code uses it for Ed25519. Q-S-1 (here) and Q-10 (ADR-017, ADR-020) are
+> therefore **resolved for the dependency itself**. The secret store of Part A is still not implemented. The paragraph
+> below is kept as the historical record of the original proposal.
 
 **This is a proposal, not an authorization.** No dependency is added, `pyproject.toml` and lockfiles
 are untouched, and nothing is installed. Adding it requires an explicit user decision under AGENTS.md
@@ -292,6 +298,112 @@ individually, to avoid a high-volume side channel.
 - **Plaintext file `0600`:** protects only against other accounts; any backup, snapshot or
   disk image leaks keys. Rejected.
 
+## Part B: Service signing keys (added 2026-12-26; documentation only)
+
+Everything above is **Part A** (provider secrets and the secret store). Part A did not cover the Ed25519 signing keys
+that ADR-017 §7 and ADR-020 §6.5 defer to this ADR. Part B does. Nothing in Part B is implemented: no key exists,
+no tool, no pin file, no unit. The review record is `docs/adr/DRAFT-ADR019-key-custody.md`.
+
+Owner decisions (2026-12-26): D-1 Part B lives here; D-2 A1 allowed as a documented fallback; D-3 root-run
+generation; D-4 K3 stays one key; D-5 dual-condition phase switch accepted; D-6 no backups and no escrow; D-7 TPM2
+open; D-8 Ed25519 everywhere.
+
+### B.1 Inventory
+
+One key per holding account. A key signs several message kinds only under **distinct signing domains**; a signature
+made in one domain never verifies in another. The code already prefixes a domain to every signed message and defines
+`key_id` as the SHA-256 of the raw public key.
+
+| Id | Holder | Signs | Verified by (root-owned pin) |
+|---|---|---|---|
+| K1 | `cybersentinel` (backend) | Provision and launch records (domain `cybersentinel.creation-broker.v1`) | Creation broker |
+| K2 | `cybersentinel-creator` (broker) | Provision receipts; **phase-switch requests** (a new, distinct domain, named when specified) | Backend; the phase-switch component |
+| K3 | `cybersentinel-reaper` (reaper) | Cleanup attestations (domain `cybersentinel.reaper.v1`); forwarder **authorizations** (a distinct domain, named when the forwarder is specified) | Backend (attestations); forwarder (authorizations) |
+| K4 | phase-switch component (root-owned, unspecified) | Phase acknowledgements (domain named when specified) | Broker; backend |
+
+**K3 is one key serving two contexts (D-4).** The two contexts use different domains, so an attestation can never be
+replayed as an authorization or the reverse. A compromise of K3 still affects both contexts (Part B.6).
+
+Not signing keys, already governed elsewhere: the backend's in-process permit HMAC (random per process, memory
+only, never persisted, invalidated by restart), provider keys, broker tokens (memory only) and the Part A KEK.
+
+### B.2 Custody (D-2, D-8)
+
+The holding account can always ask its own key to sign; custody therefore protects against **copying** of the key, not
+against **misuse by a compromised holder**. Misuse is bounded by account separation and verifier-side policy
+(ADR-017, ADR-020), not by custody.
+
+| Mode | Use | Mechanism | What it protects, stated plainly |
+|---|---|---|---|
+| **A2 (default)** | Hosts with working `systemd-creds` | A root-created `.cred` file under `/etc/cybersentinel/credentials/`, delivered with `LoadCredentialEncrypted=` to a unit-only tmpfs; the holding account never owns a file containing the key. Sealed to TPM2 where a TPM is present | Protects against stray copies (backups, snapshots, file leaks) and other local accounts. Against a **stolen full disk** it protects **only if TPM2-sealed**: the host key sits on the same disk |
+| **A1 (documented fallback)** | Hosts where `systemd-creds` is unavailable | A key file owned by the holding account, `0600`, in a `0700` directory, link count 1, regular file, written once with the create-exclusive and no-follow open flags (`O_CREAT`, `O_EXCL`, `O_NOFOLLOW`) | Protects against other local accounts **only**. Any backup, snapshot, disk image or file leak **exposes the key**. This weaker protection is stated in the installer output and the operator documentation |
+| Neither available | Any host | None | **`real` is unavailable.** There is no third mode and no unsigned or shared-secret fallback |
+
+Ed25519 stays the only algorithm (D-8). Hardware-backed custody (TPM2 or a token, non-exportable) is a **possible
+later hardening**, not part of this decision. Support for Ed25519 varies by device and has **not been verified**; choosing
+hardware could force ECDSA P-256 and a rewrite of the signing layer, which would need its own ADR revision. TPM2
+availability on the target host is **open** (D-7).
+
+### B.3 Generation, pinning, rotation, revocation, recovery
+
+- **Generation (D-3).** A **root-run tool** (`cybersentinel-keys`, not yet written) generates each key from the OS
+  CSPRNG with `cryptography`. Under A2 it pipes the key straight into `systemd-creds encrypt`, so no plaintext key file
+  ever exists, installs the `.cred` root-owned, and prints the public key and its `key_id`. Under A1 it writes the
+  holder-owned key file atomically. This **replaces** ADR-017 §7's "generated by the reaper at installation
+  (`reaper init`)". The reaper no longer generates its own key.
+- **Pinning.** The operator compares the printed `key_id` fingerprint against the verifier's pin out-of-band, then
+  installs the public key and `key_id` into the verifier's **root-owned, read-only** pin file under
+  `/etc/cybersentinel/pins/`. No trust-on-first-use. Pin files load at startup only; a change needs a controlled
+  restart (ADR-020 §6.8 sticky clamp). The readiness gate already refuses `real` on invalid pins.
+- **Rotation.** K1, K2 and K4 sign short-lived messages (records ≤ 60 s, boot-bound, single-use nonces): generate, pin
+  the new key beside the old for one maximum record lifetime, switch the signer at restart, drop the old pin. K3
+  attestations are stored and re-verified later, so ADR-017 §7 rotation stands (the old key signs a rotation
+  statement; old public keys stay in the verification set with a validity window).
+- **Revocation.** Remove the pin and restart the verifier. For K3 record `revoked_at`: attestations by that `key_id`
+  after that instant are not trusted and are queued for forensic review (ADR-017 §7). A revoked key is never re-pinned.
+- **Backup and recovery (D-6).** **Private keys are never backed up and there is no escrow.** Public pins and
+  key-history records belong to the configuration backup. Loss of any key means generate a new one and re-pin. K1 or
+  K2 loss makes `real` unavailable until re-pinned; K3 loss makes the reaper `degraded` and starts no new executions
+  (ADR-017 §7); K4 loss leaves the host in the **deny-all** egress state, never the relaxed one.
+- **Startup checks.** Credential present (A2) or owner, mode, directory mode, link count and file type correct (A1).
+  Any failure clamps `real` for the life of the process.
+- **Audit events (no key material):** `signing_key_generated`, `signing_key_pinned`, `signing_key_rotated`,
+  `signing_key_revoked`, `signing_key_check_failed`, `phase_switch_requested`, `phase_switch_applied`,
+  `phase_switch_refused`.
+
+### B.4 Phase switch (D-5)
+
+ADR-020 §18.1 requires a root-owned component that switches the runtime account's egress backstop between **deny-all
+(assessment)** and **relaxed (build)**. Custody rule for it:
+
+- It may **relax only when it holds both**: (a) a fresh request signed by K2, and (b) a fresh **reaper attestation (K3)
+  that no assessment-class resource is registered**. It re-asserts deny-all before any assessment resource is created.
+  The reaper is independent of the broker, so a broker compromise cannot satisfy (b).
+- K4 signs its acknowledgements. Loss of K4 or of either pin leaves the backstop at deny-all.
+- It is root-equivalent, so its surface stays minimal: two verbs, no network listener, no parsing of untrusted
+  content, replay protection as in ADR-020 §6.9.
+- **A separate specification for this component is required before any implementation.** Its account, message
+  formats, the exact freshness checks and its place in the lifecycle are **not yet specified**.
+
+### B.5 What each compromise reaches
+
+| Compromised | Obtains | Does not obtain, because |
+|---|---|---|
+| Backend (K1) | Mint provision and launch records | The broker still enforces its own policy and re-inspection (ADR-020 §6.5 items 4 to 7); no K2, K3 or K4 |
+| Broker (K2, daemon socket) | Create containers; forge receipts; sign a phase request | The backstop stays deny-all unless the reaper also attests no assessment resources (B.4); no K1, K3 |
+| Reaper (K3) | Forge `verified` attestations; sign forwarder authorizations | It cannot create containers or sign records or receipts; the forwarder's allow-list bounds destructive requests (ADR-017 §2) |
+| Phase-switch (K4) | Relax or tighten the backstop | Nothing beyond root, which it already is |
+| Host root | Everything | Out of scope: single-host deployment, one failure domain |
+
+### B.6 Open and unverified
+
+- **TPM2 on the target host: open (D-7).** `wp0s-lab` is a VirtualBox guest; I did not check for a TPM, and no real
+  target host has been identified.
+- `systemd-creds` and `LoadCredentialEncrypted=` availability on a target host: not verified.
+- Ed25519 in TPMs and tokens: not verified.
+- Multi-host or remote deployment would need a different custody model and is out of scope.
+
 ## Implementation status
 
-Not implemented. No store, no routes, no credential file, no dependency added.
+Not implemented. No store, no routes, no credential file, no key tool, no key and no pin file. The `cryptography`
+dependency is declared (see the Q-S-1 reconciliation note). Part B changes no code, migration, control flag or host.
