@@ -364,6 +364,34 @@ class Ledger:
                 ).fetchone()[0]
             )
 
+    # -- forwarder snapshots (forwarder spec §8A rule 6) ----------------------------------------
+
+    def next_snapshot_seq(self) -> int:
+        """The next intent-snapshot ``seq``: strictly increasing within this ledger epoch.
+
+        The value is committed (``synchronous=FULL``) **before** it is returned, so a crash after
+        issuing can skip a value but can never reissue one. The row lives in ``meta`` under the
+        epoch's own key, so no schema change is needed, and a new epoch (a new database) starts at
+        1. It is not added to the hash chain: one event per snapshot would swamp the chain.
+        """
+        key = f"snapshot_seq:{self.epoch}"
+        with self.tx() as cur:
+            cur.execute(
+                "INSERT INTO meta VALUES (?, '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+                (key,),
+            )
+            return int(cur.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()[0])
+
+    def active_execution_ids(self) -> list[str]:
+        """Executions whose cleanup is not yet ``verified``, sorted (the snapshot's active set)."""
+        return [
+            str(r[0])
+            for r in self._conn.execute(
+                "SELECT execution_id FROM intents WHERE state != 'verified' ORDER BY execution_id"
+            )
+        ]
+
     def latch_set(self) -> bool:
         return bool(self._conn.execute("SELECT is_set FROM latch").fetchone()[0])
 
