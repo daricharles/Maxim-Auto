@@ -374,9 +374,61 @@ two probe containers removed. Verified: no `cs-` profiles in the kernel list or 
 processes, same boot id. The private key and helper files were deleted from the scratchpad after this section was written. **For you:**
 remove `claude-spike` and `/etc/sudoers.d/claude-spike`.
 
-**Next, needing your decision (not started).** Approve a bounded session to register the wrapper with the rootless daemon (one
-`daemon.json` edit and restart, restored afterward) and rerun the canary through `docker run --annotation`, including a stop by
-`docker kill`. Separately, decide how to proceed on S1.
+**Next.** Phase 3 (Docker registration) was approved and run; see §11.
+
+## 11. Phase 3 results (2026-12-26, session 4, approved by the owner)
+
+Run on `wp0s-lab` (same boot id) with a fresh throwaway key and `claude-spike`. Approved changes, all reverted: one temporary edit of
+the rootless daemon's `daemon.json` adding `"runtimes": {"cs-runc": {"path": "/usr/local/lib/cs-p3/cs-runc"}}`, and two daemon
+restarts. The wrapper was the Phase 2 script (root-owned, 755, in a root-owned 755 directory) with `--rootless` added to its list of
+global options that take a value. Containers ran as the creator account with the production restrictions (`--user 65532:65532
+--cap-drop ALL --security-opt no-new-privileges --read-only --network none`, 1 MiB tmpfs at `/canary`) and
+`--runtime cs-runc --annotation io.cybersentinel.apparmor-profile=<name>`.
+
+| # | Result |
+|---|---|
+| 3.1 | **Registration.** After the restart `docker info` listed `cs-runc` with the wrapper's path, default runtime still `runc`, and the socket ACL set (creator, forwarder) was re-applied by the existing drop-in |
+| 3.2 | **Canary through Docker.** `cs-canary-v1`: label `cs-canary-v1 (enforce)`, allowed write OK, denied write `Permission denied`; `cs-canary-control-v1`: both writes succeed. Two canary runs (7 s apart) left exactly one `DENIED mknod` record each; the control and a plain-`runc` container left 0. No kernel WARN/BUG lines |
+| 3.3 | **Existing path unaffected.** A container on the default `runc` runtime in the same session ran `runc (unconfined)` as before, so registering the runtime changes nothing for containers that do not select it |
+| 3.4 | **Fail-closed: no annotation, malformed annotation (`../unconfined`), annotation `unconfined`.** All three were refused by the wrapper; `docker run` returned an error and **no container ran** (none left behind). The error text is opaque (`unable to retrieve OCI runtime error ... log.json`) because the wrapper does not write runc's JSON log file; the reason is on the wrapper's stderr only |
+| 3.5 | **Fail-closed: unknown name.** `cs-does-not-exist` failed at create with runc's `unable to apply apparmor profile ... no such file or directory`; no tool process ran |
+| 3.6 | **Host attestation.** For three running containers the init's `/proc/<pid>/attr/current` read `cs-canary-v1 (enforce)` as root, the creator account and the backend account. `docker inspect` showed `AppArmorProfile` empty and `HostConfig.Runtime=cs-runc`, so the **runtime plus the host-side read**, not Docker's profile field, is the evidence |
+| 3.7 | **Stop against the real daemon label.** `docker kill` through the forwarder account (exit 0), `docker stop -t 4` through the creator account on a container that ignores SIGTERM (exit 0, 4 s, then SIGKILL) and on one that honours it (exit 0): all three ended `Exited (137)`, with **0** signal denials and 0 kernel WARN/BUG lines. This covers the `rootlesskit` peer for real, which Phase 2 could not |
+| 3.8 | **Persistence.** The restore restart (the second daemon restart in this session) is not a persistence test of a running confined container: there were none (containers die on daemon restart, Q-16) |
+
+**What this settles.**
+
+- **C-2 is proven end to end** on this host: registration, annotation pass-through, `process.apparmorProfile` injection, the
+  §3.3 canary, the stop path, and fail-closed on every malformed or missing input.
+- **The shim invoked the wrapper with arguments it handled.** The assumption in §10 "Not tested" item 2 held for this runc, Docker and
+  containerd combination; it should be pinned by a canary at every deployment, not assumed.
+- **S1 is unchanged.** The daemon is still unconfined, still a separate blocker, and ADR-018 has not been weakened.
+
+**Requirements this adds for ADR-018 and ADR-020 (documentation only; not yet applied).**
+
+1. A registered, root-owned **runtime wrapper** is the attach mechanism (C-2); no in-container shim (C-3) is needed. Its directory and
+   file must be root-owned and not writable by the daemon user, and the wrapper must be part of the runtime's integrity set (§3.1).
+2. The creation broker must set the `io.cybersentinel.apparmor-profile` annotation and **only** use `--runtime cs-runc` for
+   assessment, build and sidecar containers; a container created without it must be detected as unconfined by the canary.
+3. Verification is **annotation plus runtime plus host-side `/proc/<pid>/attr/current` plus the canary**, retried after a quiet
+   interval to survive the audit ratelimit (§10).
+4. The wrapper should write a JSON error to runc's `--log` path when it refuses, so the broker and the UI get a reason instead of an
+   opaque shim error. (Not done in the prototype.)
+
+**Not tested.** A confined container across a daemon restart (none can survive one, Q-16), a host reboot with the runtime
+registered, profile integrity per §3.1, the F-3 socket connect and F-4 output writes under a real tool profile, concurrency, build
+containers (S3) and sidecars (S4), a different runc/containerd/Docker version, and S1.
+
+**Cleanup.** `daemon.json` restored from a root-held copy: its sha256 equals the one taken before the edit
+(`9b03171a...6b4`) and the content is again `{"live-restore": true}`; the daemon was restarted, is active, and shows only the
+`runc` runtimes with the ACL set re-applied. Both profiles were unloaded and removed, `/usr/local/lib/cs-p3`, the backup directory and
+my `/tmp` scripts were removed, and the test containers were removed. Verified: no `cs-` profiles in the kernel list or
+`/etc/apparmor.d`, no containers, networks `bridge`, `host`, `none`, images `busybox`, `hello-world`, `python`, same boot id, no
+wrapper processes. The private key and helper files were deleted after this section was written. **For you:** remove `claude-spike`
+and `/etc/sudoers.d/claude-spike`.
+
+**Next, needing your decision (not started).** Whether to apply §9 to §11 to ADR-018 and ADR-020 (documentation only), and how to
+proceed on S1.
 
 ## Sources, and their limits
 
