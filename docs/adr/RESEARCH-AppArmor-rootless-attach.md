@@ -35,7 +35,7 @@ spec. It was not rejected downstream, because runc *does* error on an unknown na
 | RC-2a | ...because the kernel denies policy viewing to tasks in a **non-initial user namespace** | **[Measured, Phase 0]** the policy list cannot be read from the daemon's user and mount namespaces: `Permission denied` | **Supported** (see §8 for its limit) | Done |
 | RC-2b | ...because securityfs is **not visible** in the daemon's mount namespace (rootlesskit sets up its own `/sys`) | **[Measured, Phase 0]** securityfs **is** mounted at `/sys/kernel/security` in the daemon's mount namespace | **Ruled out** | Done |
 | RC-3 | runc ignores the profile | **[Sourced]** runc `applyProfile` writes `exec NAME` to the proc attr file; unknown profile gives `profile not loaded`. **[Measured]** a nonexistent name started fine, so runc never saw a name | **Ruled out** as the cause of the silent ignore | n/a |
-| RC-4 | The **kernel** would refuse the transition from inside a user namespace even if the spec carried the profile | **[Measured]** container processes are labelled `runc (unconfined)`; Ubuntu restricts unprivileged userns (`apparmor_restrict_unprivileged_userns=1`); **[Sourced]** a known `NO_NEW_PRIVS` interaction can make an otherwise permitted onexec transition fail with a kernel WARN (Launchpad bug 1838627). The containers run with `no-new-privileges`, which is mandatory | **Open, and decisive for every attach mechanism** | Phase 1 (below), one container, no daemon change |
+| RC-4 | The **kernel** would refuse the transition from inside a user namespace even if the spec carried the profile | **[Measured]** container processes are labelled `runc (unconfined)`; Ubuntu restricts unprivileged userns (`apparmor_restrict_unprivileged_userns=1`); **[Sourced]** a known `NO_NEW_PRIVS` interaction can make an otherwise permitted onexec transition fail with a kernel WARN (Launchpad bug 1838627). The containers run with `no-new-privileges`, which is mandatory | **Ruled out by Phase 1** (§9): the kernel permits the exec-time transition from inside a rootless container under `no-new-privileges` with all capabilities dropped; no WARN logged | Done |
 | RC-5 | Docker 29's containerd image store changes spec generation | Same `WithApparmor` path is used; no evidence | Unlikely | none planned |
 | RC-6 | The profile failed to load or is malformed | **[Measured]** it loaded `(enforce)`; the stock profile behaved identically | **Ruled out** | n/a |
 
@@ -258,6 +258,62 @@ the scratchpad after this section was written. Nothing was written on the VM by 
 `/etc/sudoers.d/claude-spike`.
 
 **Next, needing your approval:** Phase 1 (session 2 of 2) with a **fresh** key and account.
+
+## 9. Phase 1 results (2026-12-26, session 2 of 2)
+
+Run on `wp0s-lab` (same VM and boot id as §8) with a fresh throwaway key and the `claude-spike` account. Test containers ran as the
+creator account through the daemon socket with the production restrictions (`--user 65532:65532 --cap-drop ALL --security-opt
+no-new-privileges --read-only --network none`, writable `tmpfs` at `/canary`). Three throwaway profiles were loaded and later
+unloaded. Nothing in the daemon, ACLs, accounts, sysctls or code was changed.
+
+| # | Result |
+|---|---|
+| 1.1 | **C-P, unknown name.** Both `/proc/self/attr/apparmor/exec` and `/proc/self/attr/exec` exist in the container. Writing `exec cs-does-not-exist` returns `ENOENT`; the kernel logs `DENIED operation="change_onexec" info="label not found"`. The label stays `runc (unconfined)`. `NoNewPrivs=1`, `CapEff=0` |
+| 1.2 | **Attach and mode.** After an in-container `exec <profile>` write and an exec, the label reads `cs-canary-v1 (enforce)` in the process and in its child |
+| 1.3 | **Control.** `cs-canary-control-v1`, identical except for the one deny rule, lets the same write succeed |
+| 1.4 | **Denial.** Under `cs-canary-v1` the write fails with `Permission denied` |
+| 1.5 | **Evidence and count.** One audit record per token: `apparmor="DENIED" operation="mknod" profile="cs-canary-v1" name="/canary/deny/<token>" requested_mask="c" denied_mask="c"`. Two canary runs gave exactly 1 each (predicted 1); the control gave 0. No kernel WARNING or BUG lines |
+| 1.6 | **Escapes blocked.** Writing `exec unconfined` and `changeprofile cs-canary-control-v1` both fail with an I/O error and leave the label unchanged; the kernel logs `DENIED change_onexec target="unconfined"` and `DENIED change_profile` |
+| 1.7 | **Fail-closed.** A nonexistent profile gives `errno=2` on the write; the script exits 3 and the tool step never runs |
+| 1.8 | **Host attestation.** `docker inspect` shows an **empty** `AppArmorProfile` and only `no-new-privileges` in `SecurityOpt`. Every host account tried (root, creator, backend, reaper, claude-spike) could read `/proc/<pid>/attr/current` of the container init and saw `cs-canary-v1 (enforce)` |
+| 1.9 | **Stop path.** `docker kill` could not stop a container confined by `cs-canary-v1`: the kernel logged `DENIED operation="signal" requested_mask="receive" signal=kill peer="rootlesskit"` (the daemon's label) |
+| 1.10 | **Signal rules.** With `signal (receive) peer=rootlesskit,` added, kill and stop returned 0 and the containers ended `Exited (137)`, but three further denials appeared with `comm="runc"` and `peer="runc"`. Adding `signal (receive) peer=runc,` as well and rerunning (two new containers, one killed by the forwarder account, one stopped by the creator account) gave **0** signal denials and 0 kernel WARN/BUG lines in the window. The `docker stop -t 10` run took the full 10 s before SIGKILL, because the test script ignored SIGTERM; that is a property of the fixture, not a finding |
+
+**What this settles.**
+
+- **C-P passed**, so the §6 stop-1 condition did **not** trigger. The kernel allows the transition from inside a rootless
+  container with all capabilities dropped and `no-new-privileges` set. RC-4 is ruled out.
+- **C-3 (in-container shim) passed a full §3.3 canary in prototype form** (attachment, mode, control, denial evidence, negative
+  count). It is **not** a product mechanism yet: the shim, its integrity, and its place in the image were not built.
+- **C-2 (runtime wrapper) is untested.** It relies on the same kernel operation, so it is plausible, but nothing here proves it.
+- **S1 (the daemon itself) is unchanged and still unconfined.** It remains a separate blocker; ADR-018 is not weakened.
+
+**New requirements for ADR-018 (documentation only; not yet applied to it).**
+
+1. **Verification cannot use `docker inspect`.** For these mechanisms the profile is not recorded by Docker. The §3.2 equality check
+   must be replaced by a host-side read of `/proc/<pid>/attr/current` plus the canary.
+2. **Tool-profile deny rules must be `audit deny`.** A plain `deny` is quiet by default and produces no record, so the §8 denial
+   collector sees nothing. (My first fixture made this mistake and was corrected.)
+3. **Every confining profile must allow signal receipt from the daemon and runc peers** (`peer=rootlesskit` and `peer=runc` in this
+   setup), or kill and stop fail and the emergency-stop guarantee breaks. The exact peer labels are host-specific and must be
+   canaried, not assumed.
+4. **Confinement must be enforced before the tool starts and must fail closed** (1.7), with the label confirmed by the canary and by
+   the host-side read.
+
+**Not tested in Phase 1.** Persistence across a daemon restart or reboot; profile integrity per §3.1; regression of the F-3 socket
+connect and F-4 output writes under a real tool profile; the C-2 wrapper; any S1 candidate; concurrent executions; and the
+`apparmor_restrict_unprivileged_userns` sysctl at other values (left at 1). Whether the first three `runc`-peer denials in 1.10 were
+needed for the stop is also unproven: kill and stop returned 0 while they were logged, so the profile rule is recommended, not shown
+to be minimal.
+
+**Cleanup.** All three profiles were unloaded and their files removed; the test containers and marker files were removed. Verified
+against the pre-session baseline: no `cs-` profiles in the kernel list, none in `/etc/apparmor.d`, no containers, networks `bridge`,
+`host` and `none`, images `python:3-slim`, `busybox` and `hello-world` still present, same boot id. The throwaway key and helper files
+were deleted from the scratchpad after this section was written. **For you:** remove `claude-spike` and `/etc/sudoers.d/claude-spike`.
+Both approved sessions are now used; a further session needs a concrete pass that requires it and your approval.
+
+**Next, needing your decision (not started).** Whether to approve a Phase 2 to build and test C-2 (and optionally C-3 hardening) in a
+third VM session, and how to proceed on S1.
 
 ## Sources, and their limits
 
