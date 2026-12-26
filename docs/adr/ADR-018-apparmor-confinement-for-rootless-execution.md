@@ -3,6 +3,7 @@
 **Status:** Proposed (design only; nothing in this ADR is implemented or configured; revised 2026-12-21 after review, WP-0)
 **Date:** 2026-12-21
 **Related:** ADR-014, ADR-017; AGENTS.md "Environment and Container Security"
+**Amended 2026-12-26** (attach mechanism selected: see the last amendment; S1 remains an unresolved blocker)
 
 ## Context
 
@@ -85,6 +86,9 @@ name, before `docker start`. A mismatch removes the container (by full ID, owned
 intent) and fails the execution before any tool code ran. This proves what the daemon was **asked**
 to do, not what the kernel enforces.
 
+> **Superseded for rootless hosts of the measured class (Amendment 2026-12-26):** the `AppArmorProfile`/`SecurityOpt` equality check
+> cannot work there, because Docker never records the profile. The check becomes the four-part verification in that amendment.
+
 **3.3 In-container canary: required evidence**
 A write that fails with `EACCES` is **not** evidence of AppArmor enforcement: ordinary Unix
 permissions, a read-only filesystem, a missing capability or `no-new-privileges` produce the same
@@ -106,6 +110,9 @@ error. The canary therefore establishes **all** of the following, and any gap is
    canary token, never by message text alone.
 5. **Negative count:** exactly the expected number of denials for the canary token; extra or
    missing records fail the canary.
+
+> **Amendment 2026-12-26:** on rootless hosts of the measured class, part 4's absence of a record is not proof of absence of a denial
+> (the audit log is ratelimited); see the last amendment for the retry rule.
 
 The tool command is not released (entrypoint gated) until all five hold. Any failure stops the
 execution, records `confinement_unverified`, and is a block, not a warning.
@@ -307,6 +314,76 @@ container's processes (for example an in-container `aa_change_onexec` through a 
 different runtime configuration). Each would move where confinement is enforced and needs its own revision of
 this ADR and its own canary before it is trusted. The execution controls manifest is unchanged: every
 required-control flag stays `False`.
+
+## Amendment (2026-12-26, attach mechanism selected; documentation only)
+
+Evidence: `docs/adr/RESEARCH-AppArmor-rootless-attach.md` §8 to §11 (Phases 0 to 3, four VM sessions on one host: Ubuntu 26.04.1,
+kernel 7.0.0-48-generic, Docker 29.10.2 with API 1.57, runc 1.5.3, rootlesskit 3.4.0+dev, `kernel.apparmor_restrict_unprivileged_userns=1`).
+As §3.4 says, this qualifies that tuple and nothing else. Nothing is implemented; every required-control flag stays `False`; `real` stays denied.
+
+**Root cause (measured).** Inside the rootless daemon's user and mount namespaces, reading `/sys/kernel/security/apparmor/profiles`
+fails with `Permission denied`. Docker's detection therefore reports AppArmor as unsupported and never hands a profile to runc. runc
+itself works: an unknown profile name fails with a clear error. The kernel permits the exec-time transition from inside a rootless
+container with all capabilities dropped and `no-new-privileges` set.
+
+**Decision: attach mechanism C-2 (selected for S2 and S3).** A registered OCI runtime wrapper, `cs-runc`, applies the approved profile.
+The in-container shim (C-3) is **not needed** and is not adopted.
+
+1. **Wrapper behaviour.** For `create` and `run` it reads the bundle's `config.json`, requires the annotation
+   `io.cybersentinel.apparmor-profile`, requires its value to match `^cs-[a-z0-9][a-z0-9-]{0,62}$` (the final naming of the closed
+   registry replaces the prototype prefix; the wrapper accepts only names in a root-owned list), **overwrites**
+   `process.apparmorProfile` with it (anything already set is discarded), writes the spec atomically, and executes the real runc. Every
+   other subcommand passes through untouched. A missing or malformed annotation is **refused** (exit 125) before runc runs. An unloaded
+   profile is refused by runc itself, because the wrapper cannot read the policy list from the daemon's namespace.
+2. **Refusals are reported.** On refusal the wrapper must also write a JSON error to runc's `--log` file (runc's own format), so the broker
+   gets a reason instead of the opaque `unable to retrieve OCI runtime error` the prototype produced. Required before the wrapper is accepted.
+3. **Integrity (adds to §3.1).** The wrapper and its directory are `root:root`, not writable by the daemon user or any service account; the wrapper's
+   `sha256`, its path in the daemon's `runtimes` entry, the closed profile-name list and the `daemon.json` runtime entry are part of the
+   attested set. A change to any of them is **not attested** and blocks execution. Registering the runtime is a host-installation
+   step by root; the backend, broker and reaper never edit `daemon.json`.
+4. **Broker obligations (ADR-017 §2A).** The creation broker sets the annotation from the closed registry and uses `--runtime cs-runc`
+   for **assessment (S2), build/probe (S3) and sidecar (S4)** containers. A creation without both is refused by the broker's own
+   validation and is a canary failure if it reaches a container. The annotation value is never taken from a tool, adapter, image label or LLM.
+5. **Existing containers are unaffected** by registering the runtime; a container that does not select it still runs unconfined, which is
+   why point 4 and the canary are mandatory.
+
+**Verification replaces §3.2's equality check.** On this class of host `docker inspect` shows `AppArmorProfile` empty and no profile in
+`SecurityOpt` even for a correctly confined container. The pre-start and run-time check is now **all of**:
+
+1. **Runtime:** `HostConfig.Runtime` equals `cs-runc`.
+2. **Annotation:** `HostConfig.Annotations` carries exactly the approved name.
+3. **Host-side label:** after start, the broker reads `/proc/<init pid>/attr/current` and requires exactly `<profile> (enforce)`. (The file was readable
+   by every host account tried, including the backend and reaper accounts, so no extra privilege is needed.)
+4. **The §3.3 canary,** unchanged in its five parts.
+
+A mismatch at any step removes nothing itself (the reaper removes, per ADR-017) and refuses the execution before the tool runs.
+A passing host-side read does not replace the canary, and the canary does not replace the read.
+
+**Audit ratelimiting (adds to §3.3 part 4 and §8).** The kernel ratelimits `audit` records (`kernel.printk_ratelimit`, burst 10 on the
+test host); in testing an unrelated burst removed the canary's own record while the kernel correctly denied the write. Therefore:
+- "No record" is **not** "no denial". If the single expected record is missing, the canary waits a quiet interval (greater than the
+  ratelimit window; 7 s was sufficient on the test host) and **re-runs the canary with a new token**, up to a bounded number of attempts,
+  then fails.
+- The collector (§8) must state that it is lossy. Enforcement never depends on the log; the denial itself is the kernel's decision.
+
+**Tool-profile requirements (adds to §2).**
+- Rules whose denial must be observable are written **`audit deny`**. A plain `deny` is quiet by default and produces no record, so the
+  canary cannot be shown and the collector sees nothing.
+- A confining profile must **allow signal receipt from the daemon and runc peers**: `signal (receive) peer=rootlesskit,` and
+  `signal (receive) peer=runc,` on the test host. Without them `docker kill`, `docker stop` and the reaper's removal fail, and emergency stop breaks.
+  The exact peer labels are host-specific: the qualification **canaries kill and stop through the real daemon, the forwarder account and the
+  creator account on each host**, and does not assume the labels. Whether both rules are strictly needed is unproven; both are required until shown otherwise.
+- The three `runc`-peer denials seen with only the `rootlesskit` rule show the rules are needed in combination for the stop path as tested.
+
+**S1 remains an unresolved blocker.** The rootless daemon, containerd, rootlesskit and the helpers are **still unconfined** on the
+measured host, and this amendment does not change that. Q-AA-6 keeps its default: an unconfined S1 is **not acceptable** for system mode.
+Candidate S1 mechanisms (S1-a and S1-b in the research plan) are unmeasured. C-2 confines **tools and builds**, not the daemon. Until S1 has an
+accepted, measured answer **`real` remains unsupported**, the qualification of any first real tool stays on hold, and nothing in this
+amendment may be cited as an S1 result. ADR-018 is not weakened.
+
+**Not tested (so not claimed).** A reboot with the runtime registered; profile integrity per §3.1; the output-write and socket paths
+under a real tool profile; concurrent executions; build containers (S3) and sidecars (S4) under the wrapper; other Docker, containerd or
+runc versions; and S1.
 
 ## Implementation status
 

@@ -1290,11 +1290,13 @@ exception are recorded in ADR-017's WP-0S amendment and apply here to the "Outpu
 
 With ADR-018's amendment, **`real` is unsupported on a rootless daemon of the measured class until an attach mechanism
 passes the §3.3 canary** (owner decision, path (a)). The preceding feasibility findings (ACL model, socket transport,
-extraction, restart semantics, egress) do not unblock `real` on their own.
+extraction, restart semantics, egress) do not unblock `real` on their own. **An attach mechanism has since passed (§19)**, but
+`real` stays denied because S1 is unresolved and other controls are unbuilt.
 
 ### 18.5 Tool qualification backlog (held)
 
-Qualification of a first real tool is **on hold until AppArmor attach passes** (owner decision, 2026-12-25).
+Qualification of a first real tool is **on hold until AppArmor attach passes** (owner decision, 2026-12-25). The attach mechanism has passed
+on the test host (§19); the hold continues because S1 is unresolved and the owner has not lifted it.
 - **Shannon:** the only tool with an adapter. It is refused by the real-request builder today because it needs a
   source mount (deferred, D8), a Temporal sidecar and an LLM broker (ADR-009). None is supported yet.
 - **ARTEX:** appears only as a candidate in `docs/ARCHITECTURE.md`, `docs/SYSTEM_MODE_ROADMAP.md` and ADR-013. It has
@@ -1305,4 +1307,43 @@ Qualification of a first real tool is **on hold until AppArmor attach passes** (
 ### 18.6 Not measured (recorded so it is not assumed)
 
 Host project quotas on the data-root (ext4, `prjquota` not enabled; enabling changes the host filesystem); concurrent
-executions under any option; a non-overlapping slirp range; the phase-switch component; any AppArmor attach mechanism.
+executions under any option; a non-overlapping slirp range; the phase-switch component. (An AppArmor attach mechanism has since been measured: §19.)
+
+## 19. Amendment (2026-12-26, AppArmor attach mechanism; documentation only)
+
+Evidence: `docs/adr/RESEARCH-AppArmor-rootless-attach.md` §8 to §11 and the matching amendment in ADR-018. One host (Ubuntu 26.04.1, kernel
+7.0.0-48-generic, Docker 29.10.2, runc 1.5.3); nothing here qualifies any other tuple. No code, migration, flag or adapter changes;
+`REAL_REQUIRED_CONTROLS` stay `False` and `real` stays denied.
+
+### 19.1 What changes for C-APPARMOR and the launch path
+
+- **Attach mechanism:** the root-owned registered runtime wrapper `cs-runc` (ADR-018, last amendment). It is part of the **integrity set**
+  that `C-ROOTLESS`/`C-APPARMOR` readiness covers: its hash and path, the `daemon.json` runtime entry and the closed profile-name list.
+  A mismatch is "not attested" and blocks readiness.
+- **Creation broker (§6.5, §7.2):** it must set `io.cybersentinel.apparmor-profile` from the closed registry and `--runtime cs-runc` for
+  assessment, build/probe and sidecar containers. The `FinalLaunchSpec` therefore carries the profile name and the runtime name as
+  **frozen, signed fields**, and the fence and the broker's independent validation reject a spec that lacks either or carries a name outside the
+  registry. The backend, the LLM and the tool cannot supply them.
+- **Verification (replaces any `docker inspect` equality in this ADR):** runtime equals `cs-runc`, annotation equals the approved name,
+  host-side read of `/proc/<init pid>/attr/current` equals `<profile> (enforce)`, and the ADR-018 §3.3 canary. Where this ADR (§6, §9,
+  §13, the M-gates) refers to "AppArmor verified" or to ADR-018 §3.2, read it as this four-part check.
+- **Canary retry:** the canary tolerates the kernel's audit ratelimit by waiting a quiet interval and re-running with a fresh token
+  (ADR-018). The retry count is bounded and counts toward the execution's provisioning time (§6.6); exhausting it is a refusal, never a pass.
+- **Stop and reaper:** every tool profile allows signal receipt from the daemon and runc peers, canaried on each host through the real
+  daemon, so emergency stop (`stopping` until termination is confirmed) and the reaper's removal continue to work. A profile that fails the
+  stop canary is rejected at qualification.
+- **Refusal reasons:** the wrapper writes runc's JSON `--log` error when it refuses, so the broker records a reason and the audit trail does
+  not contain an opaque shim error.
+
+### 19.2 What does not change
+
+- **S1 is an unresolved blocker.** The rootless daemon and its helpers are still unconfined on the measured host; ADR-018's Q-AA-6 default
+  (not acceptable for system mode) stands, and this amendment is not an S1 result. `real` is unsupported until S1 has an accepted, measured answer.
+- Every flag in the controls manifest (§9) stays `False`; nothing becomes ready because this document changed.
+- The qualification hold on a first real tool (§18.5) continues; this amendment does not name or enable a tool.
+- The independent reaper, the phase switch, the key-custody tool and the egress backstop are still unbuilt and unmeasured on a target host.
+
+### 19.3 Not tested
+
+A host reboot with the runtime registered; wrapper and profile integrity attestation; the socket (F-3) and output (F-4) paths under a
+real tool profile; concurrency; S3 and S4 under the wrapper; other runc, containerd or Docker versions; and S1.
