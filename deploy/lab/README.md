@@ -1,6 +1,8 @@
 # Lab install templates (L0: written, never run on a host)
 
-**Status: UNTESTED TEMPLATES.** Everything here was written without access to `wp0s-lab` and has
+**Status: partly verified.** Session A (2026-12-26) ran the forwarder units and `cybersentinel-keys` on `wp0s-lab`; see "Session A results". Everything else is untested.
+
+Originally: Everything here was written without access to `wp0s-lab` and has
 never run under systemd, nft, runc or AppArmor. Host-free unit tests cover the Python behind it
 (`backend/tests/test_forwarder_service.py`, `test_phase_switch_service.py`,
 `test_cs_runc_wrapper.py`, `test_lab_templates.py`). The c0 posture of the lab host is
@@ -53,3 +55,32 @@ or the rootful socket.
 - The forwarder serialises calls to the core, so at most one daemon request is in flight.
 - The forwarder exposes counters only as periodic journal lines.
 - There is no creation broker service, no reaper service and no c0 lab gate yet.
+
+## Session A results (wp0s-lab, 2026-12-26, c0 `operator_attested_lab (unverified)`)
+
+Verified on the host (local containers only, all host changes reverted afterwards):
+- Forwarder socket and service work under real systemd with the hardening in the unit
+  (`systemd-analyze security`: 1.4 OK; no capabilities, `NoNewPrivs`, seccomp filter on).
+- **Fix found:** `ProtectHome=yes` hides `/run/user` and caused `503 daemon_unavailable`; the unit now
+  uses `ProtectHome=read-only`.
+- **WP-5:** with socket mode `0600` owned by the reaper, every other account (forwarder, creator,
+  cybersentinel, runtime, an ordinary user, `nobody`) gets EACCES from the kernel; the reaper cannot
+  reach the daemon socket directly. The service-side `SO_PEERCRED` check is covered only by unit
+  tests (it cannot be reached without loosening the socket).
+- Reads: the label-filtered list returned only the installation's container; a nonexistent id gave 404.
+  Inspect (R4) is not label-scoped by design: it returns the reduced document for any object.
+- Destructive pipeline with a real K3 signature: kill and remove of a labelled container succeeded
+  (204); foreign-labelled and unlabelled containers were refused (`installation_label_missing`) and
+  survived; replay `auth_replayed`; gone object `object_absent` (404); wrong object
+  `auth_object_mismatch`; no header `no_authorization`.
+- Labels cannot be changed on an existing container (`docker update` has no label option; rename keeps them).
+- `accepted_epoch: null` refuses every request with `epoch_mismatch` until an epoch is configured.
+- **T1.4 (partly):** `systemd-creds encrypt/decrypt --name=K3 - -` worked for A2 key generation,
+  `check`, `rotate` (with a signed statement) and `promote`.
+- **ACL re-grant:** the existing user-level drop-in (`ExecStartPost=setfacl ...` for the forwarder and
+  creator) re-applied the ACLs after a rootless-daemon restart; the forwarder answered 200 again.
+  That drop-in is owned by the runtime account itself, not root; a root-owned
+  `/etc/systemd/user/docker.service.d/` would be stricter and is untested.
+
+Not verified: the phase-switch unit and `nft`, `cs-runc`, hold-off timing under load, the reduction of `/info` (the
+full document is returned).

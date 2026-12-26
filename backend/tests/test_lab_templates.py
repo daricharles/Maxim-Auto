@@ -48,9 +48,9 @@ def units() -> dict[str, dict[str, list[str]]]:
     return out
 
 
-def test_every_unit_is_marked_untested() -> None:
+def test_every_unit_states_its_verification_status() -> None:
     for f in (LAB / "units").iterdir():
-        assert f.read_text().startswith("# UNTESTED TEMPLATE")
+        assert f.read_text().startswith(("# UNTESTED TEMPLATE", "# Run under systemd once"))
 
 
 def test_forwarder_unit_is_least_privilege() -> None:

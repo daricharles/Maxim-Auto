@@ -1,4 +1,4 @@
-# UNTESTED TEMPLATE (L0, never run under systemd). See ../README.md.
+# Run under systemd once (Session A, 2026-12-26); see ../README.md for what was and was not verified.
 [Unit]
 Description=CyberSentinelAI reaper forwarder
 Requires=cybersentinel-forwarder.socket
@@ -25,7 +25,9 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
-ProtectHome=yes
+# read-only, not yes: ProtectHome=yes hides /run/user, where the rootless daemon socket lives
+# (found in Session A: 503 daemon_unavailable until changed).
+ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
