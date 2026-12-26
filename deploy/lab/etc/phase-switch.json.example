@@ -1,0 +1,10 @@
+{
+  "installation_id": "00000000-0000-4000-8000-000000000000",
+  "broker_uid": 991,
+  "match": {"kind": "skuid", "value": "999"},
+  "accepted_epoch": null,
+  "max_relaxed_seconds": 900,
+  "k2_pin": "/etc/cybersentinel/pins/phase-switch/K2.pub.json",
+  "k3_pin": "/etc/cybersentinel/pins/phase-switch/K3.pub.json",
+  "k4_credential": "K4"
+}

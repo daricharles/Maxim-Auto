@@ -1,0 +1,240 @@
+#!/usr/bin/python3 -I
+"""cs-runc: the registered OCI runtime wrapper that attaches an approved AppArmor profile.
+
+ADR-018 amendment 2026-12-26 (attach mechanism C-2). Standard library only, root-owned, and not
+writable by the daemon user or any service account.
+
+For ``create`` and ``run`` it
+  1. finds the bundle (``--bundle``/``-b``, else the current directory) and reads ``config.json``;
+  2. requires the annotation ``io.cybersentinel.apparmor-profile``, a name matching
+     ``^cs-[a-z0-9][a-z0-9-]{0,62}$`` that is in the root-owned closed list;
+  3. **overwrites** ``process.apparmorProfile`` with it (anything already set is discarded),
+     writing the spec atomically; and
+  4. executes the real runc with the original arguments.
+Every other subcommand is executed untouched.
+
+A refusal exits 125 **before** runc runs, writes a short reason to stderr, and also writes the same
+reason as an error record to runc's own ``--log`` file (JSON when ``--log-format json``, else text),
+so the creation broker gets a reason instead of the opaque
+``unable to retrieve OCI runtime error``. Reasons are fixed codes; nothing from the bundle (the
+annotation value, paths, the spec) is ever echoed, so a hostile bundle cannot inject log content.
+An unloaded profile is refused by runc itself; this wrapper cannot read the kernel policy list from
+the daemon's namespace.
+
+Status: [Unverified] on the target until a host session. Measured earlier on wp0s-lab with a
+prototype: the attach, the fail-closed paths and the stop path. Not measured: the JSON log reporting
+below, the root-owned install, and the integrity attestation.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import sys
+import time
+from collections.abc import Callable, Sequence
+
+REAL_RUNC = "/usr/bin/runc"  # [Unverified] path on the target; the install step pins its sha256
+PROFILE_LIST = "/etc/cybersentinel/apparmor-profiles.list"
+ANNOTATION = "io.cybersentinel.apparmor-profile"
+NAME_RE = re.compile(r"^cs-[a-z0-9][a-z0-9-]{0,62}$")
+REFUSAL_EXIT = 125
+ROOT_UID = 0  # the owner the list and runc must have (tests substitute their own uid)
+MAX_SPEC = 8 * 1024 * 1024
+MAX_LIST = 64 * 1024
+
+GLOBAL_VALUE_OPTS = frozenset({"--root", "--log", "--log-format", "--criu", "--rootless"})
+GLOBAL_BOOL_OPTS = frozenset({"--debug", "--systemd-cgroup", "--help", "-h", "--version", "-v"})
+SUB_VALUE_OPTS = frozenset({"--bundle", "-b", "--console-socket", "--pid-file", "--preserve-fds"})
+ATTACHING = frozenset({"create", "run"})
+
+
+class Refusal(Exception):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def parse(argv: Sequence[str]) -> tuple[dict[str, str], str | None, list[str]]:
+    """Return (global options, subcommand, subcommand arguments)."""
+    opts: dict[str, str] = {}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        name, eq, val = a.partition("=")
+        if name in GLOBAL_VALUE_OPTS:
+            if eq:
+                opts[name] = val
+                i += 1
+            elif i + 1 < len(argv):
+                opts[name] = argv[i + 1]
+                i += 2
+            else:
+                break
+        elif name in GLOBAL_BOOL_OPTS:
+            i += 1
+        else:
+            break
+    if i >= len(argv):
+        return opts, None, []
+    return opts, argv[i], list(argv[i + 1 :])
+
+
+def bundle_of(sub_args: Sequence[str]) -> str:
+    bundle = os.getcwd()
+    i = 0
+    while i < len(sub_args):
+        a = sub_args[i]
+        name, eq, val = a.partition("=")
+        if name in SUB_VALUE_OPTS:
+            if eq:
+                value, step = val, 1
+            elif i + 1 < len(sub_args):
+                value, step = sub_args[i + 1], 2
+            else:
+                break
+            if name in ("--bundle", "-b"):
+                bundle = value
+            i += step
+        else:
+            i += 1
+    return bundle
+
+
+def _read_regular(path: str, limit: int, *, root_owned: bool) -> bytes:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        if root_owned and (st.st_uid != ROOT_UID or st.st_mode & 0o022):
+            raise OSError("not root-owned or writable by others")
+        data = os.read(fd, limit + 1)
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise OSError("too large")
+    return data
+
+
+def load_profiles(path: str) -> frozenset[str]:
+    try:
+        text = _read_regular(path, MAX_LIST, root_owned=True).decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        raise Refusal("profile_list_unavailable") from None
+    names: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not NAME_RE.match(line):
+            raise Refusal("profile_list_invalid")
+        names.add(line)
+    return frozenset(names)
+
+
+def check_runc(path: str) -> None:
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
+            raise OSError
+        if st.st_uid != ROOT_UID or st.st_mode & 0o022:
+            raise OSError
+    except OSError:
+        raise Refusal("runc_unavailable") from None
+
+
+def rewrite_spec(bundle: str, profiles: frozenset[str]) -> None:
+    """Validate the annotation and atomically set ``process.apparmorProfile``."""
+    cfg = os.path.join(bundle, "config.json")
+    try:
+        raw = _read_regular(cfg, MAX_SPEC, root_owned=False)
+        doc = json.loads(raw)
+        st_mode = stat.S_IMODE(os.stat(cfg, follow_symlinks=False).st_mode)
+    except (OSError, ValueError):
+        raise Refusal("bundle_unreadable") from None
+    if not isinstance(doc, dict):
+        raise Refusal("config_invalid")
+    annotations = doc.get("annotations")
+    if not isinstance(annotations, dict) or ANNOTATION not in annotations:
+        raise Refusal("annotation_missing")
+    name = annotations[ANNOTATION]
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        raise Refusal("annotation_malformed")
+    if name not in profiles:
+        raise Refusal("profile_not_approved")
+    process = doc.get("process")
+    if not isinstance(process, dict):
+        raise Refusal("config_invalid")
+    process["apparmorProfile"] = name  # anything already set is discarded
+    data = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    tmp = os.path.join(bundle, f".config.json.cs-runc.{os.getpid()}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, data)
+            os.fchmod(fd, st_mode)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, cfg)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise Refusal("write_failed") from None
+
+
+def report(code: str, opts: dict[str, str]) -> None:
+    """stderr always; runc's ``--log`` file too, in runc's own format. Never raises."""
+    msg = f"cs-runc refused: {code}"
+    try:
+        sys.stderr.write(f"cs-runc: refused: {code}\n")
+    except OSError:
+        pass
+    path = opts.get("--log")
+    if not path:
+        return
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if opts.get("--log-format") == "json":
+        line = json.dumps({"level": "error", "msg": msg, "time": stamp}, separators=(",", ":"))
+    else:
+        line = f'time="{stamp}" level=error msg="{msg}"'
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, (line + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def main(
+    argv: Sequence[str],
+    *,
+    runc: str = REAL_RUNC,
+    profile_list: str = PROFILE_LIST,
+    execv: Callable[[str, list[str]], None] = os.execv,
+) -> int:
+    opts, sub, sub_args = parse(argv)
+    try:
+        if sub in ATTACHING:
+            profiles = load_profiles(profile_list)
+            check_runc(runc)
+            rewrite_spec(bundle_of(sub_args), profiles)
+        else:
+            check_runc(runc)
+    except Refusal as r:
+        report(r.code, opts)
+        return REFUSAL_EXIT
+    execv(runc, [runc, *argv])
+    return 0  # reached only when execv is replaced (tests); a real exec does not return
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

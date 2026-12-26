@@ -1,0 +1,3 @@
+# Closed list read by cs-runc. Root-owned, not writable by others. One profile name per line.
+# A profile is attachable only if it is named here AND loaded in the kernel (verified separately).
+cs-tool-v1

@@ -1,0 +1,50 @@
+# UNTESTED TEMPLATE (L0, never run under systemd). See ../README.md.
+[Unit]
+Description=CyberSentinelAI reaper forwarder
+Requires=cybersentinel-forwarder.socket
+After=cybersentinel-forwarder.socket
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# A dedicated account with no other duties. It must be able to reach the rootless daemon socket
+# (/run/user/999/docker.sock) and nothing else; see README "Socket access re-grant".
+User=cybersentinel-forwarder
+Group=cybersentinel-forwarder
+Environment=PYTHONPATH=/opt/cybersentinel/backend
+ExecStart=/opt/cybersentinel/venv/bin/python -P -s -m app.forwarder.main --config /etc/cybersentinel/forwarder.json
+Restart=always
+RestartSec=2
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cybersentinel-forwarder
+
+# Hardening. ProcSubset=pid is deliberately NOT set: the boot id is read from /proc/sys.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=128M
+TasksMax=32
+LimitNOFILE=64
+
+[Install]
+WantedBy=multi-user.target

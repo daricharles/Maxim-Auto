@@ -1,0 +1,15 @@
+# UNTESTED TEMPLATE (L0, never run under systemd). See ../README.md.
+[Unit]
+Description=CyberSentinelAI phase-switch socket
+
+[Socket]
+ListenStream=/run/cybersentinel/phase-switch.sock
+# Only the creation broker's account (K2 holder) may connect; the service also checks SO_PEERCRED.
+SocketUser=cybersentinel-creator
+SocketGroup=cybersentinel-creator
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target
