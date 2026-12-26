@@ -1,0 +1,18 @@
+#!/bin/sh
+# Root-only signing-key tool (ADR-019 B.3). The logic lives in backend/app/keytool; this wrapper
+# only picks an interpreter and runs it in isolated mode. It does not create or touch anything
+# itself, and the tool refuses to run unless the effective UID is 0.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+backend="$here/../backend"
+py="${CYBERSENTINEL_PYTHON:-}"
+if [ -z "$py" ]; then
+  if [ -x "$backend/.venv/bin/python" ]; then py="$backend/.venv/bin/python"; else py=python3; fi
+fi
+exec "$py" -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+del sys.argv[1]
+from app.keytool.cli import main
+raise SystemExit(main(sys.argv[1:]))
+' "$backend" "$@"
