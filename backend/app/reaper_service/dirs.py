@@ -1,0 +1,176 @@
+"""``RuntimeDirPort`` over the filesystem (ADR-017 §5): per-execution directories, never followed.
+
+Every operation goes through directory file descriptors with ``O_NOFOLLOW``; names are validated;
+a directory whose device/inode differs from the one granted in the ack is left alone. Nothing is
+removed that is not a plain file or socket inside a directory the reaper itself created.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+from collections.abc import Callable
+from pathlib import Path
+
+from app.reaper.models import UUID_RE, DirObservation
+from app.reaper.ports import PortUnavailable
+
+_ENTRY = re.compile(r"^[a-z][a-z0-9_.-]{0,62}$")
+_UNIX = Path("/proc/net/unix")
+_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+class FsRuntimeDirs:
+    def __init__(
+        self,
+        root: Path,
+        identity: Callable[[str], tuple[int, int] | None],
+        *,
+        unix_table: Path = _UNIX,
+    ) -> None:
+        self._root, self._identity, self._unix = root, identity, unix_table
+
+    # -- helpers ---------------------------------------------------------------------------------
+
+    def _root_fd(self) -> int:
+        try:
+            fd = os.open(self._root, _FLAGS)
+            st = os.fstat(fd)
+        except OSError as exc:
+            raise PortUnavailable("runtime root unavailable") from exc
+        if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            os.close(fd)
+            raise PortUnavailable("runtime root is not private to the reaper")
+        return fd
+
+    @staticmethod
+    def _check(execution_id: str) -> None:
+        if not UUID_RE.match(execution_id):
+            raise PortUnavailable("invalid execution id")
+
+    def _open(self, root_fd: int, execution_id: str) -> int:
+        return os.open(execution_id, _FLAGS, dir_fd=root_fd)
+
+    def _matches(self, execution_id: str, st: os.stat_result) -> bool:
+        want = self._identity(execution_id)
+        return want is not None and want == (st.st_dev, st.st_ino)
+
+    # -- RuntimeDirPort --------------------------------------------------------------------------
+
+    def create(self, execution_id: str) -> tuple[int, int]:
+        self._check(execution_id)
+        root = self._root_fd()
+        try:
+            try:
+                os.mkdir(execution_id, 0o700, dir_fd=root)
+            except FileExistsError:
+                pass  # a crash between mkdir and the ledger commit: adopt it only if still empty
+            except OSError as exc:
+                raise PortUnavailable("runtime directory cannot be created") from exc
+            try:
+                fd = self._open(root, execution_id)
+            except OSError as exc:
+                raise PortUnavailable("runtime directory cannot be opened") from exc
+            try:
+                st = os.fstat(fd)
+                if st.st_uid != os.geteuid() or st.st_mode & 0o077 or os.listdir(fd):
+                    raise PortUnavailable("runtime directory is not a fresh private directory")
+                return st.st_dev, st.st_ino
+            finally:
+                os.close(fd)
+        finally:
+            os.close(root)
+
+    def observe(self, execution_id: str) -> DirObservation:
+        self._check(execution_id)
+        root = self._root_fd()
+        try:
+            try:
+                lst = os.stat(execution_id, dir_fd=root, follow_symlinks=False)
+            except FileNotFoundError:
+                return DirObservation(exists=False, sockets_bound=self._bound(execution_id))
+            except OSError as exc:
+                raise PortUnavailable("runtime directory cannot be read") from exc
+            if not stat.S_ISDIR(lst.st_mode):
+                return DirObservation(exists=True, identity_matches=False)
+            try:
+                fd = self._open(root, execution_id)
+            except OSError:
+                return DirObservation(exists=True, identity_matches=False)
+            try:
+                st = os.fstat(fd)
+                entries: list[tuple[str, str]] = []
+                with os.scandir(fd) as it:
+                    for e in it:
+                        m = e.stat(follow_symlinks=False).st_mode
+                        kind = (
+                            "socket" if stat.S_ISSOCK(m) else "file" if stat.S_ISREG(m)
+                            else "dir" if stat.S_ISDIR(m) else "symlink" if stat.S_ISLNK(m)
+                            else "other"
+                        )  # fmt: skip
+                        entries.append((e.name, kind))
+                return DirObservation(
+                    exists=True,
+                    identity_matches=self._matches(execution_id, st),
+                    entries=tuple(sorted(entries)),
+                    sockets_bound=self._bound(execution_id),
+                )
+            finally:
+                os.close(fd)
+        finally:
+            os.close(root)
+
+    def _bound(self, execution_id: str) -> bool:
+        """A socket still bound under the directory. Unreadable means 'assume bound'."""
+        prefix = f"{self._root}/{execution_id}/"
+        try:
+            for line in self._unix.read_text(errors="replace").splitlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 8 and parts[7].startswith(prefix):
+                    return True
+        except OSError:
+            return True
+        return False
+
+    def remove_entry(self, execution_id: str, name: str) -> None:
+        self._check(execution_id)
+        if not _ENTRY.match(name):
+            raise PortUnavailable("invalid entry name")
+        root = self._root_fd()
+        try:
+            fd = self._open(root, execution_id)
+            try:
+                if not self._matches(execution_id, os.fstat(fd)):
+                    raise PortUnavailable("runtime directory identity changed")
+                m = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+                if not (stat.S_ISREG(m) or stat.S_ISSOCK(m)):
+                    raise PortUnavailable("entry is not a file or socket")
+                os.unlink(name, dir_fd=fd)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise PortUnavailable("entry cannot be removed") from exc
+        finally:
+            os.close(root)
+
+    def remove_dir(self, execution_id: str) -> None:
+        self._check(execution_id)
+        root = self._root_fd()
+        try:
+            try:
+                fd = self._open(root, execution_id)
+            except FileNotFoundError:
+                return
+            try:
+                if not self._matches(execution_id, os.fstat(fd)):
+                    raise PortUnavailable("runtime directory identity changed")
+            finally:
+                os.close(fd)
+            os.rmdir(execution_id, dir_fd=root)
+        except OSError as exc:
+            raise PortUnavailable("runtime directory cannot be removed") from exc
+        finally:
+            os.close(root)

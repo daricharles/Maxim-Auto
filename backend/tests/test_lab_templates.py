@@ -12,6 +12,7 @@ import pytest
 from app.creation_broker.config import load_config as load_broker
 from app.forwarder.config import load_config as load_forwarder
 from app.phase_switch.config import load_config as load_phase
+from app.reaper_service.config import load_config as load_reaper
 
 LAB = Path(__file__).resolve().parents[2] / "deploy" / "lab"
 
@@ -34,6 +35,28 @@ def test_example_configs_load_with_the_real_loaders(tmp_path: Path) -> None:
     assert br.k2.kind == "credential" and br.phase_socket == Path(
         "/run/cybersentinel/phase-switch.sock"
     )
+    rp = load_reaper(staged(tmp_path, "reaper.json.example"), root_uid=uid)
+    assert rp.k3_source == "credential" and rp.backend_uid != rp.broker_uid
+    assert rp.forwarder_socket == Path("/run/cybersentinel/forwarder.sock")
+
+
+def test_reaper_units_give_each_peer_its_own_socket_and_least_privilege() -> None:
+    s = units()["cybersentinel-reaper.service"]
+    assert s["[Service]User"] == ["cybersentinel-reaper"]
+    assert s["[Service]CapabilityBoundingSet"] == [""]
+    assert s["[Service]RestrictAddressFamilies"] == ["AF_UNIX"]
+    assert s["[Service]Type"] == ["notify"] and s["[Service]NoNewPrivileges"] == ["yes"]
+    assert s["[Service]RuntimeDirectoryPreserve"] == ["yes"] and "[Service]ProcSubset" not in s
+    assert any(v.startswith("K3:") for v in s["[Service]LoadCredentialEncrypted"])
+    assert set(s["[Service]Sockets"][0].split()) == {
+        "cybersentinel-reaper-backend.socket",
+        "cybersentinel-reaper-broker.socket",
+    }
+    for role, owner in (("backend", "cybersentinel"), ("broker", "cybersentinel-creator")):
+        sock = units()[f"cybersentinel-reaper-{role}.socket"]
+        assert sock["[Socket]FileDescriptorName"] == [role]
+        assert sock["[Socket]SocketMode"] == ["0600"] and sock["[Socket]SocketUser"] == [owner]
+        assert sock["[Socket]ListenStream"] == [f"/run/cybersentinel/reaper-{role}.sock"]
 
 
 def test_creation_broker_unit_is_least_privilege_and_waits_for_the_gate() -> None:

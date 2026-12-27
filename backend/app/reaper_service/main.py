@@ -1,0 +1,117 @@
+"""Entry point for ``cybersentinel-reaper.service``: ``python -m app.reaper_service.main``.
+
+Refuses to start on any configuration, key, ledger or activation doubt. It never creates a socket:
+the two listeners (``backend`` and ``broker``) are the ones systemd passes in. K3 signs the ack and
+attestation records, the forwarder authorizations and snapshots and the phase-switch
+no-assessment attestation, each in its own domain.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+from app.core.audit_journal import RateLimitedJournalSink
+from app.core.boot_clock import BootClock
+from app.core.sd_notify import notify_ready
+from app.core.socket_activation import ActivationError, inherited_named_listeners
+from app.creation_broker.signing import RecordSigner
+from app.phase_switch.models import ATTESTATION_DOMAIN
+from app.reaper.engine import Reaper
+from app.reaper.forwarder_messages import ReaperForwarderSigner
+from app.reaper.forwarder_port import ForwarderDaemonPort
+from app.reaper.ledger import Ledger, LedgerUnavailable
+from app.reaper.models import SIGNING_DOMAIN
+from app.reaper_service.config import ConfigError, ServiceConfig, load_config
+from app.reaper_service.dirs import FsRuntimeDirs
+from app.reaper_service.keys import KeyLoadError, load_signing_key
+from app.reaper_service.phase import phase_issuer
+from app.reaper_service.server import Background, Dispatcher, ReaperServer
+from app.reaper_service.transport import UdsForwarderTransport
+
+EX_CONFIG = 78
+
+
+def _emit(line: str) -> None:
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def build(
+    cfg: ServiceConfig, clock: BootClock, sink: RateLimitedJournalSink,
+    env: dict[str, str] | None = None,
+) -> tuple[Dispatcher, Background]:  # fmt: skip
+    k3 = load_signing_key(cfg.k3_source, cfg.k3_value, env)
+    ledger = Ledger.open(cfg.state_dir)
+
+    def identity(eid: str) -> tuple[int, int] | None:
+        row = ledger.get_intent(eid)
+        if row is None:
+            return None
+        grant = json.loads(row["ack_json"])
+        ack = json.loads(grant["record_json"])["runtime_dir"]
+        return int(ack["st_dev"]), int(ack["st_ino"])
+
+    port = ForwarderDaemonPort(
+        transport=UdsForwarderTransport(cfg.forwarder_socket),
+        signer=ReaperForwarderSigner(k3),
+        clock=clock,
+        source=ledger,
+        installation_id=cfg.installation_id,
+        ledger_epoch=ledger.epoch,
+    )
+    reaper = Reaper(
+        ledger=ledger,
+        signer=RecordSigner(k3, SIGNING_DOMAIN),
+        installation_id=cfg.installation_id,
+        boot_id=clock.boot_id,
+        daemon=port,
+        dirs=FsRuntimeDirs(cfg.runtime_root, identity),
+        phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
+    )
+    return Dispatcher(reaper, clock), Background(reaper, port, clock, sink)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="cybersentinel-reaper")
+    p.add_argument("--config", type=Path, required=True)
+    args = p.parse_args(argv)
+    sink = RateLimitedJournalSink(_emit, time.monotonic_ns, service="reaper")
+    try:
+        cfg = load_config(args.config)
+        clock = BootClock()
+        dispatcher, background = build(cfg, clock, sink)
+        listeners = inherited_named_listeners(("backend", "broker"))
+    except (
+        ConfigError,
+        KeyLoadError,
+        ActivationError,
+        LedgerUnavailable,
+        ValueError,
+        OSError,
+    ) as exc:
+        sys.stderr.write(f"cybersentinel-reaper: refusing to start: {exc}\n")
+        return EX_CONFIG
+    server = ReaperServer(
+        dispatcher, listeners, {"backend": cfg.backend_uid, "broker": cfg.broker_uid}, background
+    )
+    if not notify_ready() and os.environ.get("NOTIFY_SOCKET"):
+        sys.stderr.write("cybersentinel-reaper: could not notify systemd\n")
+        return 1
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    sink.note("started", {"installation_id": cfg.installation_id, "boot_id": clock.boot_id})
+    server.serve_forever(stop)
+    sink.note("stopped", {})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

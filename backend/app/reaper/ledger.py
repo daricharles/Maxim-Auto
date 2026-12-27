@@ -383,6 +383,21 @@ class Ledger:
             )
             return int(cur.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()[0])
 
+    def next_phase_attestation_seq(self) -> int:
+        """Next ``NoAssessmentAttestation.attestation_seq``: durable, increasing per ledger epoch.
+
+        Committed before it is returned (like ``next_snapshot_seq``): a crash can skip a value but
+        never reissue one, so the phase switch's replay guard never sees a repeat.
+        """
+        key = f"phase_attestation_seq:{self.epoch}"
+        with self.tx() as cur:
+            cur.execute(
+                "INSERT INTO meta VALUES (?, '1') "
+                "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+                (key,),
+            )
+            return int(cur.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()[0])
+
     def active_execution_ids(self) -> list[str]:
         """Executions whose cleanup is not yet ``verified``, sorted (the snapshot's active set)."""
         return [

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import ValidationError
 
@@ -51,6 +51,8 @@ _PERMITTED: dict[str, frozenset[Role]] = {
     "stop": frozenset({Role.BACKEND}),
     "reset_latch": frozenset({Role.BACKEND}),
     "status": frozenset({Role.BACKEND}),
+    "broker_status": frozenset({Role.BROKER}),
+    "attest_no_assessment": frozenset({Role.BROKER}),
     "get_attestation": frozenset({Role.BACKEND}),
 }
 
@@ -72,6 +74,22 @@ class CleanupOutcome:
     attestation: SignedRecord | None = None
 
 
+class PhaseIssuer(Protocol):
+    """Signs a no-assessment attestation for the phase switch (the signing lives in the service)."""
+
+    def __call__(
+        self,
+        *,
+        installation_id: str,
+        ledger_epoch: str,
+        daemon_id: str,
+        attestation_seq: int,
+        issued_boot_id: str,
+        now_boot_ns: int,
+        ledger_head_hash: str,
+    ) -> SignedRecord: ...
+
+
 class _EngineMismatch(Exception):
     pass
 
@@ -89,8 +107,10 @@ class Reaper:
         boot_id: str,
         daemon: DaemonPort,
         dirs: RuntimeDirPort,
+        phase_issuer: PhaseIssuer | None = None,
     ) -> None:
         self.ledger = ledger
+        self._phase_issuer = phase_issuer
         self._signer = signer
         self.installation_id = installation_id
         self.boot_id = boot_id
@@ -323,6 +343,46 @@ class Reaper:
         if (denied := self._denied("status", peer)) is not None:
             return denied
         return Reply(True, state=self.status_name())
+
+    def broker_status(self, peer: Role) -> Reply:
+        """What the creation broker may learn: ``ready``, ``degraded`` or ``latched``."""
+        if (denied := self._denied("broker_status", peer)) is not None:
+            return denied
+        return Reply(True, state=self.status_name())
+
+    def attest_no_assessment(self, peer: Role, *, now_boot_ns: int) -> Reply:
+        """K3 attestation for the phase switch's ``relax``: nothing assessment-class is open.
+
+        Refused while any intent is not ``verified`` (``failed`` and ``ownership_unknown`` count as
+        open), while the ledger or the daemon is unreachable, or without a phase-domain signer.
+        """
+        if (denied := self._denied("attest_no_assessment", peer)) is not None:
+            return denied
+        if self._phase_issuer is None:
+            return Reply(False, "attestation_unavailable")
+        if not self.ledger.ready():
+            return Reply(False, "ledger_unavailable")
+        if self.ledger.active_execution_ids():
+            return Reply(False, "assessment_resources_registered")
+        try:
+            daemon_id = self._daemon.engine_id()
+        except PortUnavailable:
+            return Reply(False, "port_unavailable")
+        try:
+            return Reply(
+                True,
+                attestation=self._phase_issuer(
+                    installation_id=self.installation_id,
+                    ledger_epoch=self.ledger.epoch,
+                    daemon_id=daemon_id,
+                    attestation_seq=self.ledger.next_phase_attestation_seq(),
+                    issued_boot_id=self.boot_id,
+                    now_boot_ns=now_boot_ns,
+                    ledger_head_hash=self.ledger.checkpoint().head_hash,
+                ),
+            )
+        except (LedgerError, LedgerUnavailable):
+            return Reply(False, "ledger_unavailable")
 
     # -- cleanup -------------------------------------------------------------
 

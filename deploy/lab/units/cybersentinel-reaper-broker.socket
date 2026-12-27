@@ -1,0 +1,17 @@
+# UNTESTED TEMPLATE (never run under systemd). See ../README.md.
+# One socket per peer role: the socket decides the role, the service also checks SO_PEERCRED.
+[Unit]
+Description=CyberSentinelAI reaper socket for the creation broker (intents, no-assessment attestation)
+
+[Socket]
+ListenStream=/run/cybersentinel/reaper-broker.sock
+FileDescriptorName=broker
+SocketUser=cybersentinel-creator
+SocketGroup=cybersentinel-creator
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+Service=cybersentinel-reaper.service
+
+[Install]
+WantedBy=sockets.target

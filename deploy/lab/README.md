@@ -14,6 +14,7 @@ control flags stay `False` and `real` stays denied.
 | `units/cybersentinel-forwarder.{socket,service}` | `/etc/systemd/system/` |
 | `units/cybersentinel-phase-switch.{socket,service}` | `/etc/systemd/system/` |
 | `units/cybersentinel-creation-broker.{socket,service}` | `/etc/systemd/system/` (**never run on a host**) |
+| `units/cybersentinel-reaper{.service,-backend.socket,-broker.socket}` | `/etc/systemd/system/` (**never run on a host**) |
 | `cs-runc/cs-runc` | `/usr/local/sbin/cs-runc` (root-owned, in the integrity set) |
 | `etc/*.example` | `/etc/cybersentinel/` (copy to the real name, then edit) |
 | `install.sh` | dry run by default; `--apply` as root; never overwrites, never starts anything |
@@ -55,7 +56,19 @@ or the rootful socket.
 
 - The forwarder serialises calls to the core, so at most one daemon request is in flight.
 - The forwarder exposes counters only as periodic journal lines.
-- There is no reaper service and no c0 lab gate yet.
+- There is no c0 lab gate yet.
+- The reaper service (`backend/app/reaper_service/`, three units and `etc/reaper.json.example`
+  here) is host-free tested only (`test_reaper_service.py`). It serves two sockets, one per peer
+  role (`backend`, `broker`; `LISTEN_FDNAMES`), checks `SO_PEERCRED` against each role's uid, signs
+  with K3 in four domains (ack/attestation, forwarder authorization, intent snapshot,
+  no-assessment) and runs the background loop: deadline and heartbeat sweeps, one cleanup pass per
+  turn (10 s between passes of one execution), the forwarder snapshot (the port republishes on
+  change and every 30 s; 5 s retry pause on failure) and a 60 s orphan sweep that only records.
+  `FsRuntimeDirs` uses directory fds with `O_NOFOLLOW`, and leaves a directory alone whose
+  device/inode differs from the one in the ack. The forwarder's `accepted_epoch` must be set to
+  the ledger epoch (written to `<state_dir>/` at first start) before it will honour anything.
+  Not yet built: the broker-side reaper client (`ReaperPort`), the `record_creation_intent` and
+  `report_created` verbs, and the backend-side client. Nothing has run on the host.
 - The creation broker (`backend/app/creation_broker/`, units and `etc/creation-broker.json.example`
   here) is host-free tested only (`test_creation_broker_service.py`); it has never run under
   systemd or against a daemon. Its reaper port is the fail-closed `UnavailableReaper`, so a broker

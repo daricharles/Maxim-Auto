@@ -1,0 +1,64 @@
+# UNTESTED TEMPLATE (never run under systemd). See ../README.md.
+# Owns the cleanup ledger and K3. Reaches the rootless daemon only through the forwarder.
+[Unit]
+Description=CyberSentinelAI reaper
+Requires=cybersentinel-reaper-backend.socket cybersentinel-reaper-broker.socket
+After=cybersentinel-reaper-backend.socket cybersentinel-reaper-broker.socket
+After=cybersentinel-forwarder.socket
+Wants=cybersentinel-forwarder.socket
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30
+User=cybersentinel-reaper
+Group=cybersentinel-reaper
+Sockets=cybersentinel-reaper-backend.socket cybersentinel-reaper-broker.socket
+Environment=PYTHONPATH=/opt/cybersentinel/backend
+# K3 as a systemd credential (A2); the service reads it from $CREDENTIALS_DIRECTORY.
+LoadCredentialEncrypted=K3:/etc/cybersentinel/credentials/K3.cred
+# The ledger must survive restarts; the per-execution runtime directories must not be removed when
+# the service stops (the reaper observes and removes them itself).
+StateDirectory=cybersentinel-reaper
+StateDirectoryMode=0700
+RuntimeDirectory=cybersentinel-reaper
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/opt/cybersentinel/venv/bin/python -P -s -m app.reaper_service.main --config /etc/cybersentinel/reaper.json
+Restart=always
+RestartSec=2
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cybersentinel-reaper
+
+# Hardening. ProcSubset=pid is deliberately NOT set: the boot id and /proc/net/unix are read.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=256M
+TasksMax=32
+LimitNOFILE=64
+
+[Install]
+WantedBy=multi-user.target

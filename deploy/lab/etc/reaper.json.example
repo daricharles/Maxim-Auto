@@ -1,0 +1,9 @@
+{
+  "installation_id": "00000000-0000-4000-8000-000000000000",
+  "backend_uid": 995,
+  "broker_uid": 991,
+  "forwarder_socket": "/run/cybersentinel/forwarder.sock",
+  "state_dir": "/var/lib/cybersentinel-reaper",
+  "runtime_root": "/run/cybersentinel-reaper",
+  "k3": {"source": "credential", "value": "K3"}
+}

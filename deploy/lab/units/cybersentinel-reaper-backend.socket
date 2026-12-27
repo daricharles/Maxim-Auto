@@ -1,0 +1,17 @@
+# UNTESTED TEMPLATE (never run under systemd). See ../README.md.
+# One socket per peer role: the socket decides the role, the service also checks SO_PEERCRED.
+[Unit]
+Description=CyberSentinelAI reaper socket for the backend (heartbeat, stop, attestations)
+
+[Socket]
+ListenStream=/run/cybersentinel/reaper-backend.sock
+FileDescriptorName=backend
+SocketUser=cybersentinel
+SocketGroup=cybersentinel
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+Service=cybersentinel-reaper.service
+
+[Install]
+WantedBy=sockets.target

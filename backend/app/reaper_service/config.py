@@ -1,0 +1,96 @@
+"""Root-owned reaper configuration. Holds no secret; any doubt refuses to start."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.reaper.models import UUID_RE
+
+_MAX = 16 * 1024
+_KEYS = {
+    "installation_id", "backend_uid", "broker_uid", "forwarder_socket", "state_dir",
+    "runtime_root", "k3",
+}  # fmt: skip
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class ServiceConfig:
+    installation_id: str
+    backend_uid: int
+    broker_uid: int
+    forwarder_socket: Path
+    state_dir: Path
+    runtime_root: Path
+    k3_source: str
+    k3_value: str
+
+
+def _need(ok: bool, why: str) -> None:
+    if not ok:
+        raise ConfigError(why)
+
+
+def _uid(doc: dict[str, Any], key: str) -> int:
+    v = doc[key]
+    _need(isinstance(v, int) and not isinstance(v, bool) and 1 <= v < 2**31 - 1, f"{key}")
+    return int(v)
+
+
+def _abs(doc: dict[str, Any], key: str) -> Path:
+    v = doc[key]
+    _need(isinstance(v, str) and v.startswith("/") and "\x00" not in v, f"{key} must be absolute")
+    return Path(v)
+
+
+def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ConfigError(f"configuration cannot be opened: {path.name}") from exc
+    try:
+        st = os.fstat(fd)
+        _need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "not a single-link regular file")
+        _need(
+            st.st_uid == root_uid and not st.st_mode & 0o022,
+            "configuration must be root-owned and not writable by others",
+        )
+        raw = os.read(fd, _MAX + 1)
+    finally:
+        os.close(fd)
+    _need(len(raw) <= _MAX, "configuration is too large")
+    try:
+        doc = json.loads(raw)
+    except ValueError as exc:
+        raise ConfigError("configuration is not JSON") from exc
+    _need(isinstance(doc, dict) and set(doc) == _KEYS, "missing or unknown keys")
+    _need(isinstance(doc["installation_id"], str) and bool(UUID_RE.match(doc["installation_id"])),
+          "installation_id")  # fmt: skip
+    backend, broker = _uid(doc, "backend_uid"), _uid(doc, "broker_uid")
+    _need(backend != broker, "backend_uid and broker_uid must differ")
+    k3 = doc["k3"]
+    _need(isinstance(k3, dict) and set(k3) == {"source", "value"}, "k3 must be {source, value}")
+    _need(k3["source"] in ("credential", "file") and isinstance(k3["value"], str), "k3.source")
+    if k3["source"] == "credential":
+        _need(bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", k3["value"])), "k3 credential name")
+    else:
+        _need(k3["value"].startswith("/"), "k3 file must be absolute")
+    return ServiceConfig(
+        installation_id=doc["installation_id"],
+        backend_uid=backend,
+        broker_uid=broker,
+        forwarder_socket=_abs(doc, "forwarder_socket"),
+        state_dir=_abs(doc, "state_dir"),
+        runtime_root=_abs(doc, "runtime_root"),
+        k3_source=k3["source"],
+        k3_value=k3["value"],
+    )
