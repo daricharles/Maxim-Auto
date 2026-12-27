@@ -64,6 +64,8 @@ class IntentRequest(ClosedModel):
     started_boot_ns: int = Field(ge=0)
     deadline_boot_ns: int = Field(ge=0)
     expected_names: tuple[str, ...] = Field(max_length=32)
+    # One reaper-owned output-staging directory for this execution (ADR-020 §7.8.2, U-1).
+    output_staging: bool = False
 
     @field_validator("execution_id", "installation_id", "engagement_id")
     @classmethod
@@ -100,6 +102,7 @@ class IntentAck(ClosedModel):
     ledger_seq: int = Field(ge=1)
     issued_boot_ns: int = Field(ge=0)
     runtime_dir: RuntimeDirGrant
+    output_staging: RuntimeDirGrant | None = None
 
 
 class ClassWitness(ClosedModel):
@@ -153,6 +156,31 @@ class ObservedEntry:
     nlink: int
     size: int
     has_acl: bool
+
+
+@dataclass(frozen=True)
+class StagingObservation:
+    exists: bool
+    identity_matches: bool = True
+
+
+@dataclass(frozen=True)
+class StagedFile:
+    path: str  # relative, validated components joined by "/"
+    size: int
+    sha256: str
+
+
+@dataclass(frozen=True)
+class StagedRejection:
+    path: str
+    reason: str  # symlink | hard_link | special_file | acl | bad_name | too_deep
+
+
+@dataclass(frozen=True)
+class StagingManifest:
+    files: tuple[StagedFile, ...] = ()
+    rejected: tuple[StagedRejection, ...] = ()
 
 
 @dataclass(frozen=True)

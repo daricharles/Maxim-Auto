@@ -34,6 +34,13 @@ class BuildConfig:
     apparmor_by_profile: Mapping[str, str]  # security_profile -> AppArmor profile name
     entrypoints: Mapping[str, tuple[str, ...]]  # entrypoint_id -> argv
     mount_paths: Mapping[str, str]  # handle -> absolute host path
+    # handles whose source is ``<path>/<execution_id>`` (reaper-created per-execution directories)
+    per_execution: frozenset[str] = frozenset()
+
+
+def mount_source(cfg: BuildConfig, request: ProvisionRequest, handle: str) -> str:
+    base = cfg.mount_paths[handle]
+    return f"{base}/{request.execution_id}" if handle in cfg.per_execution else base
 
 
 def labels_for(
@@ -88,7 +95,7 @@ def container_body(
         "Mounts": [
             {
                 "Type": "bind",
-                "Source": cfg.mount_paths[m.handle],
+                "Source": mount_source(cfg, request, m.handle),
                 "Target": f"/mnt/{m.handle}",
                 "ReadOnly": m.mode == "ro",
                 "BindOptions": {"CreateMountpoint": False},
@@ -182,7 +189,8 @@ def container_findings(
     need(set(env) - base - set(declared_env) == set(), "env_extra")
 
     want_mounts = sorted(
-        (cfg.mount_paths[m.handle], f"/mnt/{m.handle}", m.mode == "ro") for m in slot.mounts
+        (mount_source(cfg, request, m.handle), f"/mnt/{m.handle}", m.mode == "ro")
+        for m in slot.mounts
     )
     got_mounts: list[tuple[str, str, bool]] = []
     bad_mount = False

@@ -99,6 +99,12 @@ class Dispatcher:
             "report_created": (Role.BROKER, {"execution_id", "objects"}, self._created),
             "observe_entries": (Role.BACKEND, {"execution_id"}, self._observe_backend),
             "verify_entries": (Role.BROKER, {"execution_id"}, self._observe_broker),
+            "harvest_list": (Role.BACKEND, {"execution_id"}, self._harvest_list),
+            "harvest_read": (
+                Role.BACKEND,
+                {"execution_id", "path", "offset", "length"},
+                self._harvest_read,
+            ),
         }
 
     def handle(self, role: Role, body: bytes) -> Reply:
@@ -172,6 +178,17 @@ class Dispatcher:
         ):
             raise ValueError("bad objects")
         return self._r.report_created(Role.BROKER, _eid(a["execution_id"]), objs)
+
+    def _harvest_list(self, a: Mapping[str, Any]) -> Reply:
+        return self._r.harvest_list(Role.BACKEND, _eid(a["execution_id"]))
+
+    def _harvest_read(self, a: Mapping[str, Any]) -> Reply:
+        path = a["path"]
+        if not isinstance(path, str) or not 0 < len(path) <= 600:
+            raise ValueError("bad path")
+        return self._r.harvest_read(
+            Role.BACKEND, _eid(a["execution_id"]), path, _int(a["offset"]), _int(a["length"])
+        )
 
     def _observe_backend(self, a: Mapping[str, Any]) -> Reply:
         return self._r.observe_entries(Role.BACKEND, _eid(a["execution_id"]))
@@ -280,7 +297,7 @@ class Background:
             return
         self._orphans_next = now + ORPHAN_SWEEP_NS
         try:
-            found = self.reaper.sweep_orphans()
+            found = self.reaper.sweep_orphans() + self.reaper.sweep_staging_orphans()
         except PortUnavailable:
             return
         if found:

@@ -34,7 +34,12 @@ from app.creation_broker.ports import EntryVerifier, NoEntryVerifier, ReaperPort
 from app.creation_broker.replay_store import ReplayStore, ReplayStoreUnavailable
 from app.creation_broker.service import BrokerServer
 from app.creation_broker.signing import DOMAIN, RecordSigner, RecordVerifier
-from app.creation_broker.slots import NoOutputCustody, RuntimeSlotProvider
+from app.creation_broker.slots import (
+    AckOutputCustody,
+    NoOutputCustody,
+    OutputCustody,
+    RuntimeSlotProvider,
+)
 from app.keytool.pins import PinError, load_pin
 from app.phase_switch.models import ATTESTATION_DOMAIN, PHASE_ACK_DOMAIN, PHASE_REQUEST_DOMAIN
 from app.phase_switch.nft import digest, render_ruleset
@@ -90,6 +95,7 @@ def build(
     k2 = load_k2(cfg.k2, env)
     reaper: ReaperPort = UnavailableReaper()  # no reaper configured: every prepare refuses
     entries: EntryVerifier = NoEntryVerifier()  # likewise: entries cannot be verified
+    custody: OutputCustody = NoOutputCustody()  # likewise: no reaper, no staging directory
     if cfg.reaper_socket is not None and cfg.k3_pin is not None:
         k3 = load_pin(
             cfg.k3_pin, required_domains=[_dom(REAPER_SIGNING_DOMAIN), _dom(ATTESTATION_DOMAIN)]
@@ -102,6 +108,7 @@ def build(
             clock=clock,
         )
         reaper, entries = client, ReaperEntryVerifier(client.observe_entries)
+        custody = AckOutputCustody()
     store = ReplayStore.open(cfg.state_dir)
     store.prune_other_boots(clock.boot_id)
     sink = RateLimitedJournalSink(_emit, time.monotonic_ns, service="creation-broker")
@@ -122,7 +129,7 @@ def build(
         gate=gate,
         store=store,
         clock=clock,
-        slots=RuntimeSlotProvider(cfg.core.installation_id, NoOutputCustody()),
+        slots=RuntimeSlotProvider(cfg.core.installation_id, custody),
         entries=entries,
         sink=sink,
     )

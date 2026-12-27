@@ -33,6 +33,7 @@ from app.reaper_service.dirs import FsRuntimeDirs
 from app.reaper_service.keys import KeyLoadError, load_signing_key
 from app.reaper_service.phase import phase_issuer
 from app.reaper_service.server import Background, DescribeInfo, Dispatcher, ReaperServer
+from app.reaper_service.staging import FsStaging
 from app.reaper_service.transport import UdsForwarderTransport
 
 EX_CONFIG = 78
@@ -58,6 +59,15 @@ def build(
         ack = json.loads(grant["record_json"])["runtime_dir"]
         return int(ack["st_dev"]), int(ack["st_ino"])
 
+    def staging_identity(eid: str) -> tuple[int, int] | None:
+        row = ledger.get_intent(eid)
+        if row is None:
+            return None
+        grant = json.loads(json.loads(row["ack_json"])["record_json"]).get("output_staging")
+        if not isinstance(grant, dict):
+            return None
+        return int(grant["st_dev"]), int(grant["st_ino"])
+
     port = ForwarderDaemonPort(
         transport=UdsForwarderTransport(cfg.forwarder_socket),
         signer=ReaperForwarderSigner(k3),
@@ -74,6 +84,9 @@ def build(
         daemon=port,
         dirs=FsRuntimeDirs(cfg.runtime_root, identity, backend_uid=cfg.backend_uid),
         phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
+        staging=(
+            None if cfg.staging_root is None else FsStaging(cfg.staging_root, staging_identity)
+        ),
     )
     info = DescribeInfo(port.engine_id, cfg.deployment_fingerprint, cfg.accepted_classes)
     return Dispatcher(reaper, clock, info), Background(reaper, port, clock, sink)

@@ -24,7 +24,7 @@ class Custody:
     def __init__(self, identity: Any = (64769, 777)) -> None:
         self.identity, self.calls = identity, 0
 
-    def stage(self, request: Any, slot: OutputStagingSlot) -> tuple[int, int]:
+    def stage(self, request: Any, slot: OutputStagingSlot, ack: Any) -> tuple[int, int]:
         self.calls += 1
         if isinstance(self.identity, Exception):
             raise self.identity
@@ -118,11 +118,11 @@ def test_repeated_slots_are_refused() -> None:
     req = request(
         slots=(
             OutputStagingSlot(slot_id="a", handle_id="out1"),
-            OutputStagingSlot(slot_id="b", handle_id="out1"),
+            OutputStagingSlot(slot_id="b", handle_id="out2"),
         ),
         mode="none",
     )
-    with pytest.raises(PortError, match="output_staging_handle_repeated"):
+    with pytest.raises(PortError, match="output_staging_slot_repeated"):
         prov.bind(req, ack())
 
 

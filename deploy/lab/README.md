@@ -96,6 +96,21 @@ or the rootful socket.
   option of ADR-020 §7.8.4 and is still open as contract decision U-2. Observed must equal
   declared; any ACL, extra link or other owner fails closed (ACL grants are not assumed to work,
   §7.8.5). The reaper's `backend_uid` is how it names the backend as an entry owner.
+  Output custody (U-1, repo-only so far): the reaper is the single owner of the per-execution
+  output-staging directory (`staging_root`, a `0700` reaper-owned subdirectory of its state
+  directory). It creates the directory together with the intent and grants its identity in the
+  signed ack, rolls it back if the intent cannot be committed, and removes it in every cleanup
+  pass (finish, stop, deadline, crash recovery); `runtime_files` is not clean until it is gone
+  (`staging_remaining`), and a directory that is no longer the granted one is left alone
+  (`staging_identity_changed`). Unaccounted directories are recorded, never deleted. The backend
+  harvests only through the reaper (`harvest_list`, `harvest_read`: regular files only, single
+  link, no ACL, bounded names/depth/size/count, nothing followed) into a **new** directory with
+  hash checks, before it reports the execution finished. For the container to mount it, list the
+  output handle in the broker's `per_execution_mounts` and set that handle's path to the same
+  `staging_root` (the broker cannot read the directory and cannot check this: it is an operator
+  invariant). **Not assumed to work**: the mapped-id access that lets the tool write into a
+  `0700` directory (ADR-020 §7.8.5, ADR-017 Amendment 3), and removing files a mapped id owns in a
+  subtree the reaper may not enter; both need the qualification session.
 - The creation broker (`backend/app/creation_broker/`, units and `etc/creation-broker.json.example`
   here) is host-free tested only (`test_creation_broker_service.py`); it has never run under
   systemd or against a daemon. Its reaper port is the fail-closed `UnavailableReaper`, so a broker

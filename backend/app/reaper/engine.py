@@ -8,7 +8,9 @@ is refused before anything else is read. Destructive work happens only through
 
 from __future__ import annotations
 
+import base64
 import json
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -36,7 +38,13 @@ from app.reaper.models import (
     StopState,
 )
 from app.reaper.ownership import dir_problem, ownership_problem
-from app.reaper.ports import DaemonPort, PortUnavailable, RuntimeDirPort
+from app.reaper.ports import (
+    DaemonPort,
+    PortUnavailable,
+    RuntimeDirPort,
+    StagingPort,
+    StagingRefused,
+)
 
 
 class Role(StrEnum):
@@ -58,6 +66,8 @@ _PERMITTED: dict[str, frozenset[Role]] = {
     "record_creation_intent": frozenset({Role.BROKER}),
     "report_created": frozenset({Role.BROKER}),
     "observe_entries": frozenset({Role.BACKEND, Role.BROKER}),
+    "harvest_list": frozenset({Role.BACKEND}),
+    "harvest_read": frozenset({Role.BACKEND}),
     "attest_no_assessment": frozenset({Role.BROKER}),
     "get_attestation": frozenset({Role.BACKEND}),
 }
@@ -97,6 +107,9 @@ class PhaseIssuer(Protocol):
     ) -> SignedRecord: ...
 
 
+log = logging.getLogger("cybersentinel.reaper")
+
+
 class _EngineMismatch(Exception):
     pass
 
@@ -115,7 +128,9 @@ class Reaper:
         daemon: DaemonPort,
         dirs: RuntimeDirPort,
         phase_issuer: PhaseIssuer | None = None,
+        staging: StagingPort | None = None,
     ) -> None:
+        self._staging = staging
         self.ledger = ledger
         self._phase_issuer = phase_issuer
         self._signer = signer
@@ -173,6 +188,16 @@ class Reaper:
         except PortUnavailable:
             return Reply(False, "port_unavailable")
 
+        staged: RuntimeDirGrant | None = None
+        if req.output_staging:
+            if self._staging is None:
+                return Reply(False, "output_custody_unavailable")
+            try:
+                sd, si = self._staging.create(req.execution_id)
+            except PortUnavailable:
+                return Reply(False, "port_unavailable")
+            staged = RuntimeDirGrant(st_dev=sd, st_ino=si)
+
         try:
             with self.ledger.tx() as cur:
                 seq = int(
@@ -189,6 +214,7 @@ class Reaper:
                     ledger_seq=seq,
                     issued_boot_ns=now_boot_ns,
                     runtime_dir=RuntimeDirGrant(st_dev=st_dev, st_ino=st_ino),
+                    output_staging=staged,
                 )
                 signed = self._signer.sign(ack)
                 written = self.ledger.insert_intent(
@@ -212,8 +238,20 @@ class Reaper:
                     (f"names:{req.execution_id}", json.dumps(sorted(req.expected_names))),
                 )
         except (LedgerError, LedgerUnavailable):
+            self._rollback_staging(req.execution_id, staged)
             return Reply(False, "ledger_unavailable")
         return Reply(True, ack=signed)
+
+    def _rollback_staging(self, execution_id: str, grant: RuntimeDirGrant | None) -> None:
+        """No intent was committed, so nothing else will ever clean this directory: remove it."""
+        if grant is None or self._staging is None:
+            return
+        if self.ledger.get_intent(execution_id) is not None:
+            return
+        try:
+            self._staging.remove(execution_id, (grant.st_dev, grant.st_ino))
+        except PortUnavailable:
+            log.warning("staging rollback failed for an uncommitted intent")
 
     # -- creation reports ------------------------------------------------------
 
@@ -281,6 +319,79 @@ class Reaper:
                 ],
             },
         )  # fmt: skip
+
+    # -- output harvest (U-1) ----------------------------------------------------
+
+    def _harvest_gate(self, method: str, peer: Role, execution_id: str) -> Reply | None:
+        if (denied := self._denied(method, peer)) is not None:
+            return denied
+        if self._staging is None:
+            return Reply(False, "output_custody_unavailable")
+        row = self.ledger.get_intent(execution_id)
+        if row is None:
+            return Reply(False, "unknown_execution")
+        if row["state"] != "registered":
+            return Reply(False, "not_open")  # after finish/stop the directory is on its way out
+        obs = self._staging.observe(execution_id)
+        if not obs.exists:
+            return Reply(False, "no_staging")
+        if not obs.identity_matches:
+            return Reply(False, "staging_identity_changed")
+        return None
+
+    def harvest_list(self, peer: Role, execution_id: str) -> Reply:
+        """What the tool left in its staging directory, validated; nothing is copied or trusted.
+
+        Only regular files qualify. Links, special files, ACLs and odd names are reported as
+        rejections (a recorded parser error, never a silent drop); a cap breach refuses the lot.
+        """
+        if (refused := self._harvest_gate("harvest_list", peer, execution_id)) is not None:
+            return refused
+        assert self._staging is not None  # noqa: S101 (the gate checked it)
+        try:
+            manifest = self._staging.manifest(execution_id)
+        except StagingRefused as exc:
+            return Reply(False, exc.reason)
+        except PortUnavailable:
+            return Reply(False, "port_unavailable")
+        return Reply(
+            True,
+            data={
+                "files": [
+                    {"path": f.path, "size": f.size, "sha256": f.sha256} for f in manifest.files
+                ],
+                "rejected": [{"path": r.path, "reason": r.reason} for r in manifest.rejected],
+            },
+        )
+
+    def harvest_read(
+        self, peer: Role, execution_id: str, path: str, offset: int, length: int
+    ) -> Reply:
+        if (refused := self._harvest_gate("harvest_read", peer, execution_id)) is not None:
+            return refused
+        assert self._staging is not None  # noqa: S101
+        try:
+            chunk = self._staging.read(execution_id, path, offset, length)
+        except StagingRefused as exc:
+            return Reply(False, exc.reason)
+        except PortUnavailable:
+            return Reply(False, "port_unavailable")
+        return Reply(
+            True, data={"data": base64.b64encode(chunk).decode("ascii"), "length": len(chunk)}
+        )
+
+    def sweep_staging_orphans(self) -> list[str]:
+        """Record, never delete, staging directories that no intent accounts for."""
+        if self._staging is None:
+            return []
+        known = {r["execution_id"] for r in self.ledger.all_intents()}
+        seen = {d for _, k, d in self.ledger.events() if k == "orphan_staging"}
+        out: list[str] = []
+        for name in self._staging.names():
+            if name not in known and name not in seen:
+                self.ledger.record_event(None, "orphan_staging", name)
+                out.append(name)
+        return out
 
     # -- triggers ------------------------------------------------------------
 
@@ -521,12 +632,21 @@ class Reaper:
                     self._dirs.remove_entry(eid, name)
                 self._dirs.remove_dir(eid)
 
+            sproblem: str | None = None
+            if self._staging is not None:
+                sobs = self._staging.observe(eid)
+                if sobs.exists and not sobs.identity_matches:
+                    sproblem = "staging_identity_changed"
+                elif sobs.exists:
+                    self._staging.remove(eid)
+
             self._check_engine(row)
             after = self._daemon.list_by_execution(eid)
             still_owned = [r for r in after if ownership_problem(r, row) is None]
             still_unknown = [r for r in after if ownership_problem(r, row) is not None]
             gone = all(self._daemon.inspect(r.id) is None for r in removed)
             obs2 = self._dirs.observe(eid)
+            staging_clean = self._staging is None or not self._staging.observe(eid).exists
         except _EngineMismatch:
             return self._settle(row, "pending", "daemon_mismatch", [])
         except PortUnavailable:
@@ -551,8 +671,9 @@ class Reaper:
             ClassWitness(
                 resource_class="runtime_files",
                 witness="reaper",
-                clean=not obs2.exists and not obs2.sockets_bound,
-                evidence="fstatat_and_proc_net_unix",
+                clean=not obs2.exists and not obs2.sockets_bound and staging_clean,
+                evidence="fstatat_and_proc_net_unix"
+                + ("" if self._staging is None else "+staging"),
             ),
             ClassWitness(
                 resource_class="credentials",
@@ -565,10 +686,14 @@ class Reaper:
             return self._settle(row, "ownership_unknown", "unowned_resource", witnesses)
         if dproblem is not None:
             return self._settle(row, "ownership_unknown", dproblem, witnesses)
+        if sproblem is not None:
+            return self._settle(row, "ownership_unknown", sproblem, witnesses)
         if still_owned or not gone:
             return self._settle(row, "pending", "resources_remaining", witnesses)
         if obs2.exists or obs2.sockets_bound:
             return self._settle(row, "pending", "runtime_dir_remaining", witnesses)
+        if not staging_clean:
+            return self._settle(row, "pending", "staging_remaining", witnesses)
         if creds is None:
             return self._settle(row, "pending", "credentials_unwitnessed", witnesses)
         return self._settle(row, "verified", "all_classes_clean", witnesses)

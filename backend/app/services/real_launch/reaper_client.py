@@ -102,6 +102,25 @@ class ReaperBackendClient:
             raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
         return data
 
+    def harvest_list(self, execution_id: str) -> dict[str, Any]:
+        """The reaper's validated manifest of the staged output (U-1)."""
+        out = self._raw(verb="harvest_list", execution_id=execution_id)
+        data = out.get("data")
+        if not out["ok"] or not isinstance(data, dict):
+            raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
+        return data
+
+    def harvest_read(
+        self, execution_id: str, path: str, offset: int, length: int
+    ) -> dict[str, Any]:
+        out = self._raw(
+            verb="harvest_read", execution_id=execution_id, path=path, offset=offset, length=length
+        )
+        data = out.get("data")
+        if not out["ok"] or not isinstance(data, dict):
+            raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
+        return data
+
     # -- lifecycle verbs (each returns the reaper's verdict; it never raises on a refusal) ----
 
     def handshake(self, generation: int, last_checkpoint: Checkpoint | None) -> ReaperReply:

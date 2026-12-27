@@ -20,6 +20,7 @@ from app.creation_broker.records import (
     ContainerSlot,
     EntrySlot,
     NetworkSlot,
+    OutputStagingSlot,
     ProvisionRequest,
 )
 from app.creation_broker.signing import RecordVerifier, SignatureError, SignedRecord
@@ -61,6 +62,7 @@ def intent_for(request: ProvisionRequest, *, installation_id: str, clock: Clock)
         started_boot_ns=clock.boot_ns(),
         deadline_boot_ns=request.lifetime_deadline * _MS,
         expected_names=tuple(names),
+        output_staging=any(isinstance(s, OutputStagingSlot) for s in request.slots),
     )
 
 
@@ -116,6 +118,7 @@ class ReaperBrokerClient:
             or ack.daemon_id != request.daemon_id
             or ack.intent_hash != intent.digest()
             or ack.reaper_boot_id != self._clock.boot_id
+            or (ack.output_staging is not None) != intent.output_staging
         ):
             raise PortError("reaper_ack_mismatch")
         return IntentAck(
@@ -124,6 +127,11 @@ class ReaperBrokerClient:
             boot_id=ack.reaper_boot_id,
             expires_at_ms=request.lifetime_deadline,
             runtime_dir=(ack.runtime_dir.st_dev, ack.runtime_dir.st_ino),
+            output_staging=(
+                None
+                if ack.output_staging is None
+                else (ack.output_staging.st_dev, ack.output_staging.st_ino)
+            ),
         )
 
     def record_creation_intent(self, execution_id: str, slot_id: str, kind: str, name: str) -> None:

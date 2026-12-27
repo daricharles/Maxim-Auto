@@ -17,7 +17,7 @@ _KEYS = {
     "installation_id", "backend_uid", "broker_uid", "forwarder_socket", "state_dir",
     "runtime_root", "k3", "deployment_fingerprint",
 }  # fmt: skip
-_OPTIONAL = {"accepted_classes"}
+_OPTIONAL = {"accepted_classes", "staging_root"}
 _CLASSES = {"real"}
 
 
@@ -37,6 +37,7 @@ class ServiceConfig:
     k3_value: str
     deployment_fingerprint: str
     accepted_classes: frozenset[str]
+    staging_root: Path | None = None
 
 
 def _need(ok: bool, why: str) -> None:
@@ -109,4 +110,5 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         k3_value=k3["value"],
         deployment_fingerprint=fp,
         accepted_classes=frozenset(classes),
+        staging_root=_abs(doc, "staging_root") if "staging_root" in doc else None,
     )

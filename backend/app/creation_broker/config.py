@@ -31,7 +31,7 @@ _OPTIONAL = {
     "runtime_path", "real_enabled", "controls_hash", "max_lifetime_seconds", "max_containers",
     "approved_images", "security_profiles", "entrypoints", "env_allowlist", "mount_handles",
     "output_handles", "permission_profiles", "max_cpu_millis", "max_memory_bytes", "max_pids",
-    "reaper_socket", "k3_pin", "deployment_fingerprint",
+    "reaper_socket", "k3_pin", "deployment_fingerprint", "per_execution_mounts",
 }  # fmt: skip
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _PROFILE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -221,12 +221,20 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         max_memory_bytes=_int(doc, "max_memory_bytes", 0, 1 << 40, 0),
         max_pids=_int(doc, "max_pids", 0, 65_536, 0),
     )
+    per_exec = doc.get("per_execution_mounts", [])
+    _need(
+        isinstance(per_exec, list)
+        and len(set(per_exec)) == len(per_exec)
+        and all(isinstance(h, str) and h in mount_paths for h in per_exec),
+        "per_execution_mounts must name declared mount handles",
+    )
     build = BuildConfig(
         installation_id=install,
         runtime_name="cs-runc",
         apparmor_by_profile=dict(profiles),
         entrypoints={k: tuple(v) for k, v in entry.items()},
         mount_paths=mount_paths,
+        per_execution=frozenset(per_exec),
     )
     core = BrokerConfig(install, backend_uid, daemon_id, runtime_path, build, policy, fingerprint)
     has_reaper = "reaper_socket" in doc

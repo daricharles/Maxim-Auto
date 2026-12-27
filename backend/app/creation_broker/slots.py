@@ -6,10 +6,11 @@ does not create.
   that ``ReaperBrokerClient`` already verified. The broker cannot look inside a reaper-private
   directory, so this binding rests on that signed grant, not on a broker observation. It is derived
   from the execution id and the granted identity only; the slot cannot choose a path or a name.
-* **Output staging.** Nothing creates or cleans a staging directory yet (U-1 output custody), and
-  creating a host object the reaper does not know would leak it. Staging therefore goes through an
-  ``OutputCustody`` port whose default refuses. An implementation must guarantee cleanup coverage
-  *before* it returns an identity.
+* **Output staging (U-1).** The reaper is the single owner: it creates the directory together with
+  the intent (one per execution), removes it in every cleanup pass whatever the outcome, and rolls
+  it back if the intent cannot be committed. The broker binds it from the same K3-signed ack
+  (``AckOutputCustody``), so an identity can only exist once the reaper's ledger already owns the
+  cleanup. ``NoOutputCustody`` remains as the refusing default for a broker without a reaper.
 
 Both are fail-closed: a missing grant, a repeated slot, an identity that does not belong to this
 execution, or a refusing custody raises ``PortError`` before the broker creates anything.
@@ -31,14 +32,29 @@ from app.creation_broker.records import (
 
 
 class OutputCustody(Protocol):
-    def stage(self, request: ProvisionRequest, slot: OutputStagingSlot) -> tuple[int, int]:
-        """Create a fresh private staging directory the reaper will clean; return (dev, ino)."""
+    def stage(
+        self, request: ProvisionRequest, slot: OutputStagingSlot, ack: IntentAck
+    ) -> tuple[int, int]:
+        """The identity of a staging directory whose cleanup the reaper already owns."""
         ...
 
 
 class NoOutputCustody:
-    def stage(self, request: ProvisionRequest, slot: OutputStagingSlot) -> tuple[int, int]:
+    def stage(
+        self, request: ProvisionRequest, slot: OutputStagingSlot, ack: IntentAck
+    ) -> tuple[int, int]:
         raise PortError("output_custody_unavailable")
+
+
+class AckOutputCustody:
+    """The reaper-created staging directory, as granted in its verified, signed ack."""
+
+    def stage(
+        self, request: ProvisionRequest, slot: OutputStagingSlot, ack: IntentAck
+    ) -> tuple[int, int]:
+        if ack.output_staging is None:
+            raise PortError("output_staging_grant_missing")
+        return ack.output_staging
 
 
 def _identity(value: tuple[int, int] | None, reason: str) -> tuple[int, int]:
@@ -96,14 +112,14 @@ class RuntimeSlotProvider:
         staging = [s for s in request.slots if isinstance(s, OutputStagingSlot)]
         if len(dirs) > 1:
             raise PortError("runtime_dir_slot_repeated")
-        if len({s.handle_id for s in staging}) != len(staging):
-            raise PortError("output_staging_handle_repeated")
+        if len(staging) > 1:  # one reaper-owned directory per execution
+            raise PortError("output_staging_slot_repeated")
         out: list[SlotBinding] = []
         for d in dirs:
             out.append(
                 self._binding(request, d, _identity(ack.runtime_dir, "runtime_dir_grant_missing"))
             )
         for o in staging:
-            ident = _identity(self._custody.stage(request, o), "output_custody_invalid")
+            ident = _identity(self._custody.stage(request, o, ack), "output_custody_invalid")
             out.append(self._binding(request, o, ident))
         return tuple(out)

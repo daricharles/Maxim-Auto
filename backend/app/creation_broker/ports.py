@@ -40,6 +40,8 @@ class IntentAck:
     expires_at_ms: int
     # (st_dev, st_ino) of the reaper-created runtime directory, from the K3-signed ack.
     runtime_dir: tuple[int, int] | None = None
+    # (st_dev, st_ino) of the reaper-owned output-staging directory, when one was declared.
+    output_staging: tuple[int, int] | None = None
 
 
 class ReaperPort(Protocol):
