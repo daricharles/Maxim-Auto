@@ -11,6 +11,10 @@ and no peer is contacted. A launch record is signed only from a spec the fence a
 and only after a fence decision was recorded durably. The decision recorder defaults to a refusing
 one: without a persisted, append-only decision there is no launch.
 
+After the scan has stopped, ``finish`` harvests the output through the reaper and *then* asks the
+reaper to clean up (the reaper's staging directory is removed by that cleanup, so the order is
+fixed). A harvest failure is reported and never skips the cleanup request.
+
 Anything that goes wrong *after* objects were created asks the reaper to clean up
 (``execution_finished``) and says so in the outcome; a failed cleanup request is reported, never
 hidden. Nothing here retries, and nothing imports this module until the launch path is wired.
@@ -24,6 +28,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Protocol
 
 from app.creation_broker.records import ProvisionRecord, ProvisionRequest
@@ -40,6 +45,12 @@ from app.services.real_launch.clients import ClientUnavailable
 from app.services.real_launch.coordinator import PrelaunchReport, RealLaunchFacts
 from app.services.real_launch.fence import RealFenceFacts, RealFenceReport, assess_real_fence
 from app.services.real_launch.final_spec import EntryEvidence, RealFinalLaunchSpec
+from app.services.real_launch.harvest import (
+    HarvestError,
+    HarvestResult,
+    HarvestSource,
+    harvest_output,
+)
 from app.services.real_launch.launch_record import (
     FenceDecisionRef,
     FenceNotRecorded,
@@ -138,6 +149,19 @@ class PipelineOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class FinishOutcome:
+    """What happened after the scan stopped: harvest first, cleanup request always (if stopped)."""
+
+    harvested: bool
+    reasons: tuple[str, ...] = ()
+    cleanup_requested: bool = False
+    harvest: HarvestResult | None = None
+
+
+Harvester = Callable[[HarvestSource, str, Path], HarvestResult]
+
+
+@dataclass(frozen=True, slots=True)
 class PipelineClock:
     now_ms: Callable[[], int]  # the broker/reaper boot clock, in ms
     now_boot_ns: Callable[[], int]
@@ -170,7 +194,10 @@ class RealLaunchPipeline:
         evidence: EntryEvidenceSource | None = None,
         assess_fence: FenceAssessor = _default_fence,
         nonce: Callable[[], str] = lambda: secrets.token_hex(32),
+        harvest_source: HarvestSource | None = None,
+        harvester: Harvester = harvest_output,
     ) -> None:
+        self._harvest_source, self._harvester = harvest_source, harvester
         self._prelaunch, self._runtime, self._signer = assess_prelaunch, runtime, signer
         self._receipts = receipt_verifier
         self._fence_facts, self._clock = fence_facts, clock
@@ -314,3 +341,45 @@ class RealLaunchPipeline:
             Stage.STARTED, True, (), provisioned=True, final_spec_hash=spec.final_spec_hash,
             launch_record_hash=built.record_hash, started_ids=started.started,
         )  # fmt: skip
+
+    # -- after the scan --------------------------------------------------------------------------
+
+    async def finish(
+        self, execution_id: str, *, scan_stopped: bool, destination: Path | None
+    ) -> FinishOutcome:
+        """Harvest the stopped scan's output, then ask the reaper to clean up.
+
+        ``scan_stopped`` must be the backend's own confirmation that the scan is no longer running;
+        without it nothing happens (no harvest, no cleanup), so cleanup can never race a live scan's
+        output. Harvest needs the staging directory, which cleanup removes: harvest is therefore
+        always first, and the cleanup request is made even when harvest fails or is cancelled. A
+        refused or failed cleanup request is reported, never hidden.
+        """
+        if not scan_stopped:
+            return FinishOutcome(False, ("scan_not_stopped",))
+        reasons: list[str] = []
+        result: HarvestResult | None = None
+        cleanup = False
+        try:
+            if destination is not None:
+                if self._harvest_source is None:
+                    reasons.append("harvest_unavailable")
+                else:
+                    try:
+                        result = await asyncio.to_thread(
+                            self._harvester, self._harvest_source, execution_id, destination
+                        )
+                    except HarvestError as exc:
+                        reasons.append(f"harvest_{exc.reason}")
+                    except Exception:
+                        log.exception("real_pipeline_harvest_error")
+                        reasons.append("harvest_error")
+        finally:
+            try:
+                reply = await self._runtime.execution_finished(execution_id)
+                cleanup = reply.ok
+                if not reply.ok:
+                    reasons.append("cleanup_request_refused")
+            except (ClientUnavailable, OSError):
+                reasons.append("cleanup_request_failed")
+        return FinishOutcome(result is not None, tuple(reasons), cleanup, result)

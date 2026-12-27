@@ -341,6 +341,7 @@ def test_nothing_in_the_app_imports_the_pipeline() -> None:
     app = Path(__file__).resolve().parents[1] / "app"
     me = app / "services" / "real_launch" / "pipeline.py"
     evidence = app / "services" / "real_launch" / "entry_evidence.py"  # uses its error type only
+    factory = app / "services" / "real_launch" / "factory.py"  # the (unwired) dependency factory
     for path in app.rglob("*.py"):
-        if path not in (me, evidence):
+        if path not in (me, evidence, factory):
             assert "real_launch.pipeline" not in path.read_text(), path

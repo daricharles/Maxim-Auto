@@ -152,9 +152,10 @@ def test_nothing_in_the_app_reaches_the_runtime_or_the_docker_cli_from_it() -> N
     app = Path(__file__).resolve().parents[1] / "app"
     me = app / "services" / "real_launch" / "runtime.py"
     pipeline = app / "services" / "real_launch" / "pipeline.py"
+    factory = app / "services" / "real_launch" / "factory.py"  # the (unwired) dependency factory
     for path in app.rglob("*.py"):
         text = path.read_text()
-        if path not in (me, pipeline):  # the (itself unwired) pipeline may use its denial type
+        if path not in (me, pipeline, factory):  # the pipeline may use its denial type
             assert "real_launch.runtime" not in text and "CreationBrokerRuntime" not in text, path
     own = me.read_text()
     assert not re.search(r"^\s*(from|import)\s.*(DockerCliRuntime|runtime_factory)", own, re.M)

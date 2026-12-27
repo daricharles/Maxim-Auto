@@ -210,3 +210,17 @@ sets it through `PUT /engagements/{id}/lab-flag` only while the engagement is a 
 database triggers freeze it once the engagement is active or any launch decision exists. The fence reads it
 through `SqlLabFlagReader` (unreadable means unset, which denies), and `SqlFenceRecorder` re-checks it before
 appending the permitted fence decision.
+
+## Fenced launch wiring (backend side; not reachable from any request path yet)
+
+`services/real_launch/factory.py` builds the pipeline's collaborators from one validated config
+(broker and reaper-backend sockets, K1 as a systemd credential or an owner-only `0600` file, the root-owned
+K2 pin, daemon id, deployment fingerprint, the pinned ledger epoch, the transport mode and the optional host
+class path). It contacts no peer and refuses on any doubt. The startup clamp is built from the real controls
+manifest, whose flags are all `False`, so `real` stays clamped off (`controls_unmet`); the factory sets no
+`accepted_classes`.
+
+After the backend sees a scan stop, `FencedLaunchService.finish(execution_id, scan_stopped=True,
+destination=...)` harvests the output through the reaper **first** (the reaper's cleanup removes the staging
+directory) and then requests cleanup. Cleanup is requested even if the harvest fails or is cancelled, and a
+refused or failed cleanup request is reported. Without `scan_stopped=True` nothing happens.
