@@ -6,9 +6,10 @@ object:
 
     {"verb": "prepare", "record": <SignedRecord>, "request": "<ProvisionRequest JSON>"}
     {"verb": "start",   "record": <SignedRecord>, "final_spec": "<FinalLaunchSpec JSON>"}
+    {"verb": "hello"}
 
-and the reply is ``{"status", "reason", "receipt", "started"}``. Timeouts bound reading, not the
-broker's own work. Any unexpected error refuses; nothing is retried by the server.
+and the reply is ``{"status", "reason", "receipt", "started", "hello"}``. Timeouts bound reading,
+not the broker's own work. Any unexpected error refuses; nothing is retried by the server.
 """
 
 from __future__ import annotations
@@ -71,15 +72,18 @@ def encode_reply(reply: Reply) -> bytes:
             "reason": reply.reason,
             "receipt": reply.receipt.model_dump() if reply.receipt else None,
             "started": list(reply.started) if reply.started is not None else None,
+            "hello": dict(reply.hello) if reply.hello is not None else None,
         },
         separators=(",", ":"),
     ).encode("ascii")
     return struct.pack(">I", len(body)) + body
 
 
-def decode_request(body: bytes) -> tuple[str, SignedRecord, str] | None:
+def decode_request(body: bytes) -> tuple[str, SignedRecord | None, str] | None:
     try:
         doc: Any = json.loads(body)
+        if isinstance(doc, dict) and doc == {"verb": "hello"}:
+            return "hello", None, ""
         verb = doc["verb"]
         if (
             not isinstance(doc, dict)
@@ -130,6 +134,10 @@ class BrokerServer:
                 return
             parsed = decode_request(body) if body else None
             if parsed is None:
+                reply = Reply("refused", "bad_request")
+            elif parsed[0] == "hello":
+                reply = self._broker.hello(uid)
+            elif parsed[1] is None:
                 reply = Reply("refused", "bad_request")
             elif parsed[0] == "prepare":
                 reply = self._broker.prepare(parsed[1], parsed[2], uid)

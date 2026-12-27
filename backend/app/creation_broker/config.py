@@ -31,7 +31,7 @@ _OPTIONAL = {
     "runtime_path", "real_enabled", "controls_hash", "max_lifetime_seconds", "max_containers",
     "approved_images", "security_profiles", "entrypoints", "env_allowlist", "mount_handles",
     "output_handles", "permission_profiles", "max_cpu_millis", "max_memory_bytes", "max_pids",
-    "reaper_socket", "k3_pin",
+    "reaper_socket", "k3_pin", "deployment_fingerprint",
 }  # fmt: skip
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _PROFILE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -142,6 +142,11 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         isinstance(controls, str) and (controls == "" or bool(HEX64.match(controls))),
         "controls_hash",
     )
+    fingerprint = doc.get("deployment_fingerprint", "")
+    _need(
+        isinstance(fingerprint, str) and (fingerprint == "" or bool(HEX64.match(fingerprint))),
+        "deployment_fingerprint must be 64 lowercase hex characters",
+    )
     images = doc.get("approved_images", [])
     _need(
         isinstance(images, list) and all(isinstance(i, str) and DIGEST.match(i) for i in images),
@@ -223,7 +228,7 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         entrypoints={k: tuple(v) for k, v in entry.items()},
         mount_paths=mount_paths,
     )
-    core = BrokerConfig(install, backend_uid, daemon_id, runtime_path, build, policy)
+    core = BrokerConfig(install, backend_uid, daemon_id, runtime_path, build, policy, fingerprint)
     has_reaper = "reaper_socket" in doc
     _need(has_reaper == ("k3_pin" in doc), "reaper_socket and k3_pin go together")
     return ServiceConfig(

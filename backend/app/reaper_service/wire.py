@@ -11,6 +11,7 @@ import json
 import socket
 import struct
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -27,8 +28,16 @@ class Rpc(Protocol):
 
 
 class UdsRpc:
-    def __init__(self, path: Path, *, timeout_s: float = 10.0) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        timeout_s: float = 10.0,
+        parse: Callable[[bytes], dict[str, Any]] | None = None,
+    ) -> None:
+        """``parse`` defaults to the reaper's closed reply shape; another peer passes its own."""
         self._path, self._timeout = str(path), timeout_s
+        self._parse = parse or parse_reply
 
     @staticmethod
     def _recv(s: socket.socket, n: int, deadline: float) -> bytes:
@@ -58,7 +67,7 @@ class UdsRpc:
                 raw = self._recv(s, n, deadline)
         except (OSError, TimeoutError) as exc:
             raise WireError("the reaper is unreachable") from exc
-        return parse_reply(raw)
+        return self._parse(raw)
 
 
 def parse_reply(raw: bytes) -> dict[str, Any]:

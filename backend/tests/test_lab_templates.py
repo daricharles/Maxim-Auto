@@ -32,6 +32,7 @@ def test_example_configs_load_with_the_real_loaders(tmp_path: Path) -> None:
     assert ph.core.max_relaxed_ns == 900 * 1_000_000_000 and ph.k4_credential == "K4"
     br = load_broker(staged(tmp_path, "creation-broker.json.example"), root_uid=uid)
     assert br.core.policy.real_enabled is False and br.core.policy.max_containers == 0
+    assert br.core.deployment_fingerprint == "0" * 64
     assert br.k2.kind == "credential" and br.phase_socket == Path(
         "/run/cybersentinel/phase-switch.sock"
     )

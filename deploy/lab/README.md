@@ -81,8 +81,13 @@ or the rootful socket.
   /etc/cybersentinel/phase-switch.json [--apply] [--replace]` shows the change by default, writes
   atomically after the real loader accepts it, refuses to replace a different pinned epoch without
   `--replace`, and restarts nothing. Restart the forwarder and phase switch afterwards.
-  Not yet built: the backend-side broker client (`prepare`/`start`/`hello`, C-1) and the broker's
-  `hello` verb. Nothing has run on the host.
+  The backend's broker client (`services/real_launch/broker_client.py`, C-1) offers `hello`,
+  `prepare` and `start`; `prepare` returns a receipt only after `verify_receipt` accepted it
+  against a fresh `hello`. The broker answers `hello` for its backend account only, and refuses
+  (so readiness denies) until `deployment_fingerprint` is set in `creation-broker.json` (it must
+  equal the reaper's) and the daemon answers. `hello` reports `real_enabled`/`controls_hash`
+  but grants nothing; `prepare`/`start` re-check the policy every time. Nothing is wired into the
+  live launch path and nothing has run on the host.
 - The creation broker (`backend/app/creation_broker/`, units and `etc/creation-broker.json.example`
   here) is host-free tested only (`test_creation_broker_service.py`); it has never run under
   systemd or against a daemon. Its reaper port is the fail-closed `UnavailableReaper`, so a broker

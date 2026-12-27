@@ -80,6 +80,7 @@ class BrokerConfig:
     runtime_path: str  # where the daemon must have cs-runc registered
     build: BuildConfig
     policy: BrokerPolicy
+    deployment_fingerprint: str = ""  # reported by ``hello``; empty means hello refuses
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class Reply:
     reason: str | None = None
     receipt: SignedRecord | None = None
     started: tuple[str, ...] | None = None
+    hello: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +191,42 @@ class CreationBroker:
     ) -> Reply:
         self._audit(event, execution_id, peer_uid, reason, detail)
         return Reply("refused", reason)
+
+    # -- hello ------------------------------------------------------------------------------------
+
+    def hello(self, peer_uid: int) -> Reply:
+        """A fresh, read-only snapshot for the backend's readiness view. It decides nothing.
+
+        Only the backend's account may ask. The daemon id is read from the daemon now (never
+        remembered); an unreachable daemon or an unset fingerprint refuses, so readiness denies.
+        Reporting ``real_enabled`` or ``controls_hash`` grants nothing: ``prepare`` and ``start``
+        re-check the policy on every request.
+        """
+        if peer_uid != self._cfg.backend_uid:
+            return Reply("refused", "peer_not_backend")
+        fp = self._cfg.deployment_fingerprint
+        if not fp:
+            return Reply("refused", "deployment_fingerprint_unset")
+        try:
+            daemon_id = str(self._daemon.info().get("ID", ""))
+        except DaemonError:
+            return Reply("refused", "daemon_unavailable")
+        if not daemon_id:
+            return Reply("refused", "daemon_unavailable")
+        policy = self._cfg.policy
+        return Reply(
+            "ok",
+            None,
+            hello={
+                "boot_id": self._clock.boot_id,
+                "observed_at_ms": self._now_ms(),
+                "daemon_id": daemon_id,
+                "deployment_fingerprint": fp,
+                "controls_hash": policy.controls_hash,
+                "replay_store_ok": self._store.ready(),
+                "real_enabled": policy.real_enabled,
+            },
+        )
 
     # -- prepare ----------------------------------------------------------------------------------
 
