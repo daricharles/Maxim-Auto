@@ -70,6 +70,7 @@ def test_phase_switch_unit_fails_closed_and_orders_before_the_runtime() -> None:
     assert s["[Service]CapabilityBoundingSet"] == ["CAP_NET_ADMIN"]
     assert s["[Service]RestrictAddressFamilies"] == ["AF_UNIX AF_NETLINK"]
     assert s["[Unit]Before"] == ["user@999.service"]
+    assert s["[Service]Type"] == ["notify"]  # READY only after deny-all is read back
     assert any("--deny-all-and-exit" in v for v in s["[Service]ExecStopPost"])
     assert s["[Service]Restart"] == ["always"]
     assert units()["cybersentinel-phase-switch.socket"]["[Socket]SocketUser"] == [
@@ -112,6 +113,7 @@ def test_profile_list_example_is_valid_for_cs_runc(tmp_path: Path, name: str) ->
     mod = importlib.util.module_from_spec(spec)
     loader.exec_module(mod)
     setattr(mod, "ROOT_UID", os.getuid())  # noqa: B010
+    setattr(mod, "initial_userns", lambda: True)  # noqa: B010
     f = tmp_path / "list"
     shutil.copy(LAB / "etc" / name, f)
     os.chmod(f, 0o644)

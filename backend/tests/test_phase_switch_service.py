@@ -490,3 +490,70 @@ def test_main_refuses_to_start_and_deny_all_and_exit(
     assert runner.mode == "deny_all"  # a stop or crash always ends in deny-all
     runner.fail_apply = True
     assert pmain.main(["--config", str(cfg), "--deny-all-and-exit"]) == 1
+
+
+# -- READY=1 only after deny-all (Type=notify: Before=user@999 then means the gate is closed) --
+
+
+def test_sd_notify_sends_ready_and_ignores_bad_sockets() -> None:
+    from app.core.sd_notify import notify_ready
+
+    d = tempfile.mkdtemp(prefix="cs-")
+    path = os.path.join(d, "n")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    srv.bind(path)
+    srv.settimeout(2)
+    assert notify_ready({"NOTIFY_SOCKET": path}) is True
+    assert srv.recv(64) == b"READY=1"
+    srv.close()
+    assert notify_ready({}) is False
+    assert notify_ready({"NOTIFY_SOCKET": "relative/path"}) is False
+    assert notify_ready({"NOTIFY_SOCKET": "vsock:1:2"}) is False
+    assert notify_ready({"NOTIFY_SOCKET": os.path.join(d, "absent")}) is False
+
+
+def _serving_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, notify_ok: bool
+) -> tuple[list[str], Rig]:
+    rig = Rig()
+    rig.nft.mode = "relaxed"  # whatever was there, start() must close it before READY
+    events: list[str] = []
+    real_start = rig.ps.start
+
+    def start() -> None:
+        real_start()
+        events.append(f"start:{rig.nft.mode}")
+
+    monkeypatch.setattr(rig.ps, "start", start)
+    cfg = write_cfg(tmp_path / "c.json")
+    monkeypatch.setattr(pmain, "load_config", lambda p: load_config(p, root_uid=MY_UID))
+    monkeypatch.setattr(pmain, "build", lambda c: rig.ps)
+    a, b = socket.socketpair()
+    monkeypatch.setattr(pmain, "inherited_listener", lambda: a)
+    monkeypatch.setenv("NOTIFY_SOCKET", "/run/systemd/notify")
+
+    def ready() -> bool:
+        events.append(f"ready:{rig.nft.mode}")
+        return notify_ok
+
+    monkeypatch.setattr(pmain, "notify_ready", ready)
+    monkeypatch.setattr(psvc.PhaseSwitchServer, "serve_forever", lambda self, stop: None)
+    assert pmain.main(["--config", str(cfg)]) == (0 if notify_ok else 1)
+    a.close()
+    b.close()
+    return events, rig
+
+
+def test_ready_is_sent_after_deny_all_is_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events, rig = _serving_main(tmp_path, monkeypatch, notify_ok=True)
+    assert events == ["start:deny_all", "ready:deny_all"]
+    assert rig.nft.mode == "deny_all"
+
+
+def test_failing_to_notify_leaves_deny_all_and_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events, rig = _serving_main(tmp_path, monkeypatch, notify_ok=False)
+    assert events[-1] == "ready:deny_all" and rig.nft.mode == "deny_all"

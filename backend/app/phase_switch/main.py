@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.core.audit_journal import RateLimitedJournalSink
 from app.core.boot_clock import BootClock
+from app.core.sd_notify import notify_ready
 from app.core.socket_activation import ActivationError, inherited_listener
 from app.creation_broker.signing import RecordSigner, RecordVerifier
 from app.keytool.pins import PinError, load_pin
@@ -102,6 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         return EX_CONFIG
     except (RuntimeError, NftError) as exc:
         sys.stderr.write(f"cybersentinel-phase-switch: refusing to start: {exc}\n")
+        return 1
+    if not notify_ready() and os.environ.get("NOTIFY_SOCKET"):
+        sys.stderr.write("cybersentinel-phase-switch: could not notify systemd\n")
+        ps.nft.apply_deny_all()
         return 1
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

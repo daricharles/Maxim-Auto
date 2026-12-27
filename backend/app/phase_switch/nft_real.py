@@ -3,8 +3,9 @@
 Everything that is not measured is marked. Measured on ``wp0s-lab``: only that
 ``meta skuid <uid> drop`` in an output-hook chain blocked a rootless container's IPv4 and DNS and
 left the Docker API working.
-**Unverified until a host session:** the exact ``nft -j`` JSON shape parsed below, whether the
-``add``/``delete``/recreate batch is atomic enough on this kernel (B.11), and the device-match form.
+**Verified on wp0s-lab (Session B, nft 1.1.6, kernel 7.0.0-48):** the ``nft -j`` JSON shape parsed
+below, and the ``add``/``delete``/recreate batch (35 re-applies while a uid 999 probe ran: no
+connection got through; a small sample, not a proof). **Still unverified:** the device form.
 
 Fail-closed by construction: any state this driver does not fully recognise reads as ``unknown``,
 which the state machine answers by restoring deny-all (and refusing to relax in that call). A JSON
@@ -29,7 +30,7 @@ from app.phase_switch.nft import (
     render_ruleset,
 )
 
-NFT_PATH = "/usr/sbin/nft"  # [Unverified] path on the target; the unit pins it
+NFT_PATH = "/usr/sbin/nft"  # verified on wp0s-lab
 TIMEOUT_S = 10.0
 MAX_OUTPUT = 1 << 20
 
