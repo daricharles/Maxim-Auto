@@ -389,3 +389,23 @@ def test_a_request_without_entries_touches_nothing(tmp_path: Path) -> None:
     from tests.creation_broker_helpers import container, request
 
     provisioner(tmp_path / "nowhere").create(request(mode="none", slots=(container(),)))
+
+
+def test_the_parent_is_opened_without_read_permission(
+    granted: tuple[Path, str], monkeypatch: Any
+) -> None:
+    """The parent grants the backend ``--x`` only, so it must be opened with O_PATH (Session D:
+    an O_RDONLY open of it failed with EACCES on the real kernel)."""
+    root, _ = granted
+    opened: list[tuple[str, int]] = []
+    real_open = os.open
+
+    def spy(path: Any, flags: int, *a: Any, **kw: Any) -> int:
+        opened.append((str(path), flags))
+        return real_open(path, flags, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    request = bundle_with_policy(SOCKET_POLICY).broker_request
+    provisioner(root).create(request)
+    (flags,) = [f for p, f in opened if p == str(root)]
+    assert flags & os.O_PATH and not flags & (os.O_RDWR | os.O_WRONLY)

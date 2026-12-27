@@ -268,6 +268,52 @@ Real reaper, forwarder, phase switch and creation broker under systemd, with rea
 **Revert (verified)**
 Units, sockets, configs, keys, `/opt` trees, state and runtime dirs, the leftover container, the nft table `inet cybersentinel_egress`, `/usr/local/sbin/cs-runc`, the test harness, the `daemon.json` change (restored, daemon restarted, same daemon id), the apt packages (purged) and the `systemd-creds` host secret were all removed. The pre-existing user docker drop-in `10-acl.conf` and its ACLs were left alone. The nft ruleset hash was not stable between runs because of rootful docker, so only the table list was compared (no `cybersentinel` table remains). The throwaway `claude-spike` account, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove.
 
+## Session D results (wp0s-lab, 2026-12-27, c0 `operator_attested_lab (unverified)`)
+
+Candidate A qualification (A to G below; the broker `start` verb and the fenced pipeline were not driven, see Not run). `real` stayed denied: `accepted_classes` empty, every control flag `False`, `MockExecutionAdapter` untouched, migrations untouched. The reboot test (Step 10) was deferred. Code at commit `e23d71d` plus the one fix below. Throwaway account `claude-spike`; scratch configs only.
+
+**A. Exact-ACL round trip on a real kernel (real accounts, real code, scratch root `/run/csD-root`)**
+- Subjects resolved from the real `/etc/subuid`: `AclSubjects(backend_uid=995, daemon_uid=999, mapped_uid=265531)`.
+- Reaper (992) `prepare_root` and `create`: parent `user::rwx|user:cybersentinel:--x|user:cybersentinel-runtime:--x|group::---|mask::--x|other::---`; directory `user::rwx|user:cybersentinel:rwx|user:cybersentinel-runtime:--x|user:265531:--x|group::---|mask::rwx|other::---`. A directory left from a failed first attempt was adopted, as designed.
+- Backend (995) provisioner: socket `user::rw-|user:265531:-w-|group::---|mask::-w-|other::---` (0620), protected file `user::r--|user:265531:r--|group::---|mask::r--|other::---` (0440).
+- Reaper `observe_entries`: identity matches, `dir_acl` and `parent_acl` equal the closed table, entries `socket backend 0620 nlink 1` and `file backend 0440 nlink 1` with the table ACL text.
+- **Fix found:** the backend could not open the `--x`-only parent for reading (`EACCES`). The provisioner now opens the parent with `O_PATH`.
+- Tamper probes, each seen by the reaper's observation as different from the table: `chmod 0600` gives mode 0600 and `mask::---`; `chmod 0440` brings the mask back to `r--` (equal to the table again); a foreign named uid shows as `user:uid:1002:r--` with `mask::rw-`; `setfacl -b` leaves an empty ACL; a default ACL on the directory makes `dir_acl` differ, and removing it makes it equal again.
+- Kernel behaviour matches the in-memory model used by the host-free tests for these cases (mode rewrite from the ACL, mask rewrite from `chmod`, entry order).
+- Isolation: the backend cannot list the parent, and cannot list another directory that has no grant for it. It **can** list any execution directory whose name it knows, because every directory carries `user:backend:rwx`. The confinement to one execution rests on the parent not being listable and on the ids being unguessable, not on the ACL. `cybersentinel-runtime`, `nobody`, the creator and the forwarder cannot list the directory.
+- Not run: the container reading the file and connecting to the socket through the read-only mount (needs E).
+
+**B. Parent ACL on tmpfs across restarts (the real reaper under systemd, `reaper.json` from the example)**
+- First start applied `user:cybersentinel:--x`, `user:cybersentinel-runtime:--x`, `mask::--x`, no default entry (`getfacl -p /run/cybersentinel-reaper`).
+- `systemctl restart`: unchanged. ACL removed by hand with the service stopped: re-applied on the next start. A default ACL planted with the service stopped: the service starts, logs `runtime_root_acl_unavailable`, and leaves the directory as it found it (no grant, so the backend cannot traverse); removing the default entry and restarting re-applies the ACL.
+- The backend and the daemon account can stat a known name below the parent and cannot list it. The parent is on a tmpfs (`/run`), so the grant has to be re-applied after every boot; the reboot itself was not run.
+
+**C. `cs-runc` seccomp denial (registered in the rootless `daemon.json`, test profile `cs-tool-v1`, closed list file, image `busybox` and `python:3-slim`)**
+- `mkdir` as uid 65532 under `cs-runc`: `mkdir: can't create directory '/tmp/x': Operation not permitted`; `touch` and a file write work. Python `os.mkdir` and `os.mkdirat` both fail with errno 1. The same `mkdir` under the default runc succeeds (rc 0).
+- No annotation: `cs-runc refused: annotation_missing`. `--security-opt seccomp=unconfined`: `cs-runc refused: seccomp_missing`.
+- The container's `/proc/<pid>/attr/current` is `cs-tool-v1 (enforce)`.
+- A minimal Python runtime works without `mkdir` (a file write is enough). A real tool's runtime was not tried.
+
+**D. Broker ownership labels (real broker, reaper, forwarder, phase switch under systemd; scratch configs with `accepted_classes: ["real"]`, `real_enabled: true`, an approved `python:3-slim` digest, host-class record written for the test)**
+- `prepare` succeeded through the real broker. The container carries `cs-runc`, the annotation `io.cybersentinel.apparmor-profile=cs-tool-v1` and the labels `cybersentinel.owner=creation-broker` and `cybersentinel.runtime_kind=rootless`.
+- After `credentials_revoked` and `execution_finished` the reaper logged `all_classes_clean` / `verified` and the container, the runtime directory (with its socket and file) and the staging directory were gone. No `ownership_unknown`. Without `credentials_revoked` the pass stays `pending: credentials_unwitnessed` and ends `failed: credentials_unwitnessed:retry_budget_exhausted` after the retry budget (seen on the first run).
+
+**E. First container start under `cs-runc`**
+- Backend `RuntimeEntryProvisioner` created `agent.sock` and `secret.txt`; the reaper's `observe_entries` showed exactly the closed ACL text for the directory, the parent and both entries.
+- The broker-created container was then started with `docker start` (not through the broker `start` verb). As uid 65532 it printed: `list-dir 13` (the mapped uid has `--x` on the directory, so it cannot list it), `file protected` (read through the mapped-uid ACL), `sock b'pong-from-backend\n'` (connect to the backend's socket through the read-only bind mount, the backend serving it), `mkdir 1` (seccomp), `write-in-ro-mount 30`. Exit 0.
+- **Finding:** with an output-staging mount in the same container, `prepare` failed with `daemon_status_400`. The staging directory is `0700` reaper-owned with no grant for the daemon account, and the closed ACL profile only covers the runtime directory. The mount of the runtime directory alone passed. The cause was not isolated further (`docker create` of a container with that source succeeds; the check is at start). Output staging through the broker is therefore **not qualified**; it needs its own grant decision (ADR-020 §22 does not cover it).
+
+**F. Crash and kill drills**
+- Backend gone after `prepare` (no heartbeat, no finish), then `kill -9` of the broker, then `kill -9` of the reaper: systemd restarted the reaper in about 2 s, the parent ACL was re-applied, the running state was left alone. The orphan container and its directory stayed for about 9 minutes and were then removed (the intent lifetime was 600 s); the ledger line stayed `pending: credentials_unwitnessed` until the later stop pass, which logged `all_classes_clean` for it. The restart did not clean up earlier, so a crashed backend leaves a container for up to its lifetime.
+- The broker's state is in memory only: after its kill it was active again and `start` would refuse with `execution_state_unknown` (documented, not exercised).
+
+**G. Emergency stop**
+- With a running container (uid 65532, `sleep 300`), the backend client sent `handshake`, then `stop`. The reply was `ok=True`, state `stop_failed`; `status` was `latched` at once and stayed latched. The container and the runtime directory were gone at the next check (about 25 s later) and the log shows `all_classes_clean`. The reply state `stop_failed` is unexplained (probably the first pass found credentials unwitnessed) and needs a closer look; the `stopping` display was not observed. The nft table kept `meta skuid 999 drop` throughout (network mode `none`, so no relax was involved).
+
+**Not run:** the broker `start` verb and the fenced pipeline end to end (nothing calls the factory), a phase-switch relax, a container with network, a protected-file content source, the reboot (Step 10), the root-owned drop-in comparison, `cargo test`.
+
+**Revert (verified):** units, sockets, configs, keys, credentials, pins, the host-class record, `/opt` trees, state and runtime dirs, `/usr/local/sbin/cs-runc`, the AppArmor test profile (unloaded), the nft table, the `daemon.json` change (restored; the daemon id is unchanged and `cs-runc` is no longer listed), the `systemd-creds` host secret and the temporary files were removed. No container remains. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove. The Session D private key stays only in the local scratchpad.
+
 ## Runtime-directory ACL profile and no-`mkdir` containers (ADR-020 §22; repo only, not yet run on a host)
 
 - **Reaper config:** `daemon_uid`, `runtime_account` and `container_uid` go together (all or none). The

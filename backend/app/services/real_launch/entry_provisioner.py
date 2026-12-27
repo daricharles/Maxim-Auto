@@ -109,7 +109,8 @@ class RuntimeEntryProvisioner:
 
     def _open_directory(self, execution_id: str, subjects: AclSubjects) -> int:
         """The delegated directory: a real directory of the reaper with exactly the closed ACL."""
-        root = os.open(self._root, _DIR)
+        # The parent is --x only (no read), so it can be traversed but not opened for reading.
+        root = os.open(self._root, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             dfd = os.open(execution_id, _DIR, dir_fd=root)
         finally:
