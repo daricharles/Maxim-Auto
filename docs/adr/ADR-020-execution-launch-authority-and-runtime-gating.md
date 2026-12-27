@@ -1424,3 +1424,57 @@ deployment; reboot, restart and concurrency behaviour under any of them.
 - **Comparison.** Done by the callers against the declared policy, and **observed must equal declared** (§7.8.3 rule 4): a wider or a silently narrower mode, an extra link, another owner or an undeclared or missing entry each denies. The fence (`entry_permission_mismatch`) and the broker at `start` (§7.8.4 step 9, which also compares an identity digest over everything observed, so a changed object with an identical policy is still detected) both apply it.
 - **ACLs fail closed.** A declared policy is the closed mapping `{owner, mode}`; it cannot express an ACL grant. Any POSIX ACL attribute on an entry therefore denies. ACL support and the mapped-id grant remain unqualified (§7.8.5), and nothing is "made to work" by tolerating one.
 - **Status.** Implemented and tested host-free only (reaper engine, filesystem observer, both clients, `ReaperEntryEvidence`, `ReaperEntryVerifier`). Not run on any host. `C-RTDIR` stays unflipped: U-2(f) (profile table, mapped-id application and id-map reader), the §7.8.5 qualification items and output custody (§18.3) are open, and the controls manifest is unchanged.
+
+## 22. Amendment (2026-12-27, Session C results: runtime-directory delegation and output cleanup; owner decisions)
+
+This amendment closes the delegation question of §7.8.5 (Q-7) and the mapped-id staging-cleanup problem measured in Session C. It flips **no** control, applies no grant on any host and changes no migration. `real` stays denied.
+
+### 22.1 What Session C measured (wp0s-lab, rootless daemon account 999, container user 65532 mapped to host uid 265531)
+
+- The rootless daemon cannot bind-mount a reaper-owned 0700 directory (`daemon_status_400`). A grant for the daemon account alone lets the container start, but the mapped uid is still refused.
+- A named ACL for the mapped uid lets the container list the directory and read a file. `connect()` to a socket through a **read-only** bind mount works. Entries created after the container starts are visible.
+- A named ACL makes the group bits of `ls` show the **mask**, and a later `chmod` rewrites the mask (it zeroed the effective permissions in the test).
+- A container-created 0700 subdirectory owned by the mapped uid cannot be entered, emptied or removed by the reaper. Top-level files it creates can be unlinked. A default ACL does not help, because the container's own `chmod` resets the mask.
+- `/etc/subuid` and the daemon's `/proc/<pid>/uid_map` are world-readable.
+
+### 22.2 Decision #5: Candidate A (narrowed). Candidate B is the recorded fallback
+
+Candidate B (`SCM_RIGHTS`) would only replace the backend's access to the directory. The daemon and the mapped uid still need a grant, and the only mechanism measured for them is an ACL. B therefore does not remove the need for an ACL verifier, and adds descriptor passing to the reaper protocol. **Candidate A is chosen, narrowed to a closed ACL.** If the Session D ACL qualification fails, B is the fallback (an ADR amendment, not an implicit switch).
+
+**This amends §21 "ACLs fail closed".** Any POSIX ACL still denies, **except** an ACL that is exactly equal to the closed ACL declared in the hashed policy of the entry (or fixed by the table below for the directory and its parent). The rule is unchanged for everything else: a missing, extra, wider, narrower, default, unparseable or differently ordered ACL denies. Nothing is made to work by tolerating one.
+
+**Grammar (canonical text, compared by equality).** Entries are `tag:subject:perm`, joined by `,`, in the fixed order `user::`, named `user:`, `group::`, named `group:`, `mask::`, `other::`. Named user subjects are symbolic and resolved by the reaper, never taken from the request:
+- `backend`: the configured backend uid;
+- `daemon`: the configured rootless daemon account uid;
+- `mapped`: the uid the reaper computes as `subuid_start + container_uid - 1` from the runtime account's single `/etc/subuid` range and the configured container user (the approved image user is fixed by the broker's `User` check). Container uid 0 maps to the daemon account itself and is refused. A missing, duplicated or out-of-range subuid line leaves `mapped` unresolved;
+- any other uid appears as `uid:<n>` and so can never equal a declared policy; a named group appears as `gid:<n>`.
+
+**Closed table (`*_acl_v1`; any change is a new table version):**
+
+| Object | Owner | Mode | Canonical ACL |
+|---|---|---|---|
+| runtime directory | reaper | 0700 + ACL | `user::rwx,user:backend:rwx,user:daemon:--x,user:mapped:--x,group::---,mask::rwx,other::---` and **no default ACL** |
+| parent of the runtime directories | reaper | | `user::rwx,user:backend:--x,user:daemon:--x,group::---,mask::--x,other::---` (no `r` for anyone else, so execution ids cannot be listed) |
+| socket (`rt_socket`) | backend | 0620 | `user::rw-,user:mapped:-w-,group::---,mask::-w-,other::---` |
+| secret file (`rt_secret_file`) | backend | 0440 | `user::r--,user:mapped:r--,group::---,mask::r--,other::---` |
+
+The **mask must equal the declared mask exactly**, so a `chmod` that rewrites it is detected as a mismatch rather than tolerated. There are no group, other, default or inheritable entries.
+
+**Verification.** The independent reaper observation (§21) additionally reports, for each entry, the canonical ACL text (`""` for none, `unparseable` when the attribute does not have the closed binary shape), and for the directory and its parent the same text. The callers compare by equality: the fence evidence source raises `EvidenceUnavailable`, and the broker's re-verification at `start` denies `runtime_dir_acl_mismatch` or `entry_permission_mismatch`. A declared `acl` that is not itself in canonical form denies. The reaper, not the backend or the request, resolves `backend`, `daemon` and `mapped`.
+
+**Residual (unchanged in kind).** The backend owns its socket and file and could change them after launch; the periodic re-verification candidate of §7.8.3 covers this.
+
+### 22.3 Decision #3: a flat output directory and no `mkdir` in the container
+
+Chosen: the container writes tool output into a **flat** directory. Directory creation is denied inside the container by seccomp, so a mapped-uid directory the reaper cannot remove is never created.
+- `cs-runc` (§19) removes `mkdir` and `mkdirat` from every allow rule of the seccomp profile in the bundle, and, if the profile's default action is not a denial, adds an explicit `SCMP_ACT_ERRNO` rule for them. A bundle with no seccomp profile is **refused** (`seccomp_missing`): unconfined is never accepted. The rest of the daemon's default profile is untouched.
+- **Tools that need output subdirectories are unsupported under `real` for now.** This also blocks `mkdir` in the container's temporary directories; that is the accepted cost.
+- **Backstop (unchanged):** if a directory still appears, the reaper reports `staging_remaining` / `ownership_unknown`, never marks the execution clean, and the harvest rejects it. A daemon-side janitor is a contingency only and is not designed here.
+
+### 22.4 What does not change
+
+Every control flag stays `False`; `accepted_classes` stays empty; `MockExecutionAdapter` is untouched. This amendment does not apply a grant: the reaper creating the directory with its ACL, the backend applying its entry ACLs and the install step for the parent directory are not built.
+
+### 22.5 Not tested
+
+The exact ACL round trip and mask behaviour under the backend's own operations, the backend confined to one execution directory with a parent that has no `r`, a real container start under `cs-runc` with a seccomp profile that denies `mkdir`, and whether the tool runtime still works without `mkdir` (all Session D).

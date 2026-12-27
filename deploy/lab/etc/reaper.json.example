@@ -8,5 +8,8 @@
   "staging_root": "/var/lib/cybersentinel-reaper/staging",
   "k3": {"source": "credential", "value": "K3"},
   "deployment_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
-  "accepted_classes": []
+  "accepted_classes": [],
+  "daemon_uid": 999,
+  "runtime_account": "cybersentinel-runtime",
+  "container_uid": 65532
 }

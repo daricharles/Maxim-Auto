@@ -156,6 +156,7 @@ class ObservedEntry:
     nlink: int
     size: int
     has_acl: bool
+    acl: str = ""  # canonical closed-ACL text (ADR-020 §22); "" none, "unparseable" otherwise
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,8 @@ class StagingManifest:
 class EntryObservation:
     identity_matches: bool
     entries: tuple[ObservedEntry, ...] = ()
+    dir_acl: str = ""  # the runtime directory's access ACL (plus any default ACL), canonical
+    parent_acl: str = ""  # the same for the directory that holds every execution's directory
 
 
 @dataclass(frozen=True)

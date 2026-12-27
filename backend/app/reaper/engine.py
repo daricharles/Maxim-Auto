@@ -315,10 +315,12 @@ class Reaper:
             True,
             data={
                 "identity_matches": obs.identity_matches,
+                "dir_acl": obs.dir_acl,
+                "parent_acl": obs.parent_acl,
                 "entries": [
                     {
                         "name": e.name, "kind": e.kind, "owner": e.owner, "mode": e.mode,
-                        "nlink": e.nlink, "size": e.size, "has_acl": e.has_acl,
+                        "nlink": e.nlink, "size": e.size, "has_acl": e.has_acl, "acl": e.acl,
                     }
                     for e in obs.entries
                 ],

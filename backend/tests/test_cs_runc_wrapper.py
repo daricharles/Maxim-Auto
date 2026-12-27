@@ -22,6 +22,19 @@ SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "lab" / "cs-runc" / "c
 ANN = "io.cybersentinel.apparmor-profile"
 
 
+def SECCOMP(default: str = "SCMP_ACT_ERRNO") -> dict[str, Any]:
+    """A daemon-shaped profile: default deny, an allow list that includes the directory calls."""
+    return {
+        "defaultAction": default,
+        "architectures": ["SCMP_ARCH_X86_64"],
+        "syscalls": [
+            {"names": ["read", "write", "mkdir", "openat", "mkdirat"], "action": "SCMP_ACT_ALLOW"},
+            {"names": ["mkdirat"], "action": "SCMP_ACT_ALLOW", "args": [{"index": 0}]},
+            {"names": ["clone"], "action": "SCMP_ACT_ALLOW"},
+        ],
+    }
+
+
 def load() -> Any:
     loader = importlib.machinery.SourceFileLoader("cs_runc", str(SCRIPT))
     spec = importlib.util.spec_from_loader("cs_runc", loader)
@@ -58,6 +71,7 @@ class Env:
             "ociVersion": "1.2.0",
             "process": {"args": ["/bin/tool"], "user": {"uid": 65532}},
             "annotations": {ANN: "cs-tool-v1", "other": "x"},
+            "linux": {"seccomp": SECCOMP()},
         }
         doc.update(over)
         return doc
@@ -396,3 +410,83 @@ def test_namespace_probes_fall_back_safely(env: Env, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr("builtins.open", broken)
     assert cs.initial_userns() is False  # unknown means "not the host namespace"
     assert cs.overflow_uid() == 65534
+
+
+# -- no directory creation inside the container (ADR-020 §22.3) -------------------------------
+
+
+def _allowed(spec: dict[str, Any]) -> set[str]:
+    return {
+        n
+        for r in spec["linux"]["seccomp"]["syscalls"]
+        if r["action"] == "SCMP_ACT_ALLOW"
+        for n in r["names"]
+    }
+
+
+def test_mkdir_and_mkdirat_are_removed_from_the_allow_list_and_the_rest_is_kept(env: Env) -> None:
+    env.write(env.spec())
+    assert create(env) == 0
+    spec = env.spec_now()
+    assert _allowed(spec) == {"read", "write", "openat", "clone"}
+    assert spec["linux"]["seccomp"]["defaultAction"] == "SCMP_ACT_ERRNO"
+    assert spec["linux"]["seccomp"]["architectures"] == ["SCMP_ARCH_X86_64"]
+    # a rule that named only the denied calls is gone, not left empty
+    assert all(r["names"] for r in spec["linux"]["seccomp"]["syscalls"])
+
+
+def test_an_allow_by_default_profile_gets_an_explicit_deny_rule(env: Env) -> None:
+    doc = env.spec()
+    doc["linux"]["seccomp"] = SECCOMP("SCMP_ACT_ALLOW")
+    env.write(doc)
+    assert create(env) == 0
+    last = env.spec_now()["linux"]["seccomp"]["syscalls"][-1]
+    assert last == {"names": ["mkdir", "mkdirat"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1}
+    assert not {"mkdir", "mkdirat"} & _allowed(env.spec_now())
+
+
+@pytest.mark.parametrize("action", ["SCMP_ACT_NOTIFY", "SCMP_ACT_LOG", "SCMP_ACT_TRACE"])
+def test_a_non_denying_default_action_is_never_trusted(env: Env, action: str) -> None:
+    doc = env.spec()
+    doc["linux"]["seccomp"] = SECCOMP(action)
+    env.write(doc)
+    assert create(env) == 0
+    assert env.spec_now()["linux"]["seccomp"]["syscalls"][-1]["action"] == "SCMP_ACT_ERRNO"
+
+
+@pytest.mark.parametrize("linux", [None, {}, {"seccomp": None}, {"seccomp": []}])
+def test_a_bundle_without_a_seccomp_profile_is_refused(env: Env, linux: Any) -> None:
+    doc = env.spec()
+    if linux is None:
+        del doc["linux"]
+    else:
+        doc["linux"] = linux
+    env.write(doc)
+    assert create(env) == env.cs.REFUSAL_EXIT
+    assert env.execs == []
+
+
+@pytest.mark.parametrize(
+    "seccomp",
+    [
+        {"syscalls": []},  # no default action
+        {"defaultAction": 5, "syscalls": []},
+        {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": {}},
+        {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": ["x"]},
+        {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"names": "mkdir"}]},
+    ],
+)
+def test_a_malformed_seccomp_profile_is_refused(env: Env, seccomp: dict[str, Any]) -> None:
+    doc = env.spec()
+    doc["linux"]["seccomp"] = seccomp
+    env.write(doc)
+    assert create(env) == env.cs.REFUSAL_EXIT
+    assert env.execs == []
+
+
+def test_a_profile_with_no_rules_and_a_deny_default_already_denies_mkdir(env: Env) -> None:
+    doc = env.spec()
+    doc["linux"]["seccomp"] = {"defaultAction": "SCMP_ACT_ERRNO"}
+    env.write(doc)
+    assert create(env) == 0
+    assert env.spec_now()["linux"]["seccomp"]["syscalls"] == []

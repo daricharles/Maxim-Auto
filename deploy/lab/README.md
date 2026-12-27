@@ -267,3 +267,21 @@ Real reaper, forwarder, phase switch and creation broker under systemd, with rea
 
 **Revert (verified)**
 Units, sockets, configs, keys, `/opt` trees, state and runtime dirs, the leftover container, the nft table `inet cybersentinel_egress`, `/usr/local/sbin/cs-runc`, the test harness, the `daemon.json` change (restored, daemon restarted, same daemon id), the apt packages (purged) and the `systemd-creds` host secret were all removed. The pre-existing user docker drop-in `10-acl.conf` and its ACLs were left alone. The nft ruleset hash was not stable between runs because of rootful docker, so only the table list was compared (no `cybersentinel` table remains). The throwaway `claude-spike` account, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove.
+
+## Runtime-directory ACL profile and no-`mkdir` containers (ADR-020 §22; repo only, not yet run on a host)
+
+- **Reaper config:** `daemon_uid`, `runtime_account` and `container_uid` go together (all or none). The
+  reaper reads `/etc/subuid` on every observation and computes the mapped host uid as
+  `start + container_uid - 1`; container uid 0, a missing or duplicated range, or an out-of-range
+  uid leaves `mapped` unresolved, and then no ACL can match.
+- **What the reaper now reports** for `observe_entries` / `verify_entries`: the canonical ACL text of
+  each entry, of the runtime directory (a default ACL makes it unequal on purpose) and of the parent
+  directory. Callers compare for **equality** with the closed table in
+  `app/creation_broker/posix_acl.py`; a different mask, a group or other grant, an unknown uid or an
+  unparseable attribute denies.
+- **Not built yet:** applying the grants. The reaper creating its directory with the ACL, the backend
+  applying the socket/file ACLs and the install step for the parent directory still have to be
+  written and qualified in Session D. Until then `real` cannot pass the entry evidence.
+- **`cs-runc`** now refuses a bundle with no seccomp profile (`seccomp_missing`) and removes
+  `mkdir`/`mkdirat` from it, so tools that need output subdirectories are unsupported under `real`
+  for now. Re-install the wrapper (`/usr/local/sbin/cs-runc`) when updating.

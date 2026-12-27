@@ -14,6 +14,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from app.creation_broker.posix_acl import AclSubjects, observe_acl
 from app.reaper.models import UUID_RE, DirObservation, EntryObservation, ObservedEntry
 from app.reaper.ports import PortUnavailable
 
@@ -31,9 +32,11 @@ class FsRuntimeDirs:
         *,
         unix_table: Path = _UNIX,
         backend_uid: int | None = None,
+        acl_subjects: Callable[[], AclSubjects] | None = None,
     ) -> None:
         self._root, self._identity, self._unix = root, identity, unix_table
         self._backend_uid = backend_uid
+        self._acl_subjects = acl_subjects
 
     # -- helpers ---------------------------------------------------------------------------------
 
@@ -157,6 +160,41 @@ class FsRuntimeDirs:
             os.close(leaf)
         return any(n.startswith("system.posix_acl_") for n in names)
 
+    def _subjects(self) -> AclSubjects:
+        if self._acl_subjects is not None:
+            try:
+                return self._acl_subjects()
+            except (OSError, ValueError):
+                pass  # unresolved subjects stay numeric, so nothing can match a symbolic policy
+        return AclSubjects(backend_uid=self._backend_uid)
+
+    @staticmethod
+    def _read_acl(path: str, attr: str) -> bytes | None:
+        try:
+            return os.getxattr(path, attr)
+        except OSError as exc:
+            if exc.errno in (errno.ENODATA, errno.ENOTSUP):
+                return None
+            raise PortUnavailable("acl attribute cannot be read") from exc
+
+    def _acl_text(self, fd: int, subjects: AclSubjects, *, with_default: bool) -> str:
+        """Canonical ACL of the object behind ``fd``; a default ACL makes it unequal on purpose."""
+        path = f"/proc/self/fd/{fd}"
+        text = observe_acl(self._read_acl(path, "system.posix_acl_access"), subjects)
+        if with_default and self._read_acl(path, "system.posix_acl_default") is not None:
+            return f"{text};default-present"
+        return text
+
+    def _entry_acl(self, fd: int, name: str, subjects: AclSubjects) -> str:
+        try:
+            leaf = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        except OSError as exc:
+            raise PortUnavailable("entry cannot be opened for inspection") from exc
+        try:
+            return self._acl_text(leaf, subjects, with_default=False)
+        finally:
+            os.close(leaf)
+
     def observe_entries(self, execution_id: str) -> EntryObservation:
         self._check(execution_id)
         root = self._root_fd()
@@ -169,6 +207,9 @@ class FsRuntimeDirs:
                 if not self._matches(execution_id, os.fstat(fd)):
                     return EntryObservation(identity_matches=False)
                 out: list[ObservedEntry] = []
+                subjects = self._subjects()
+                dir_acl = self._acl_text(fd, subjects, with_default=True)
+                parent_acl = self._acl_text(root, subjects, with_default=True)
                 with os.scandir(fd) as it:
                     names = sorted(e.name for e in it)
                 if len(names) > _MAX_ENTRIES:
@@ -184,9 +225,15 @@ class FsRuntimeDirs:
                             nlink=st.st_nlink,
                             size=st.st_size,
                             has_acl=self._has_acl(fd, name),
+                            acl=self._entry_acl(fd, name, subjects),
                         )
                     )
-                return EntryObservation(identity_matches=True, entries=tuple(out))
+                return EntryObservation(
+                    identity_matches=True,
+                    entries=tuple(out),
+                    dir_acl=dir_acl,
+                    parent_acl=parent_acl,
+                )
             except OSError as exc:
                 raise PortUnavailable("runtime directory entries cannot be read") from exc
             finally:

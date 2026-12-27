@@ -17,7 +17,11 @@ _KEYS = {
     "installation_id", "backend_uid", "broker_uid", "forwarder_socket", "state_dir",
     "runtime_root", "k3", "deployment_fingerprint",
 }  # fmt: skip
-_OPTIONAL = {"accepted_classes", "staging_root"}
+_OPTIONAL = {
+    "accepted_classes", "staging_root", "daemon_uid", "runtime_account", "container_uid",
+    "subuid_path",
+}  # fmt: skip
+_ACL_KEYS = {"daemon_uid", "runtime_account", "container_uid"}
 _CLASSES = {"real"}
 
 
@@ -38,6 +42,11 @@ class ServiceConfig:
     deployment_fingerprint: str
     accepted_classes: frozenset[str]
     staging_root: Path | None = None
+    # ACL subjects (ADR-020 §22.2): all of daemon_uid/runtime_account/container_uid, or none
+    daemon_uid: int | None = None
+    runtime_account: str | None = None
+    container_uid: int | None = None
+    subuid_path: Path = Path("/etc/subuid")
 
 
 def _need(ok: bool, why: str) -> None:
@@ -92,6 +101,24 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
           "installation_id")  # fmt: skip
     backend, broker = _uid(doc, "backend_uid"), _uid(doc, "broker_uid")
     _need(backend != broker, "backend_uid and broker_uid must differ")
+    present = _ACL_KEYS & set(doc)
+    _need(
+        not present or present == _ACL_KEYS,
+        "daemon_uid, runtime_account and container_uid go together",
+    )
+    daemon_uid = container_uid = None
+    account: str | None = None
+    if present:
+        daemon_uid = _uid(doc, "daemon_uid")
+        container_uid = doc["container_uid"]
+        _need(
+            isinstance(container_uid, int) and not isinstance(container_uid, bool)
+            and 1 <= container_uid < 1 << 31,
+            "container_uid must be a non-zero id",
+        )  # fmt: skip
+        account = doc["runtime_account"]
+        _need(isinstance(account, str) and bool(re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", account)),
+              "runtime_account")  # fmt: skip
     k3 = doc["k3"]
     _need(isinstance(k3, dict) and set(k3) == {"source", "value"}, "k3 must be {source, value}")
     _need(k3["source"] in ("credential", "file") and isinstance(k3["value"], str), "k3.source")
@@ -111,4 +138,8 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         deployment_fingerprint=fp,
         accepted_classes=frozenset(classes),
         staging_root=_abs(doc, "staging_root") if "staging_root" in doc else None,
+        daemon_uid=daemon_uid,
+        runtime_account=account,
+        container_uid=container_uid,
+        subuid_path=_abs(doc, "subuid_path") if "subuid_path" in doc else Path("/etc/subuid"),
     )

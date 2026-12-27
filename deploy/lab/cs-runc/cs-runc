@@ -8,9 +8,12 @@ For ``create`` and ``run`` it
   1. finds the bundle (``--bundle``/``-b``, else the current directory) and reads ``config.json``;
   2. requires the annotation ``io.cybersentinel.apparmor-profile``, a name matching
      ``^cs-[a-z0-9][a-z0-9-]{0,62}$`` that is in the root-owned closed list;
-  3. **overwrites** ``process.apparmorProfile`` with it (anything already set is discarded),
-     writing the spec atomically; and
-  4. executes the real runc with the original arguments.
+  3. **overwrites** ``process.apparmorProfile`` with it (anything already set is discarded);
+  4. **denies directory creation** (ADR-020 §22.3): requires a seccomp profile in the bundle
+     (``seccomp_missing`` otherwise: unconfined is never accepted), removes ``mkdir`` and ``mkdirat``
+     from every allow rule and, when the profile's default action is not a denial, adds an explicit
+     ``SCMP_ACT_ERRNO`` rule for them; the spec is then written atomically; and
+  5. executes the real runc with the original arguments.
 Every other subcommand is executed untouched.
 
 A refusal exits 125 **before** runc runs, writes a short reason to stderr, and also writes the same
@@ -41,6 +44,9 @@ PROFILE_LIST = "/etc/cybersentinel/apparmor-profiles.list"
 ANNOTATION = "io.cybersentinel.apparmor-profile"
 NAME_RE = re.compile(r"^cs-[a-z0-9][a-z0-9-]{0,62}$")
 REFUSAL_EXIT = 125
+DENIED_SYSCALLS = ("mkdir", "mkdirat")
+DENYING_ACTIONS = frozenset({"SCMP_ACT_ERRNO", "SCMP_ACT_KILL", "SCMP_ACT_KILL_PROCESS",
+                             "SCMP_ACT_KILL_THREAD", "SCMP_ACT_TRAP"})  # fmt: skip
 ROOT_UID = 0  # the owner the list and runc must have (tests substitute their own uid)
 MAX_SPEC = 8 * 1024 * 1024
 MAX_LIST = 64 * 1024
@@ -174,6 +180,33 @@ def check_runc(path: str) -> None:
         raise Refusal("runc_unavailable") from None
 
 
+def deny_mkdir(doc: dict[str, object]) -> None:
+    """Make ``mkdir`` and ``mkdirat`` fail inside the container whatever the daemon's profile says.
+
+    A container-created directory is owned by the mapped uid and 0700, so the reaper could never
+    remove it (ADR-020 §22.1). The rest of the profile is left as the daemon produced it.
+    """
+    linux = doc.get("linux")
+    seccomp = linux.get("seccomp") if isinstance(linux, dict) else None
+    if not isinstance(seccomp, dict):
+        raise Refusal("seccomp_missing")
+    default = seccomp.get("defaultAction")
+    rules = seccomp.get("syscalls", [])
+    if not isinstance(default, str) or not isinstance(rules, list):
+        raise Refusal("seccomp_invalid")
+    kept: list[object] = []
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("names"), list):
+            raise Refusal("seccomp_invalid")
+        names = [n for n in rule["names"] if n not in DENIED_SYSCALLS]
+        if names:  # a rule that named only the denied calls disappears with them
+            rule["names"] = names
+            kept.append(rule)
+    if default not in DENYING_ACTIONS:
+        kept.append({"names": list(DENIED_SYSCALLS), "action": "SCMP_ACT_ERRNO", "errnoRet": 1})
+    seccomp["syscalls"] = kept
+
+
 def rewrite_spec(bundle: str, profiles: frozenset[str]) -> None:
     """Validate the annotation and atomically set ``process.apparmorProfile``."""
     cfg = os.path.join(bundle, "config.json")
@@ -197,6 +230,7 @@ def rewrite_spec(bundle: str, profiles: frozenset[str]) -> None:
     if not isinstance(process, dict):
         raise Refusal("config_invalid")
     process["apparmorProfile"] = name  # anything already set is discarded
+    deny_mkdir(doc)
     data = json.dumps(doc, separators=(",", ":")).encode("utf-8")
     tmp = os.path.join(bundle, f".config.json.cs-runc.{os.getpid()}")
     try:

@@ -19,6 +19,7 @@ from app.creation_broker.entries import (
     parse_observation,
 )
 from app.creation_broker.ports import NoEntryVerifier, PortError
+from app.creation_broker.posix_acl import RT_DIR_ACL_V1, RT_PARENT_ACL_V1
 from app.creation_broker.records import EntrySlot
 from app.reaper.models import EntryObservation, ObservedEntry
 from app.reaper.ports import PortUnavailable
@@ -42,14 +43,24 @@ pytestmark = pytest.mark.filterwarnings("ignore")
 def obs(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "name": "agent.sock", "kind": "socket", "owner": "backend", "mode": 0o660,
-        "nlink": 1, "size": 0, "has_acl": False,
+        "nlink": 1, "size": 0, "has_acl": False, "acl": "",
     }  # fmt: skip
     base.update(over)
     return base
 
 
-def wire(*entries: dict[str, Any], ok: bool = True) -> dict[str, Any]:
-    return {"identity_matches": ok, "entries": list(entries)}
+def wire(
+    *entries: dict[str, Any],
+    ok: bool = True,
+    dir_acl: str = RT_DIR_ACL_V1,
+    parent_acl: str = RT_PARENT_ACL_V1,
+) -> dict[str, Any]:
+    return {
+        "identity_matches": ok,
+        "entries": list(entries),
+        "dir_acl": dir_acl,
+        "parent_acl": parent_acl,
+    }
 
 
 # --- the pure mapping ------------------------------------------------------------------------
@@ -68,18 +79,18 @@ def test_an_observation_maps_to_the_declared_policy_vocabulary() -> None:
     [
         None,
         {},
-        {"identity_matches": 1, "entries": []},
-        {"identity_matches": True, "entries": "x"},
-        {"identity_matches": True, "entries": [{}]},
-        {"identity_matches": True, "entries": [{**obs(), "extra": 1}]},
-        {"identity_matches": True, "entries": [obs(name="Bad Name")]},
-        {"identity_matches": True, "entries": [obs(kind="fifo")]},
-        {"identity_matches": True, "entries": [obs(owner="root")]},
-        {"identity_matches": True, "entries": [obs(mode=True)]},
-        {"identity_matches": True, "entries": [obs(mode=0o10000)]},
-        {"identity_matches": True, "entries": [obs(has_acl="no")]},
-        {"identity_matches": True, "entries": [obs(), obs()]},
-        {"identity_matches": True, "entries": [obs(name=f"e{i}") for i in range(65)]},
+        {**wire(), "identity_matches": 1},
+        {**wire(), "entries": "x"},
+        {**wire(), "entries": [{}]},
+        {**wire(), "entries": [{**obs(), "extra": 1}]},
+        {**wire(), "entries": [obs(name="Bad Name")]},
+        {**wire(), "entries": [obs(kind="fifo")]},
+        {**wire(), "entries": [obs(owner="root")]},
+        {**wire(), "entries": [obs(mode=True)]},
+        {**wire(), "entries": [obs(mode=0o10000)]},
+        {**wire(), "entries": [obs(has_acl="no")]},
+        {**wire(), "entries": [obs(), obs()]},
+        {**wire(), "entries": [obs(name=f"e{i}") for i in range(65)]},
     ],
 )
 def test_a_malformed_observation_is_rejected(bad: Any) -> None:

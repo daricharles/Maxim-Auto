@@ -21,8 +21,9 @@ from app.creation_broker.entries import (
     declared_entries,
     identity_digest,
     observed_policy,
-    parse_observation,
+    parse_observation_full,
 )
+from app.creation_broker.posix_acl import dir_acl_problem
 from app.creation_broker.records import ProvisionRequest
 from app.services.real_launch.clients import ClientUnavailable
 from app.services.real_launch.final_spec import EntryEvidence
@@ -38,11 +39,15 @@ class ReaperEntryEvidence:
         if not declared:
             return ()
         try:
-            identity_ok, observed = parse_observation(self._observe(request.execution_id))
+            identity_ok, observed, acls = parse_observation_full(
+                self._observe(request.execution_id)
+            )
         except (ClientUnavailable, ObservationError) as exc:
             raise EvidenceUnavailable("the reaper could not observe the entries") from exc
         if not identity_ok:
             raise EvidenceUnavailable("the runtime directory is not the one the reaper granted")
+        if dir_acl_problem(*acls) is not None:
+            raise EvidenceUnavailable("the runtime directory ACL is not the closed profile")
         out: list[EntryEvidence] = []
         for entry in observed:
             slot = declared.get(entry["name"])
