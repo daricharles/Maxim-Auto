@@ -21,9 +21,9 @@ annotation value, paths, the spec) is ever echoed, so a hostile bundle cannot in
 An unloaded profile is refused by runc itself; this wrapper cannot read the kernel policy list from
 the daemon's namespace.
 
-Status: [Unverified] on the target until a host session. Measured earlier on wp0s-lab with a
-prototype: the attach, the fail-closed paths and the stop path. Not measured: the JSON log reporting
-below, the root-owned install, and the integrity attestation.
+Status: verified on wp0s-lab (Session B): registered in the rootless daemon.json, the attach, the
+refusals (Docker shows the reported code), the canary and the host-side attr check. Not measured:
+the integrity attestation of this file and of runc, and the install hash pin.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 
-REAL_RUNC = "/usr/bin/runc"  # [Unverified] path on the target; the install step pins its sha256
+REAL_RUNC = "/usr/bin/runc"  # verified on wp0s-lab; the install step should pin its sha256
 PROFILE_LIST = "/etc/cybersentinel/apparmor-profiles.list"
 ANNOTATION = "io.cybersentinel.apparmor-profile"
 NAME_RE = re.compile(r"^cs-[a-z0-9][a-z0-9-]{0,62}$")
@@ -103,6 +103,33 @@ def bundle_of(sub_args: Sequence[str]) -> str:
     return bundle
 
 
+def initial_userns() -> bool:
+    """True in the host's own user namespace (uid 0 is really root)."""
+    try:
+        with open("/proc/self/uid_map", encoding="ascii") as f:
+            return f.read().split() == ["0", "0", "4294967295"]
+    except OSError:
+        return False
+
+
+def overflow_uid() -> int:
+    try:
+        with open("/proc/sys/kernel/overflowuid", encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return 65534
+
+
+def owner_trusted(uid: int) -> bool:
+    """Who may own the profile list and runc. Rootless runtimes run this wrapper inside a user
+    namespace where host root is unmapped and shows up as the overflow uid, while uid 0 there is
+    the daemon account itself, which must never be trusted. So: real root in the host namespace;
+    the overflow uid (an owner this sandbox cannot be) anywhere else. [Verified on wp0s-lab]"""
+    if initial_userns():
+        return uid == ROOT_UID
+    return uid == overflow_uid()
+
+
 def _read_regular(path: str, limit: int, *, root_owned: bool) -> bytes:
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     fd = os.open(path, flags)
@@ -110,7 +137,7 @@ def _read_regular(path: str, limit: int, *, root_owned: bool) -> bytes:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise OSError("not a regular file")
-        if root_owned and (st.st_uid != ROOT_UID or st.st_mode & 0o022):
+        if root_owned and (not owner_trusted(st.st_uid) or st.st_mode & 0o022):
             raise OSError("not root-owned or writable by others")
         data = os.read(fd, limit + 1)
     finally:
@@ -141,7 +168,7 @@ def check_runc(path: str) -> None:
         st = os.stat(path)
         if not stat.S_ISREG(st.st_mode) or not os.access(path, os.X_OK):
             raise OSError
-        if st.st_uid != ROOT_UID or st.st_mode & 0o022:
+        if not owner_trusted(st.st_uid) or st.st_mode & 0o022:
             raise OSError
     except OSError:
         raise Refusal("runc_unavailable") from None

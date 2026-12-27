@@ -14,7 +14,6 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
@@ -23,7 +22,7 @@ SCRIPT = Path(__file__).resolve().parents[2] / "deploy" / "lab" / "cs-runc" / "c
 ANN = "io.cybersentinel.apparmor-profile"
 
 
-def load() -> ModuleType:
+def load() -> Any:
     loader = importlib.machinery.SourceFileLoader("cs_runc", str(SCRIPT))
     spec = importlib.util.spec_from_loader("cs_runc", loader)
     assert spec is not None
@@ -33,14 +32,15 @@ def load() -> ModuleType:
 
 
 @pytest.fixture
-def cs() -> ModuleType:
+def cs() -> Any:
     mod = load()
     setattr(mod, "ROOT_UID", os.getuid())  # the test user stands in for root  # noqa: B010
+    mod.initial_userns = lambda: True
     return mod
 
 
 class Env:
-    def __init__(self, tmp: Path, cs: ModuleType) -> None:
+    def __init__(self, tmp: Path, cs: Any) -> None:
         self.cs = cs
         self.bundle = tmp / "bundle"
         self.bundle.mkdir()
@@ -82,7 +82,7 @@ class Env:
 
 
 @pytest.fixture
-def env(tmp_path: Path, cs: ModuleType) -> Env:
+def env(tmp_path: Path, cs: Any) -> Env:
     return Env(tmp_path, cs)
 
 
@@ -360,3 +360,39 @@ def test_script_has_a_safe_header_and_only_stdlib_imports() -> None:
     }
     assert imports <= {"__future__", "json", "os", "re", "stat", "sys", "time", "collections"}
     assert "shell=True" not in text and "os.system" not in text and "subprocess" not in text
+
+
+# -- rootless: host root is unmapped and shows up as the overflow uid ----------------------------
+
+
+def test_in_a_user_namespace_only_the_overflow_uid_owns_trusted_files(env: Env) -> None:
+    cs = env.cs
+    cs.initial_userns = lambda: False
+    env.write(env.spec())
+    cs.overflow_uid = lambda: os.getuid() + 1  # files here are owned by us, i.e. by a mapped uid
+    assert create(env) == 125 and env.execs == []  # the daemon account's own files are not trusted
+    cs.overflow_uid = lambda: os.getuid()  # now they look like host-root files (unmapped owner)
+    assert create(env) == 0
+
+
+def test_in_a_user_namespace_uid_zero_is_not_trusted(env: Env) -> None:
+    cs = env.cs
+    cs.initial_userns = lambda: False
+    cs.overflow_uid = lambda: 65534
+    setattr(cs, "ROOT_UID", os.getuid())  # noqa: B010  # "uid 0 in the namespace" is the account
+    assert cs.owner_trusted(os.getuid()) is False
+    assert cs.owner_trusted(65534) is True
+
+
+def test_namespace_probes_fall_back_safely(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    cs = load()
+    real_open = open
+
+    def broken(path: str, *a: Any, **k: Any) -> Any:
+        if str(path).startswith("/proc/"):
+            raise OSError
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", broken)
+    assert cs.initial_userns() is False  # unknown means "not the host namespace"
+    assert cs.overflow_uid() == 65534

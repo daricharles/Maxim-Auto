@@ -84,3 +84,47 @@ Verified on the host (local containers only, all host changes reverted afterward
 
 Not verified: the phase-switch unit and `nft`, `cs-runc`, hold-off timing under load, the reduction of `/info` (the
 full document is returned).
+
+## Session B results (wp0s-lab, 2026-12-27, c0 `operator_attested_lab (unverified)`)
+
+All host changes were reverted afterwards (the nft ruleset matched the baseline apart from Docker's packet
+counters). The VM has no TPM2 (`systemd-analyze has-tpm2`: partial, no firmware), so A2 credentials are
+protected by the host key only.
+
+**Phase switch (real `nft`)**
+- The `nft -j` JSON shape and `/usr/sbin/nft` work as assumed (nft 1.1.6). Deny-all on start; `meta skuid 999 drop`
+  blocks a uid 999 connection to a local listener and leaves other accounts alone.
+- Signed relax (K2 request + K3 attestation) applied; the K4 ack verified and its table digest matched the
+  rendered relaxed ruleset. Second relax `already_relaxed`; replay refused; `deny_all` verb applied with a verified ack,
+  its replay still applied (no ack, `request_replayed`).
+- Timer expiry with no traffic: back to deny-all on its own (60 s limit, applied after 61 s).
+- SIGKILL of the service while relaxed: deny-all within 0.32 s (the `ExecStopPost=` run); `systemctl stop` while
+  relaxed: deny-all. There is a sub-second relaxed window after a crash.
+- Drift: table deleted externally restored in 0.4 s; rule flushed externally restored in 1.0 s.
+- Accounts other than the broker (995, 993, 992, an ordinary user, `nobody`) got EACCES at the socket.
+- 35 re-applications of deny-all while a uid 999 probe ran: 0 connections got through (small sample).
+- `LoadCredentialEncrypted=K4:...` works: the service signed acks with the delivered key.
+- **Fix found:** under `Type=simple`, `Before=user@999.service` only orders the fork. The unit is now `Type=notify`
+  and the service sends `READY=1` (`app/core/sd_notify.py`) only after deny-all is read back. With
+  `Type=notify`, three restarts of both units in one transaction started the switch 200-320 ms before `user@999`.
+  A real reboot was not tried (lingering is on for the runtime account, so `user@999` starts at boot).
+
+**`cs-runc`**
+- Registered in the rootless `daemon.json`; Docker shows the refusal text (`cs-runc refused: annotation_missing`,
+  `profile_not_approved`, `annotation_malformed`), so the `--log` JSON reaches the user.
+- **Fix found:** inside the rootless user namespace the wrapper sees host root as the overflow uid (65534) and uid 0
+  is the daemon account, so a plain "owned by uid 0" check refused everything (`profile_list_unavailable`).
+  `owner_trusted()` now trusts uid 0 only in the host namespace, and only the overflow uid inside a user namespace.
+  Not covered: a file owned by some other unmapped host account, and the writability of parent directories.
+- Four-part check on a running container: `HostConfig.Runtime = cs-runc`, the annotation, host
+  `/proc/<pid>/attr/current = cs-tool-v1 (enforce)`; `AppArmorProfile` in inspect stays empty, as measured before.
+- Canary: under `cs-tool-v1` the write failed (rc 1) and the control profile `cs-canary-control` allowed it (rc 0);
+  `--security-opt apparmor=unconfined` did not override the annotation. **A `deny` rule is not logged unless it is
+  `audit deny`**; with `audit deny` the kernel log had exactly one `apparmor="DENIED" profile="cs-tool-v1"` record per run.
+- Not tested: the integrity attestation of `cs-runc` and `runc`, and runs of the real tool profile.
+
+**`systemd-creds` and the key tool**
+- `encrypt` and `decrypt` with `--name=KN - -` work; a blob decrypts only under its own name. `rotate`, `promote`
+  and `revoke` worked for K2 (A1), K3 and K4 (A2). `revoke` leaves `check` failing ("revoked but still installed")
+  until the key is replaced, as designed.
+- The first A2 use created `/var/lib/systemd/credential.secret`; it was removed at cleanup.
