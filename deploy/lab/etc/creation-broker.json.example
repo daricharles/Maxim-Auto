@@ -14,6 +14,7 @@
   "k2": {"source": "credential", "value": "K2"},
   "nft_match": {"kind": "skuid", "value": "999"},
   "deployment_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+  "controls_hash": "0000000000000000000000000000000000000000000000000000000000000000",
   "real_enabled": false,
   "max_containers": 0
 }

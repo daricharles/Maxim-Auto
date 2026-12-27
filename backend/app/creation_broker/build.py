@@ -20,6 +20,10 @@ LABEL_INSTALLATION = "cybersentinel.installation_id"
 LABEL_EXECUTION = "cybersentinel.execution_id"
 LABEL_SLOT = "cybersentinel.slot_id"
 LABEL_REQUEST = "cybersentinel.request_hash"
+# The reaper deletes only resources carrying these (ADR-017 §3); they must equal reaper.models.
+LABEL_OWNER = "cybersentinel.owner"
+LABEL_RUNTIME = "cybersentinel.runtime_kind"
+OWNER_BROKER = "creation-broker"
 APPARMOR_ANNOTATION = "io.cybersentinel.apparmor-profile"
 ICC_OPTION = "com.docker.network.bridge.enable_icc"
 _NS = 1_000_000
@@ -51,6 +55,8 @@ def labels_for(
         LABEL_EXECUTION: request.execution_id,
         LABEL_SLOT: slot_id,
         LABEL_REQUEST: request.request_hash(),
+        LABEL_OWNER: OWNER_BROKER,
+        LABEL_RUNTIME: request.runtime_kind,
         "cybersentinel.kind": kind,
     }
 

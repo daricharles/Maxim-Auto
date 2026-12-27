@@ -24,12 +24,21 @@ control flags stay `False` and `real` stays denied.
 1. Accounts exist: `cybersentinel`, `cybersentinel-creator` (K2), `cybersentinel-reaper` (K3,
    a guessed name), `cybersentinel-forwarder` (new). `install.sh` refuses otherwise.
 2. `reaper_uid` and `broker_uid` in the configs are the real numeric IDs; `match.value` is the
-   rootless runtime's UID (999 on the spike host).
+   rootless runtime's UID (999 on the spike host). The examples use the wp0s-lab layout:
+   `cybersentinel` 995 (`backend_uid`), `cybersentinel-creator` 994 (`broker_uid`),
+   `cybersentinel-forwarder` 993, `cybersentinel-reaper` 992 (`reaper_uid`), runtime 999.
+   Always confirm with `id <account>` on the target; ids differ per host. The broker's
+   `controls_hash` must equal the backend's controls-manifest hash, or `prepare` refuses with
+   `controls_hash_mismatch`; `host_class_path` must be set, or it refuses with
+   `host_boundary_unavailable`. The reaper refuses every intent (`class_not_accepted`) until
+   `real` is in its `accepted_classes`, which stays empty while `real` is denied.
 3. Keys: `cybersentinel-keys generate` for K1-K4, pin files per verifier (forwarder: K3;
    phase-switch: K2 and K3), compare fingerprints out of band, then `check`.
 4. K4 credential is `A2` (`systemd-creds`); the `LoadCredentialEncrypted=` line expects
    `/etc/cybersentinel/credentials/K4.cred`.
-5. `cs-runc` registered in the **rootless** `daemon.json` (`runtimes` and `default-runtime`),
+5. `cs-runc` registered in the **rootless** `daemon.json` (`runtimes` and `default-runtime`; e.g.
+   `"runtimes": {"cs-runc": {"path": "/usr/local/sbin/cs-runc"}}`, then restart the user `docker`
+   service). Until the daemon reports that path the broker refuses with `attestation_not_ok`),
    `apparmor-profiles.list` created from the example, profiles loaded in the kernel.
 
 ## Unverified on the target (do not rely on these)

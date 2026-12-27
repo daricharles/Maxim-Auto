@@ -73,6 +73,7 @@ class Rig:
         self.reaper = Reaper(
             ledger=self.w.ledger, signer=self.w.signer, installation_id=INSTALL, boot_id=boot,
             daemon=self.w.daemon, dirs=self.w.dirs, phase_issuer=phase_issuer(self.att_signer),
+            accepted_classes=frozenset({"real"}),
         )  # fmt: skip
         self.disp = Dispatcher(
             self.reaper, self.clock, DescribeInfo(self.w.daemon.engine_id, FP, frozenset({"real"}))
@@ -448,7 +449,7 @@ def test_alignment_covers_the_phase_switch_config_too(tmp_path: Path) -> None:
     cfg = staged(tmp_path, "phase-switch.json.example")
     align(cfg, epoch, validate=phase_check, apply=True, root_uid=UID)
     assert load_phase(cfg, root_uid=UID).core.accepted_epoch == epoch
-    assert json.loads(cfg.read_text())["broker_uid"] == 991  # nothing else changed
+    assert json.loads(cfg.read_text())["broker_uid"] == 994  # nothing else changed
 
 
 def test_a_different_pinned_epoch_needs_an_explicit_replace(tmp_path: Path) -> None:

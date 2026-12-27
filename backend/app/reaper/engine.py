@@ -129,8 +129,10 @@ class Reaper:
         dirs: RuntimeDirPort,
         phase_issuer: PhaseIssuer | None = None,
         staging: StagingPort | None = None,
+        accepted_classes: frozenset[str] = frozenset(),
     ) -> None:
         self._staging = staging
+        self._accepted_classes = accepted_classes
         self.ledger = ledger
         self._phase_issuer = phase_issuer
         self._signer = signer
@@ -166,6 +168,9 @@ class Reaper:
             return Reply(False, "latched")
         if not self._accepting:
             return Reply(False, "not_accepting_intents")
+        if "real" not in self._accepted_classes:
+            # Every intent is for a real (container) run; fail closed (default: none accepted).
+            return Reply(False, "class_not_accepted")
         if req.installation_id != self.installation_id:
             return Reply(False, "installation_mismatch")
         if req.boot_id != self.boot_id:

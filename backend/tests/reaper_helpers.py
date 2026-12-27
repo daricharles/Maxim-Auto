@@ -170,6 +170,7 @@ class World:
             boot_id=BOOT,
             daemon=self.daemon,
             dirs=self.dirs,
+            accepted_classes=frozenset({"real"}),
         )
 
     def register(self, execution_id: str = EXEC, **over: Any) -> Any:

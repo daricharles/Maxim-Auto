@@ -84,6 +84,7 @@ def build(
         daemon=port,
         dirs=FsRuntimeDirs(cfg.runtime_root, identity, backend_uid=cfg.backend_uid),
         phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
+        accepted_classes=cfg.accepted_classes,
         staging=(
             None if cfg.staging_root is None else FsStaging(cfg.staging_root, staging_identity)
         ),

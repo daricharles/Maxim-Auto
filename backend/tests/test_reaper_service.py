@@ -82,6 +82,7 @@ class Svc:
         self.w.reaper = Reaper(
             ledger=self.w.ledger, signer=self.w.signer, installation_id=INSTALL, boot_id=BOOT,
             daemon=self.w.daemon, dirs=self.w.dirs, phase_issuer=phase_issuer(self.k3),
+            accepted_classes=frozenset({"real"}),
         )  # fmt: skip
         self.d = Dispatcher(self.w.reaper, self.clock)
         self.port = StubPort()
@@ -288,7 +289,7 @@ def test_startup_reconcile_queues_rows_from_an_earlier_boot(tmp_path: Path) -> N
     s.call(Role.BROKER, verb="register_intent", request=intent().model_dump_json())
     other = Reaper(
         ledger=s.w.ledger, signer=s.w.signer, installation_id=INSTALL, boot_id="boot-2",
-        daemon=s.w.daemon, dirs=s.w.dirs,
+        daemon=s.w.daemon, dirs=s.w.dirs, accepted_classes=frozenset({"real"}),
     )  # fmt: skip
     bg = Background(other, s.port, s.clock, s.notes)  # type: ignore[arg-type]
     bg.step()
