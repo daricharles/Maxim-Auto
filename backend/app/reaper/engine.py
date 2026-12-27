@@ -35,6 +35,7 @@ from app.reaper.models import (
     LedgerState,
     Resource,
     RuntimeDirGrant,
+    StagingGrant,
     StopState,
 )
 from app.reaper.ownership import dir_problem, ownership_problem
@@ -193,7 +194,7 @@ class Reaper:
         except PortUnavailable:
             return Reply(False, "port_unavailable")
 
-        staged: RuntimeDirGrant | None = None
+        staged: StagingGrant | None = None
         if req.output_staging:
             if self._staging is None:
                 return Reply(False, "output_custody_unavailable")
@@ -201,7 +202,14 @@ class Reaper:
                 sd, si = self._staging.create(req.execution_id)
             except PortUnavailable:
                 return Reply(False, "port_unavailable")
-            staged = RuntimeDirGrant(st_dev=sd, st_ino=si)
+            try:
+                seen = self._staging.observe(req.execution_id)
+            except PortUnavailable:
+                self._staging.remove(req.execution_id, (sd, si))
+                return Reply(False, "port_unavailable")
+            staged = StagingGrant(
+                st_dev=sd, st_ino=si, dir_acl=seen.dir_acl, parent_acl=seen.parent_acl
+            )
 
         try:
             with self.ledger.tx() as cur:
@@ -247,7 +255,7 @@ class Reaper:
             return Reply(False, "ledger_unavailable")
         return Reply(True, ack=signed)
 
-    def _rollback_staging(self, execution_id: str, grant: RuntimeDirGrant | None) -> None:
+    def _rollback_staging(self, execution_id: str, grant: StagingGrant | None) -> None:
         """No intent was committed, so nothing else will ever clean this directory: remove it."""
         if grant is None or self._staging is None:
             return
@@ -507,17 +515,37 @@ class Reaper:
         self.ledger.set_latch(reason)  # before any kill (ADR-017 §9)
         for row in self.ledger.intents_in("registered"):
             self._trigger(row["execution_id"], "emergency_stop")
-        return Reply(True, state=self.stop_state())
+        older = self.older_failed()
+        return Reply(
+            True,
+            state=self.stop_state(),
+            data={"older_failed": older} if older else None,
+        )
+
+    def older_failed(self) -> list[str]:
+        """Intents that failed *before* the current latch was set: not this stop's work."""
+        seq = self.ledger.latch_seq()
+        if seq is None:
+            return []
+        return sorted(
+            r["execution_id"]
+            for r in self.ledger.all_intents()
+            if r["state"] == "failed" and r["state_seq"] < seq
+        )
 
     def stop_state(self) -> StopState:
-        states = {r["state"] for r in self.ledger.all_intents()}
+        """The stop's own progress. An intent that failed before the latch does not make this stop
+        ``stop_failed``, but it is unresolved, so the answer is never ``stopped`` (and the latch
+        cannot be reset) until an operator has dealt with it (``operator_retry``)."""
+        older = set(self.older_failed())
+        states = {r["state"] for r in self.ledger.all_intents() if r["execution_id"] not in older}
         if "failed" in states:
             return "stop_failed"
         if "ownership_unknown" in states:
             return "stop_unconfirmed"
         if states - {"verified"}:
             return "stopping"
-        return "stopped"
+        return "stop_unconfirmed" if older else "stopped"
 
     def reset_latch(self, peer: Role, *, backend_stopped: bool) -> Reply:
         """Needs both sides stopped. There is no override."""
@@ -765,15 +793,20 @@ class Reaper:
         return recorded
 
     def operator_retry(self, execution_id: str, operator: str) -> Reply:
-        """Explicit, audited retry of a ``failed`` row. Not reachable from any peer."""
-        row = self.ledger.get_intent(execution_id)
-        if row is None:
-            return Reply(False, "unknown_execution")
-        if row["state"] != "failed":
-            return Reply(False, "not_failed")
-        self.ledger.record_event(execution_id, "operator_retry", operator[:64])
-        self.ledger.transition(execution_id, "pending", "operator_retry")
-        return Reply(True)
+        """Explicit, audited retry of a ``failed`` row. Not reachable from any peer: the only
+        caller is the root-only host command ``app.reaper_service.operator_retry``."""
+        return retry_failed(self.ledger, execution_id, operator)
+
+
+def retry_failed(ledger: Ledger, execution_id: str, operator: str) -> Reply:
+    row = ledger.get_intent(execution_id)
+    if row is None:
+        return Reply(False, "unknown_execution")
+    if row["state"] != "failed":
+        return Reply(False, "not_failed")
+    ledger.record_event(execution_id, "operator_retry", operator[:64])
+    ledger.transition(execution_id, "pending", "operator_retry")
+    return Reply(True)
 
 
 def _as_state(value: str) -> LedgerState:

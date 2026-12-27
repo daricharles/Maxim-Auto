@@ -9,7 +9,13 @@ What the tool wrote into it is hostile data. ``manifest`` accepts regular files 
 no ACL, sane name, bounded depth) and reports everything else as a rejection; per-file, total and
 count caps abort the whole listing at the first breach. ``read`` serves bounded chunks of one such
 file. Nothing here makes the directory writable to the container: that grant (the mapped id, §7.8.5)
-is unqualified and is not assumed.
+is the closed ACL profile of ADR-020 §22.6, applied only when ACL subjects are configured.
+
+With subjects configured (``daemon_uid``, ``runtime_account``, ``container_uid``) the reaper gives
+the staging root ``RT_STAGING_PARENT_ACL_V1`` on every start and each execution directory
+``RT_STAGING_DIR_ACL_V1`` when it creates it; the "private" checks then compare the ACL text and
+the *other* bits instead of the group bits (a stored ACL puts its mask there). Without subjects
+nothing is granted and every check keeps the plain ``0700`` rule.
 """
 
 from __future__ import annotations
@@ -22,6 +28,17 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
+from app.creation_broker.acl_apply import (
+    AclApplyError,
+    apply_closed_acl,
+    has_default_acl,
+    read_acl_text,
+)
+from app.creation_broker.posix_acl import (
+    RT_STAGING_DIR_ACL_V1,
+    RT_STAGING_PARENT_ACL_V1,
+    AclSubjects,
+)
 from app.reaper.models import (
     UUID_RE,
     StagedFile,
@@ -52,22 +69,83 @@ class FsStaging:
         max_file: int = MAX_FILE,
         max_total: int = MAX_TOTAL,
         max_files: int = MAX_FILES,
+        acl_subjects: Callable[[], AclSubjects] | None = None,
     ) -> None:
+        self._acl_subjects = acl_subjects
         self._root, self._identity = root, identity
         self._max_file, self._max_total, self._max_files = max_file, max_total, max_files
 
     # -- helpers ---------------------------------------------------------------------------------
 
-    def _root_fd(self) -> int:
+    def _subjects(self) -> AclSubjects | None:
+        if self._acl_subjects is None:
+            return None
+        try:
+            return self._acl_subjects()
+        except (OSError, ValueError):
+            return AclSubjects(backend_uid=None)  # unresolved: no closed ACL can then match
+
+    def _acl(self, fd: int, subjects: AclSubjects) -> tuple[str, bool]:
+        """(canonical access ACL text or ``""``, whether a default ACL is present)."""
+        path = f"/proc/self/fd/{fd}"
+        try:
+            return read_acl_text(path, subjects), has_default_acl(path)
+        except AclApplyError as exc:
+            raise PortUnavailable("acl attribute cannot be read") from exc
+
+    def _private(self, fd: int, st: os.stat_result, closed: str) -> bool:
+        """Reaper-owned and either plain ``0700`` or exactly the closed ACL (no default ACL, no
+        permission for *other*). A different ACL is never accepted."""
+        if st.st_uid != os.geteuid():
+            return False
+        subjects = self._subjects()
+        if subjects is None:
+            return not st.st_mode & 0o077
+        text, default = self._acl(fd, subjects)
+        if default:
+            return False
+        if text == "":
+            return not st.st_mode & 0o077
+        return text == closed and not st.st_mode & 0o007
+
+    def _root_fd(self, *, check: bool = True) -> int:
         try:
             fd = os.open(self._root, _DIR)
             st = os.fstat(fd)
         except OSError as exc:
             raise PortUnavailable("staging root unavailable") from exc
-        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        try:
+            if check and not self._private(fd, st, RT_STAGING_PARENT_ACL_V1):
+                raise PortUnavailable("staging root is not private to the reaper")
+        except PortUnavailable:
             os.close(fd)
-            raise PortUnavailable("staging root is not private to the reaper")
+            raise
         return fd
+
+    def prepare_root(self) -> None:
+        """Give the staging root its closed ACL (daemon ``--x`` only). A no-op without subjects.
+
+        Run on every start. A default ACL or any other ACL on the root is refused, never replaced.
+        """
+        subjects = self._subjects()
+        if subjects is None:
+            return
+        fd = self._root_fd(check=False)
+        try:
+            st = os.fstat(fd)
+            if st.st_uid != os.geteuid():
+                raise PortUnavailable("staging root is not owned by the reaper")
+            text, default = self._acl(fd, subjects)
+            if default or text not in ("", RT_STAGING_PARENT_ACL_V1):
+                raise PortUnavailable("staging root carries another ACL")
+            if text == "" and st.st_mode & 0o077:
+                raise PortUnavailable("staging root is not private to the reaper")
+            try:
+                apply_closed_acl(f"/proc/self/fd/{fd}", RT_STAGING_PARENT_ACL_V1, subjects)
+            except AclApplyError as exc:
+                raise PortUnavailable("staging root ACL cannot be applied") from exc
+        finally:
+            os.close(fd)
 
     @staticmethod
     def _check(execution_id: str) -> None:
@@ -88,7 +166,12 @@ class FsStaging:
             raise PortUnavailable("staging directory cannot be opened") from exc
         st = os.fstat(fd)
         granted = (st.st_dev, st.st_ino) == expect if expect else self._matches(execution_id, st)
-        if not granted or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        try:
+            private = self._private(fd, st, RT_STAGING_DIR_ACL_V1)
+        except PortUnavailable:
+            os.close(fd)
+            raise
+        if not granted or not private:
             os.close(fd)
             raise StagingRefused("staging_identity_changed")
         return fd
@@ -111,17 +194,44 @@ class FsStaging:
                 raise PortUnavailable("staging directory cannot be opened") from exc
             try:
                 st = os.fstat(fd)
-                if st.st_uid != os.geteuid() or st.st_mode & 0o077 or os.listdir(fd):
+                if st.st_uid != os.geteuid() or os.listdir(fd):
                     raise PortUnavailable("staging directory is not a fresh private directory")
+                self._grant(fd, st)
                 return st.st_dev, st.st_ino
             finally:
                 os.close(fd)
         finally:
             os.close(root)
 
+    def _grant(self, fd: int, st: os.stat_result) -> None:
+        """The closed ACL for a directory that is still empty and private to the reaper. A crash
+        leftover is adopted only if it is pristine or already carries exactly this ACL."""
+        subjects = self._subjects()
+        if subjects is None:
+            if st.st_mode & 0o077:
+                raise PortUnavailable("staging directory is not a fresh private directory")
+            return
+        text, default = self._acl(fd, subjects)
+        if default or text not in ("", RT_STAGING_DIR_ACL_V1):
+            raise PortUnavailable("staging directory already carries another ACL")
+        if st.st_mode & (0o077 if text == "" else 0o007):
+            raise PortUnavailable("staging directory is not a fresh private directory")
+        try:
+            apply_closed_acl(f"/proc/self/fd/{fd}", RT_STAGING_DIR_ACL_V1, subjects)
+        except AclApplyError as exc:
+            raise PortUnavailable("staging directory ACL cannot be applied") from exc
+
+    def _observed_acl(self, fd: int) -> str | None:
+        """Canonical ACL text for the observation; a default ACL makes it unequal on purpose."""
+        subjects = self._subjects()
+        if subjects is None:
+            return None
+        text, default = self._acl(fd, subjects)
+        return f"{text};default-present" if default else text
+
     def observe(self, execution_id: str) -> StagingObservation:
         self._check(execution_id)
-        root = self._root_fd()
+        root = self._root_fd(check=False)
         try:
             try:
                 lst = os.stat(execution_id, dir_fd=root, follow_symlinks=False)
@@ -131,8 +241,24 @@ class FsStaging:
                 raise PortUnavailable("staging directory cannot be read") from exc
             if not stat.S_ISDIR(lst.st_mode):
                 return StagingObservation(exists=True, identity_matches=False)
+            dir_acl = parent_acl = None
+            if self._acl_subjects is not None:
+                parent_acl = self._observed_acl(root)
+                try:
+                    leaf = os.open(
+                        execution_id, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root
+                    )
+                except OSError as exc:
+                    raise PortUnavailable("staging directory cannot be opened") from exc
+                try:
+                    dir_acl = self._observed_acl(leaf)
+                finally:
+                    os.close(leaf)
             return StagingObservation(
-                exists=True, identity_matches=self._matches(execution_id, lst)
+                exists=True,
+                identity_matches=self._matches(execution_id, lst),
+                dir_acl=dir_acl,
+                parent_acl=parent_acl,
             )
         finally:
             os.close(root)

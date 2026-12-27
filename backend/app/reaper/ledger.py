@@ -418,6 +418,15 @@ class Ledger:
     def latch_set(self) -> bool:
         return bool(self._conn.execute("SELECT is_set FROM latch").fetchone()[0])
 
+    def latch_seq(self) -> int | None:
+        """Sequence number of the event that set the current latch; ``None`` when not latched."""
+        if not self.latch_set():
+            return None
+        row = self._conn.execute(
+            "SELECT MAX(seq) FROM ledger_events WHERE kind='latch_set'"
+        ).fetchone()
+        return None if row is None or row[0] is None else int(row[0])
+
     def set_latch(self, reason: str) -> None:
         with self.tx() as cur:
             if not cur.execute("SELECT is_set FROM latch").fetchone()[0]:

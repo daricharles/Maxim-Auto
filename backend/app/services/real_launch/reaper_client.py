@@ -29,6 +29,7 @@ class ReaperReply:
     reason: str | None
     state: str | None = None
     attestation: SignedRecord | None = None
+    older_failed: tuple[str, ...] = ()  # intents that failed before this stop (need an operator)
 
 
 class ReaperBackendClient:
@@ -56,7 +57,14 @@ class ReaperBackendClient:
                 att = SignedRecord.model_validate(out["attestation"])
             except ValidationError as exc:
                 raise ClientUnavailable("the reaper's attestation is malformed") from exc
-        return ReaperReply(bool(out["ok"]), reason, state, att)
+        data = out.get("data")
+        older = data.get("older_failed") if isinstance(data, dict) else None
+        failed = (
+            tuple(older)
+            if isinstance(older, list) and all(isinstance(i, str) and len(i) <= 64 for i in older)
+            else ()
+        )
+        return ReaperReply(bool(out["ok"]), reason, state, att, failed)
 
     # -- readiness ---------------------------------------------------------------------------
 

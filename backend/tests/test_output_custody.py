@@ -19,6 +19,7 @@ import pytest
 from app.creation_broker.build import container_body, mount_source
 from app.creation_broker.config import ConfigError
 from app.creation_broker.ports import IntentAck, PortError
+from app.creation_broker.posix_acl import AclSubjects
 from app.creation_broker.records import OutputStagingSlot
 from app.creation_broker.slots import AckOutputCustody, NoOutputCustody, RuntimeSlotProvider
 from app.reaper.engine import Role
@@ -33,6 +34,10 @@ from tests.creation_broker_helpers import BOOT, EXEC, NOW, H, container, request
 from tests.reaper_helpers import INSTALL as REAPER_INSTALL
 from tests.test_reaper_clients import Rig
 from tests.test_runtime_slot_providers import GRANT
+from tests.xattr_model import install_fake_xattrs
+
+ME = os.geteuid()
+SUBJECTS = AclSubjects(backend_uid=ME + 1000, daemon_uid=ME + 1001, mapped_uid=ME + 1002)
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 NS = NOW * 1_000_000
@@ -232,7 +237,8 @@ def test_an_entry_the_reaper_cannot_enter_is_left_and_reported(fs: Any) -> None:
 
 
 @pytest.fixture
-def rig(tmp_path: Path) -> Any:
+def rig(tmp_path: Path, monkeypatch: Any) -> Any:
+    install_fake_xattrs(monkeypatch)
     root = Path(tempfile.mkdtemp(prefix="rs"))
     root.chmod(0o700)
     r = Rig(tmp_path)
@@ -244,7 +250,8 @@ def rig(tmp_path: Path) -> Any:
         grant = json.loads(json.loads(row["ack_json"])["record_json"]).get("output_staging")
         return None if grant is None else (int(grant["st_dev"]), int(grant["st_ino"]))
 
-    r.staging = FsStaging(root, identity)
+    r.staging = FsStaging(root, identity, acl_subjects=lambda: SUBJECTS)
+    r.staging.prepare_root()
     r.reaper._staging = r.staging  # the Rig builds a staging-less reaper
     r.root = root
     yield r
@@ -333,11 +340,11 @@ def test_staging_that_cannot_be_removed_keeps_the_row_pending(rig: Any, monkeypa
     rig.client.register_intent(staged_request())
     rig.backend().credentials_revoked(EXEC)
     rig.backend().execution_finished(EXEC)
-    monkeypatch.setattr(rig.staging, "remove", lambda eid: None)
-    out = cleanup(rig)
+    with monkeypatch.context() as m:  # not undo(): the xattr model must stay installed
+        m.setattr(rig.staging, "remove", lambda eid: None)
+        out = cleanup(rig)
     assert out.state == "pending" and out.reason == "staging_remaining"
     assert (rig.root / EXEC).exists()
-    monkeypatch.undo()
     assert cleanup(rig).state == "verified"  # retried by the normal passes
 
 
@@ -461,7 +468,9 @@ def test_harvest_is_refused_without_staging_or_for_unknown_executions(rig: Any) 
 
 def test_a_cap_breach_and_bad_arguments_are_refused_not_crashed(rig: Any) -> None:
     rig.client.register_intent(staged_request())
-    rig.reaper._staging = FsStaging(rig.root, rig.staging._identity, max_files=1)
+    rig.reaper._staging = FsStaging(
+        rig.root, rig.staging._identity, max_files=1, acl_subjects=lambda: SUBJECTS
+    )
     for n in ("a", "b"):
         (rig.root / EXEC / n).write_text("x")
     out = rig.backend_rpc.call({"verb": "harvest_list", "execution_id": EXEC})

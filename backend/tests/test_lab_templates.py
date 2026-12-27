@@ -39,7 +39,7 @@ def test_example_configs_load_with_the_real_loaders(tmp_path: Path) -> None:
     rp = load_reaper(staged(tmp_path, "reaper.json.example"), root_uid=uid)
     assert rp.k3_source == "credential" and rp.backend_uid != rp.broker_uid
     assert rp.forwarder_socket == Path("/run/cybersentinel/forwarder.sock")
-    assert rp.staging_root == Path("/var/lib/cybersentinel-reaper/staging")
+    assert rp.staging_root == Path("/var/lib/cybersentinel-reaper-staging")
 
 
 def test_reaper_units_give_each_peer_its_own_socket_and_least_privilege() -> None:
@@ -48,7 +48,7 @@ def test_reaper_units_give_each_peer_its_own_socket_and_least_privilege() -> Non
     assert s["[Service]CapabilityBoundingSet"] == [""]
     assert s["[Service]RestrictAddressFamilies"] == ["AF_UNIX"]
     assert s["[Service]Type"] == ["notify"] and s["[Service]NoNewPrivileges"] == ["yes"]
-    assert s["[Service]StateDirectory"] == ["cybersentinel-reaper cybersentinel-reaper/staging"]
+    assert s["[Service]StateDirectory"] == ["cybersentinel-reaper cybersentinel-reaper-staging"]
     assert s["[Service]RuntimeDirectoryPreserve"] == ["yes"] and "[Service]ProcSubset" not in s
     assert any(v.startswith("K3:") for v in s["[Service]LoadCredentialEncrypted"])
     assert set(s["[Service]Sockets"][0].split()) == {

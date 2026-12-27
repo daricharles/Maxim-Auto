@@ -21,7 +21,9 @@ Environment=PYTHONPATH=/opt/cybersentinel/backend
 LoadCredentialEncrypted=K3:/etc/cybersentinel/credentials/K3.cred
 # The ledger must survive restarts; the per-execution runtime directories must not be removed when
 # the service stops (the reaper observes and removes them itself).
-StateDirectory=cybersentinel-reaper cybersentinel-reaper/staging
+# Output staging is a separate state directory, not a subdirectory of the ledger's: the rootless
+# daemon account gets --x on it (and only on it) so it can bind-mount a per-execution subdirectory.
+StateDirectory=cybersentinel-reaper cybersentinel-reaper-staging
 StateDirectoryMode=0700
 RuntimeDirectory=cybersentinel-reaper
 RuntimeDirectoryMode=0700

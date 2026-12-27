@@ -35,9 +35,21 @@ from app.services.real_launch.reaper_client import ReaperReply
 
 class Runtime:
     def __init__(
-        self, log: list[str], *, reply: ReaperReply | None = None, down: bool = False
+        self,
+        log: list[str],
+        *,
+        reply: ReaperReply | None = None,
+        down: bool = False,
+        revoke_reply: ReaperReply | None = None,
     ) -> None:
         self.log, self.reply, self.down = log, reply or ReaperReply(True, None), down
+        self.revoke_reply = revoke_reply or ReaperReply(True, None)
+
+    async def credentials_revoked(self, execution_id: str) -> ReaperReply:
+        self.log.append(f"revoked:{execution_id}")
+        if self.down:
+            raise ClientUnavailable("down")
+        return self.revoke_reply
 
     async def execution_finished(self, execution_id: str) -> ReaperReply:
         self.log.append(f"cleanup:{execution_id}")
@@ -75,7 +87,7 @@ def run(coro: Any) -> Any:
 def test_harvest_runs_before_the_cleanup_request(tmp_path: Path) -> None:
     log: list[str] = []
     out = run(pipeline(log).finish("e1", scan_stopped=True, destination=tmp_path / "out"))
-    assert log == ["harvest:e1", "cleanup:e1"]
+    assert log == ["harvest:e1", "revoked:e1", "cleanup:e1"]
     assert out.harvested and out.cleanup_requested and out.reasons == () and out.harvest is not None
 
 
@@ -106,26 +118,25 @@ def test_a_harvest_failure_is_reported_and_cleanup_is_still_requested(
     out = run(
         pipeline(log, harvester=failing).finish("e1", scan_stopped=True, destination=tmp_path / "o")
     )
-    assert log == ["harvest", "cleanup:e1"]
+    assert log == ["harvest", "revoked:e1", "cleanup:e1"]
     assert not out.harvested and out.cleanup_requested and out.reasons == (reason,)
 
 
 def test_no_destination_means_cleanup_only_and_no_source_is_reported(tmp_path: Path) -> None:
     log: list[str] = []
     out = run(pipeline(log).finish("e1", scan_stopped=True, destination=None))
-    assert log == ["cleanup:e1"] and out.cleanup_requested and out.reasons == ()
+    assert log == ["revoked:e1", "cleanup:e1"] and out.cleanup_requested and out.reasons == ()
     log2: list[str] = []
     out = run(
         pipeline(log2, source=None).finish("e1", scan_stopped=True, destination=tmp_path / "o")
     )
-    assert log2 == ["cleanup:e1"] and out.reasons == ("harvest_unavailable",)
+    assert log2 == ["revoked:e1", "cleanup:e1"] and out.reasons == ("harvest_unavailable",)
 
 
 def test_a_failed_or_refused_cleanup_is_reported_not_hidden(tmp_path: Path) -> None:
     out = run(pipeline([], down=True).finish("e1", scan_stopped=True, destination=tmp_path / "o"))
-    assert (
-        out.harvested and not out.cleanup_requested and out.reasons == ("cleanup_request_failed",)
-    )
+    assert out.harvested and not out.cleanup_requested
+    assert out.reasons == ("credentials_revocation_failed", "cleanup_request_failed")
     out = run(
         pipeline([], reply=ReaperReply(False, "x")).finish(
             "e1", scan_stopped=True, destination=tmp_path / "o"
@@ -147,7 +158,7 @@ def test_cleanup_is_requested_even_if_the_harvest_is_cancelled(tmp_path: Path) -
 
     with pytest.raises(asyncio.CancelledError):
         run(go())
-    assert log == ["cleanup:e1"]
+    assert log == ["revoked:e1", "cleanup:e1"]
 
 
 # -- the factory ---------------------------------------------------------------------------------
@@ -338,3 +349,14 @@ def test_launch_reads_the_lab_flag_and_host_class_for_each_pass() -> None:
         assert facts.engagement_lab_flag is flag and facts.host.digest == "d" * 64
         assert facts.base == "base" and facts.now_ms == 5 and facts.entry_evidence == ("ev",)
         assert facts.receipt_verifier == "rv"
+
+
+def test_a_refused_revocation_is_reported_and_cleanup_is_still_requested(tmp_path: Path) -> None:
+    log: list[str] = []
+    out = run(
+        pipeline(log, revoke_reply=ReaperReply(False, "unknown_execution")).finish(
+            "e1", scan_stopped=True, destination=None
+        )
+    )
+    assert log == ["revoked:e1", "cleanup:e1"] and out.cleanup_requested
+    assert out.reasons == ("credentials_revocation_refused",)

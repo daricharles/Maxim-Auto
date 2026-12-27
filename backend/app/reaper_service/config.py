@@ -126,6 +126,16 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         _need(bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", k3["value"])), "k3 credential name")
     else:
         _need(k3["value"].startswith("/"), "k3 file must be absolute")
+    if "staging_root" in doc and daemon_uid is not None:
+        # With ACL grants configured the daemon account may traverse the staging root, so it must
+        # not be the state directory (ledger, epoch marker) or sit inside it or the runtime root.
+        staging = _abs(doc, "staging_root")
+        for other, label in ((_abs(doc, "state_dir"), "state_dir"),
+                             (_abs(doc, "runtime_root"), "runtime_root")):  # fmt: skip
+            _need(
+                staging != other and other not in staging.parents and staging not in other.parents,
+                f"staging_root must be separate from {label} when ACL grants are configured",
+            )
     return ServiceConfig(
         installation_id=doc["installation_id"],
         backend_uid=backend,

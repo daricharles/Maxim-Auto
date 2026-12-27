@@ -145,6 +145,7 @@ class LaunchRuntime(Protocol):
 
     async def readiness(self) -> Verdict: ...
 
+    async def credentials_revoked(self, execution_id: str) -> ReaperReply: ...
     async def execution_finished(self, execution_id: str) -> ReaperReply: ...
 
 
@@ -230,21 +231,35 @@ class RealLaunchPipeline:
 
     # -- helpers -----------------------------------------------------------------------------
 
+    async def _revoke(self, execution_id: str) -> list[str]:
+        """The credentials-revoked attestation. No execution credentials are issued to a container
+        in this build, so there is nothing to keep alive; when some are added they must be revoked
+        before this is sent. A refused or failed attestation is reported, never hidden."""
+        try:
+            reply = await self._runtime.credentials_revoked(execution_id)
+        except (ClientUnavailable, OSError):
+            return ["credentials_revocation_failed"]
+        return [] if reply.ok else ["credentials_revocation_refused"]
+
     async def _abort(
         self, stage: Stage, reasons: tuple[str, ...], *, execution_id: str, provisioned: bool,
         spec_hash: str | None = None,
     ) -> PipelineOutcome:  # fmt: skip
         """Stop; if objects exist, ask the reaper to clean them up and say whether that worked."""
         cleanup = False
-        extra: tuple[str, ...] = ()
+        extra: list[str] = []
         if provisioned:
+            # The reaper's cleanup cannot become ``verified`` until the backend has attested that
+            # the credentials are revoked, and it gives up (``failed``, terminal) once its retry
+            # budget is spent. So the attestation always goes first (see ``finish``).
+            extra += await self._revoke(execution_id)
             try:
                 reply = await self._runtime.execution_finished(execution_id)
                 cleanup = reply.ok
                 if not reply.ok:
-                    extra = ("cleanup_request_refused",)
+                    extra.append("cleanup_request_refused")
             except (ClientUnavailable, OSError):
-                extra = ("cleanup_request_failed",)
+                extra.append("cleanup_request_failed")
         return PipelineOutcome(
             stage,
             False,
@@ -383,8 +398,9 @@ class RealLaunchPipeline:
         ``scan_stopped`` must be the backend's own confirmation that the scan is no longer running;
         without it nothing happens (no harvest, no cleanup), so cleanup can never race a live scan's
         output. Harvest needs the staging directory, which cleanup removes: harvest is therefore
-        always first, and the cleanup request is made even when harvest fails or is cancelled. A
-        refused or failed cleanup request is reported, never hidden.
+        always first. The credentials-revoked attestation comes next and the cleanup request last;
+        both are made even when harvest fails or is cancelled. A refused or failed request is
+        reported, never hidden.
         """
         if not scan_stopped:
             return FinishOutcome(False, ("scan_not_stopped",))
@@ -406,6 +422,7 @@ class RealLaunchPipeline:
                         log.exception("real_pipeline_harvest_error")
                         reasons.append("harvest_error")
         finally:
+            reasons += await self._revoke(execution_id)
             try:
                 reply = await self._runtime.execution_finished(execution_id)
                 cleanup = reply.ok

@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from app.creation_broker.build import container_name
 from app.creation_broker.ports import IntentAck, PortError
+from app.creation_broker.posix_acl import STAGING_ACL_REASON, staging_acl_problem
 from app.creation_broker.records import (
     ContainerSlot,
     EntrySlot,
@@ -121,6 +122,11 @@ class ReaperBrokerClient:
             or (ack.output_staging is not None) != intent.output_staging
         ):
             raise PortError("reaper_ack_mismatch")
+        if ack.output_staging is not None and staging_acl_problem(
+            ack.output_staging.dir_acl, ack.output_staging.parent_acl
+        ):
+            # The daemon could not mount it, or it carries a grant that is not the closed one.
+            raise PortError(STAGING_ACL_REASON)
         return IntentAck(
             ack_id=ack.ack_id,
             ack_hash=hashlib.sha256(signed.record_json.encode("ascii")).hexdigest(),

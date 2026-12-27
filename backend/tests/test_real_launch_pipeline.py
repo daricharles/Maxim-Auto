@@ -81,6 +81,10 @@ class FakeRuntime:
         self.log.append("readiness")
         return self.verdict
 
+    async def credentials_revoked(self, execution_id: str) -> ReaperReply:
+        self.log.append("revoked")
+        return ReaperReply(True, None)
+
     async def execution_finished(self, execution_id: str) -> ReaperReply:
         self.log.append("finished")
         if isinstance(self.finish_result, Exception):
@@ -256,7 +260,7 @@ async def test_a_lost_connection_during_prepare_still_asks_the_reaper_to_clean(w
     w.rt.provision_result = ClientUnavailable("gone")
     out = await run(w)
     assert out.stage is Stage.PROVISION and out.provisioned and out.cleanup_requested
-    assert w.rt.log[-1] == "finished" and "start" not in w.rt.log
+    assert w.rt.log[-2:] == ["revoked", "finished"] and "start" not in w.rt.log
 
 
 @pytest.mark.asyncio

@@ -113,6 +113,16 @@ def build(
     except PortUnavailable:
         # Keep serving (cleanup of existing state must not stop); entry verification will deny.
         sink.note("runtime_root_acl_unavailable", {})
+    staging = (
+        None
+        if cfg.staging_root is None
+        else FsStaging(cfg.staging_root, staging_identity, acl_subjects=_acl_subjects(cfg))
+    )
+    if staging is not None:
+        try:
+            staging.prepare_root()  # the closed ACL of the staging root (every start)
+        except PortUnavailable:
+            sink.note("staging_root_acl_unavailable", {})  # new staging is then refused
     reaper = Reaper(
         ledger=ledger,
         signer=RecordSigner(k3, SIGNING_DOMAIN),
@@ -122,9 +132,7 @@ def build(
         dirs=dirs,
         phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
         accepted_classes=cfg.accepted_classes,
-        staging=(
-            None if cfg.staging_root is None else FsStaging(cfg.staging_root, staging_identity)
-        ),
+        staging=staging,
     )
     info = DescribeInfo(port.engine_id, cfg.deployment_fingerprint, cfg.accepted_classes)
     return Dispatcher(reaper, clock, info), Background(reaper, port, clock, sink)

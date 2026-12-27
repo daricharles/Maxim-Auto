@@ -89,6 +89,17 @@ class RuntimeDirGrant(ClosedModel):
     st_ino: int = Field(ge=0)
 
 
+class StagingGrant(ClosedModel):
+    """Identity of the reaper-created output-staging directory and the closed ACL text the reaper
+    read back from it and from its parent (``None``: no ACL grant is configured, so the daemon
+    cannot mount it and the broker refuses it)."""
+
+    st_dev: int = Field(ge=0)
+    st_ino: int = Field(ge=0)
+    dir_acl: str | None = Field(default=None, max_length=256)
+    parent_acl: str | None = Field(default=None, max_length=256)
+
+
 class IntentAck(ClosedModel):
     kind: Literal["ack"] = "ack"
     version: Literal[1] = VERSION
@@ -102,7 +113,7 @@ class IntentAck(ClosedModel):
     ledger_seq: int = Field(ge=1)
     issued_boot_ns: int = Field(ge=0)
     runtime_dir: RuntimeDirGrant
-    output_staging: RuntimeDirGrant | None = None
+    output_staging: StagingGrant | None = None
 
 
 class ClassWitness(ClosedModel):
@@ -163,6 +174,10 @@ class ObservedEntry:
 class StagingObservation:
     exists: bool
     identity_matches: bool = True
+    # Canonical ACL text of the directory (a default ACL is made visible) and of the staging root;
+    # ``None`` when the reaper has no ACL grant configured.
+    dir_acl: str | None = None
+    parent_acl: str | None = None
 
 
 @dataclass(frozen=True)

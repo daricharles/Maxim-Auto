@@ -38,7 +38,14 @@ RT_DIR_ACL_V1 = (
 RT_PARENT_ACL_V1 = "user::rwx,user:backend:--x,user:daemon:--x,group::---,mask::--x,other::---"
 RT_SOCKET_ACL_V1 = "user::rw-,user:mapped:-w-,group::---,mask::-w-,other::---"
 RT_PROTECTED_FILE_ACL_V1 = "user::r--,user:mapped:r--,group::---,mask::r--,other::---"
+# Output staging (ADR-020 §22.6). The daemon may traverse to the bind-mount source and nothing else;
+# the mapped id may create and read flat files in its own execution directory (the seccomp
+# ``mkdir`` denial keeps it flat). The backend has no entry: it harvests through the reaper only.
+# No default ACL anywhere, so files the container creates carry no ACL and harvest accepts them.
+RT_STAGING_PARENT_ACL_V1 = "user::rwx,user:daemon:--x,group::---,mask::--x,other::---"
+RT_STAGING_DIR_ACL_V1 = "user::rwx,user:daemon:--x,user:mapped:rwx,group::---,mask::rwx,other::---"
 
+STAGING_ACL_REASON = "staging_acl_mismatch"
 DIR_ACL_REASON = "runtime_dir_acl_mismatch"
 PARENT_ACL_REASON = "runtime_parent_acl_mismatch"
 
@@ -264,3 +271,10 @@ def encode_xattr(text: str, subjects: AclSubjects) -> bytes:
     )
     parse_xattr(raw)  # the encoder never emits what the parser would refuse
     return raw
+
+
+def staging_acl_problem(dir_acl: str | None, parent_acl: str | None) -> str | None:
+    """Reason the output-staging directory or its parent deviates from the closed table."""
+    if dir_acl != RT_STAGING_DIR_ACL_V1 or parent_acl != RT_STAGING_PARENT_ACL_V1:
+        return STAGING_ACL_REASON
+    return None

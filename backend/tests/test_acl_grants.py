@@ -9,7 +9,6 @@ talks to the real kernel and skips where it refuses.
 
 from __future__ import annotations
 
-import errno
 import os
 import socket
 import stat
@@ -41,6 +40,7 @@ from app.reaper_service.dirs import FsRuntimeDirs
 from app.services.real_launch.entry_provisioner import RuntimeEntryProvisioner
 from app.services.real_launch.pipeline import EntryProvisioningError
 from tests.test_posix_acl import bundle_with_policy
+from tests.xattr_model import install_fake_xattrs
 
 ME = os.geteuid()
 SUBJECTS = AclSubjects(backend_uid=ME + 1000, daemon_uid=ME + 1001, mapped_uid=ME + 1002)
@@ -50,32 +50,8 @@ FILE_POLICY = {"owner": "backend", "mode": "0440", "acl": RT_PROTECTED_FILE_ACL_
 
 @pytest.fixture(autouse=True)
 def fake_xattrs(monkeypatch: Any, request: Any) -> None:
-    if request.node.name in REAL_KERNEL:
-        return
-    store: dict[tuple[int, int, str], bytes] = {}
-
-    def key(target: Any, attr: str) -> tuple[int, int, str]:
-        st = os.fstat(target) if isinstance(target, int) else os.stat(target)
-        return st.st_dev, st.st_ino, attr
-
-    def setx(target: Any, attr: str, value: bytes) -> None:
-        entries = parse_xattr(value)
-        store[key(target, attr)] = bytes(value)
-        if attr == "system.posix_acl_access":  # what the kernel does to the mode bits
-            by = {(e.tag, e.qualifier): e.perm for e in entries}
-            owner, other = by[(0x01, 0xFFFFFFFF)], by[(0x20, 0xFFFFFFFF)]
-            group = by.get((0x10, 0xFFFFFFFF), by[(0x04, 0xFFFFFFFF)])
-            mode = (owner << 6) | (group << 3) | other
-            os.chmod(target, mode) if isinstance(target, int) is False else os.fchmod(target, mode)
-
-    def getx(target: Any, attr: str) -> bytes:
-        try:
-            return store[key(target, attr)]
-        except KeyError:
-            raise OSError(errno.ENODATA, "no attribute") from None
-
-    monkeypatch.setattr(os, "setxattr", setx)
-    monkeypatch.setattr(os, "getxattr", getx)
+    if request.node.name not in REAL_KERNEL:
+        install_fake_xattrs(monkeypatch)
 
 
 @pytest.fixture

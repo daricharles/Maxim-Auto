@@ -106,8 +106,8 @@ or the rootful socket.
   declared; any ACL, extra link or other owner fails closed (ACL grants are not assumed to work,
   §7.8.5). The reaper's `backend_uid` is how it names the backend as an entry owner.
   Output custody (U-1, repo-only so far): the reaper is the single owner of the per-execution
-  output-staging directory (`staging_root`, a `0700` reaper-owned subdirectory of its state
-  directory). It creates the directory together with the intent and grants its identity in the
+  output-staging directory (`staging_root`, a `0700` reaper-owned directory; with ACL grants configured it is its
+  own state directory, `/var/lib/cybersentinel-reaper-staging`, never inside the ledger's). It creates the directory together with the intent and grants its identity in the
   signed ack, rolls it back if the intent cannot be committed, and removes it in every cleanup
   pass (finish, stop, deadline, crash recovery); `runtime_files` is not clean until it is gone
   (`staging_remaining`), and a directory that is no longer the granted one is left alone
@@ -315,6 +315,23 @@ Candidate A qualification (A to G below; the broker `start` verb and the fenced 
 **Revert (verified):** units, sockets, configs, keys, credentials, pins, the host-class record, `/opt` trees, state and runtime dirs, `/usr/local/sbin/cs-runc`, the AppArmor test profile (unloaded), the nft table, the `daemon.json` change (restored; the daemon id is unchanged and `cs-runc` is no longer listed), the `systemd-creds` host secret and the temporary files were removed. No container remains. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove. The Session D private key stays only in the local scratchpad.
 
 ## Runtime-directory ACL profile and no-`mkdir` containers (ADR-020 §22; repo only, not yet run on a host)
+
+- **Output staging (§22.6, written after Session D, not yet run on a host):** the unit has a second
+  `StateDirectory=cybersentinel-reaper-staging` and `reaper.json` sets `staging_root` to
+  `/var/lib/cybersentinel-reaper-staging`. With the three subject keys configured the reaper gives that
+  root `--x` for the daemon account on every start (systemd resets the mode of a state directory when it
+  starts the unit, so the ACL is applied after that) and each execution directory
+  `user:daemon:--x,user:mapped:rwx`; check with `getfacl -p /var/lib/cybersentinel-reaper-staging`. The
+  broker's `output` mount handle must name the same path (`per_execution_mounts`). The broker refuses the
+  grant unless the signed ack carries the closed ACL texts (`staging_acl_mismatch`), so without the subject keys
+  there is no staging through the broker. A tool that writes `0600` files as the mapped id makes harvest
+  report them as unreadable; try `umask 022` in the entrypoint. Session D must show the daemon's
+  bind mount of the directory, the mapped id's flat writes, and the reaper's harvest and removal of them.
+- **Stop state and failed cleanups (§22.7):** `stop` no longer reports an old failure as its own
+  (`data.older_failed` lists them) and `finish` sends `credentials_revoked` before `execution_finished`. A
+  cleanup row that ended `failed` (retry budget spent) stays failed until root retries it:
+  `python -m app.reaper_service.operator_retry --state-dir /var/lib/cybersentinel-reaper --execution-id ID
+  --operator NAME [--apply]` (shows the row without `--apply`; the reaper picks it up on its next pass).
 
 - **Reaper config:** `daemon_uid`, `runtime_account` and `container_uid` go together (all or none). The
   reaper reads `/etc/subuid` on every observation and computes the mapped host uid as
