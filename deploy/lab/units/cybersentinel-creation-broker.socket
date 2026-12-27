@@ -1,0 +1,16 @@
+# UNTESTED TEMPLATE (never run under systemd). See ../README.md.
+# The backend's only way to ask for creation and start of an assessment's containers (ADR-020).
+[Unit]
+Description=CyberSentinelAI creation broker socket
+
+[Socket]
+ListenStream=/run/cybersentinel/creation-broker.sock
+# Only the backend account may connect; the service also checks SO_PEERCRED against backend_uid.
+SocketUser=cybersentinel
+SocketGroup=cybersentinel
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target

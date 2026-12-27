@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.creation_broker.config import load_config as load_broker
 from app.forwarder.config import load_config as load_forwarder
 from app.phase_switch.config import load_config as load_phase
 
@@ -28,6 +29,26 @@ def test_example_configs_load_with_the_real_loaders(tmp_path: Path) -> None:
     assert fwd.daemon_socket == Path("/run/user/999/docker.sock")
     ph = load_phase(staged(tmp_path, "phase-switch.json.example"), root_uid=uid)
     assert ph.core.max_relaxed_ns == 900 * 1_000_000_000 and ph.k4_credential == "K4"
+    br = load_broker(staged(tmp_path, "creation-broker.json.example"), root_uid=uid)
+    assert br.core.policy.real_enabled is False and br.core.policy.max_containers == 0
+    assert br.k2.kind == "credential" and br.phase_socket == Path(
+        "/run/cybersentinel/phase-switch.sock"
+    )
+
+
+def test_creation_broker_unit_is_least_privilege_and_waits_for_the_gate() -> None:
+    s = units()["cybersentinel-creation-broker.service"]
+    assert s["[Service]User"] == ["cybersentinel-creator"]
+    assert s["[Service]CapabilityBoundingSet"] == [""]
+    assert s["[Service]RestrictAddressFamilies"] == ["AF_UNIX"]
+    assert s["[Service]Type"] == ["notify"] and s["[Service]NoNewPrivileges"] == ["yes"]
+    assert s["[Service]ProtectHome"] == ["read-only"] and "[Service]ProcSubset" not in s
+    assert any(v.startswith("K2:") for v in s["[Service]LoadCredentialEncrypted"])
+    assert "cybersentinel-phase-switch.socket" in s["[Unit]After"][0]
+    sock = units()["cybersentinel-creation-broker.socket"]
+    assert sock["[Socket]SocketMode"] == ["0600"] and sock["[Socket]SocketUser"] == [
+        "cybersentinel"
+    ]
 
 
 def units() -> dict[str, dict[str, list[str]]]:

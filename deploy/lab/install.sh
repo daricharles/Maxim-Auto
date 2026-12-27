@@ -46,12 +46,14 @@ put() { # put <mode> <src> <dst>: never overwrites
 
 run install -d -o root -g root -m 0755 /etc/cybersentinel /etc/cybersentinel/pins
 for u in cybersentinel-forwarder.socket cybersentinel-forwarder.service \
-         cybersentinel-phase-switch.socket cybersentinel-phase-switch.service; do
+         cybersentinel-phase-switch.socket cybersentinel-phase-switch.service \
+         cybersentinel-creation-broker.socket cybersentinel-creation-broker.service; do
   put 0644 "$here/units/$u" "/etc/systemd/system/$u"
 done
 put 0755 "$here/cs-runc/cs-runc" /usr/local/sbin/cs-runc
 put 0644 "$here/etc/forwarder.json.example" /etc/cybersentinel/forwarder.json.example
 put 0644 "$here/etc/phase-switch.json.example" /etc/cybersentinel/phase-switch.json.example
+put 0644 "$here/etc/creation-broker.json.example" /etc/cybersentinel/creation-broker.json.example
 put 0644 "$here/etc/apparmor-profiles.list.example" /etc/cybersentinel/apparmor-profiles.list.example
 
 cat <<'MSG'

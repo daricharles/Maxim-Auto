@@ -37,7 +37,7 @@ class UdsDaemonClient:
                 s.settimeout(CONNECT_TIMEOUT_S)
                 s.connect(self._path)
                 s.sendall(raw.encode("ascii"))
-                return _read_response(s, deadline, max_body)
+                return read_response(s, deadline, max_body)
         except (OSError, TimeoutError) as exc:
             raise DaemonUnavailable("the daemon socket is unreachable") from exc
 
@@ -50,7 +50,7 @@ def _recv(s: socket.socket, deadline: float, n: int = 65536) -> bytes:
     return s.recv(n)
 
 
-def _read_response(s: socket.socket, deadline: float, max_body: int) -> DaemonResponse:
+def read_response(s: socket.socket, deadline: float, max_body: int) -> DaemonResponse:
     buf = b""
     while b"\r\n\r\n" not in buf:
         if len(buf) > MAX_HEAD:

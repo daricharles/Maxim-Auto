@@ -660,6 +660,11 @@ def pytest_raises_reason(fn: Any) -> str:
 def test_the_broker_package_imports_nothing_from_the_backends_db_or_services() -> None:
     root = Path(__file__).resolve().parents[1] / "app" / "creation_broker"
     forbidden = ("app.db", "app.services", "app.api", "app.core", "app.domain", "app.repositories")
+    # Standalone process helpers (they import nothing from app); the rest of app.core stays out.
+    standalone = {
+        "app.core.audit_journal", "app.core.boot_clock", "app.core.sd_notify",
+        "app.core.socket_activation",
+    }  # fmt: skip
     offenders: list[str] = []
     for path in root.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -668,5 +673,9 @@ def test_the_broker_package_imports_nothing_from_the_backends_db_or_services() -
                 names = [node.module]
             elif isinstance(node, ast.Import):
                 names = [a.name for a in node.names]
-            offenders += [f"{path.name}: {n}" for n in names if n.startswith(forbidden)]
+            offenders += [
+                f"{path.name}: {n}"
+                for n in names
+                if n.startswith(forbidden) and n not in standalone
+            ]
     assert offenders == []

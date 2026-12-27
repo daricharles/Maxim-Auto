@@ -1,0 +1,15 @@
+{
+  "installation_id": "00000000-0000-4000-8000-000000000000",
+  "backend_uid": 995,
+  "daemon_id": "REPLACE-WITH-THE-PINNED-ENGINE-ID",
+  "daemon_socket": "/run/user/999/docker.sock",
+  "api_version": "1.57",
+  "phase_socket": "/run/cybersentinel/phase-switch.sock",
+  "state_dir": "/var/lib/cybersentinel-creation-broker",
+  "k1_pin": "/etc/cybersentinel/pins/creation-broker/K1.pub.json",
+  "k4_pin": "/etc/cybersentinel/pins/creation-broker/K4.pub.json",
+  "k2": {"source": "credential", "value": "K2"},
+  "nft_match": {"kind": "skuid", "value": "999"},
+  "real_enabled": false,
+  "max_containers": 0
+}

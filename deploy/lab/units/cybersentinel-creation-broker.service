@@ -1,0 +1,61 @@
+# UNTESTED TEMPLATE (never run under systemd). See ../README.md.
+# Creates and starts (never removes, kills, execs or pulls) the containers of one execution, after
+# a fresh K4-acknowledged deny-all from the phase switch. Until a reaper service exists this broker
+# answers every prepare with reaper_not_ready: that is intended, `real` stays unavailable.
+[Unit]
+Description=CyberSentinelAI creation broker
+Requires=cybersentinel-creation-broker.socket
+After=cybersentinel-creation-broker.socket cybersentinel-phase-switch.socket
+Wants=cybersentinel-phase-switch.socket
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=30
+# The account that holds K2 and may talk to the phase switch (phase-switch.json broker_uid).
+User=cybersentinel-creator
+Group=cybersentinel-creator
+Environment=PYTHONPATH=/opt/cybersentinel/backend
+# K2 as a systemd credential (A2); the service reads it from $CREDENTIALS_DIRECTORY.
+LoadCredentialEncrypted=K2:/etc/cybersentinel/credentials/K2.cred
+StateDirectory=cybersentinel-creation-broker
+StateDirectoryMode=0700
+ExecStart=/opt/cybersentinel/venv/bin/python -P -s -m app.creation_broker.main --config /etc/cybersentinel/creation-broker.json
+Restart=always
+RestartSec=2
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cybersentinel-creation-broker
+
+# Hardening. ProcSubset=pid is deliberately NOT set: the boot id is read from /proc/sys.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+# read-only, not yes: ProtectHome=yes hides /run/user, where the rootless daemon socket lives.
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryMax=256M
+TasksMax=32
+LimitNOFILE=64
+
+[Install]
+WantedBy=multi-user.target

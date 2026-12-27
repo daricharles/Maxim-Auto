@@ -13,6 +13,7 @@ control flags stay `False` and `real` stays denied.
 |---|---|
 | `units/cybersentinel-forwarder.{socket,service}` | `/etc/systemd/system/` |
 | `units/cybersentinel-phase-switch.{socket,service}` | `/etc/systemd/system/` |
+| `units/cybersentinel-creation-broker.{socket,service}` | `/etc/systemd/system/` (**never run on a host**) |
 | `cs-runc/cs-runc` | `/usr/local/sbin/cs-runc` (root-owned, in the integrity set) |
 | `etc/*.example` | `/etc/cybersentinel/` (copy to the real name, then edit) |
 | `install.sh` | dry run by default; `--apply` as root; never overwrites, never starts anything |
@@ -54,7 +55,17 @@ or the rootful socket.
 
 - The forwarder serialises calls to the core, so at most one daemon request is in flight.
 - The forwarder exposes counters only as periodic journal lines.
-- There is no creation broker service, no reaper service and no c0 lab gate yet.
+- There is no reaper service and no c0 lab gate yet.
+- The creation broker (`backend/app/creation_broker/`, units and `etc/creation-broker.json.example`
+  here) is host-free tested only (`test_creation_broker_service.py`); it has never run under
+  systemd or against a daemon. Its reaper port is the fail-closed `UnavailableReaper`, so a broker
+  started today answers every `prepare` with `reaper_not_ready`. Runtime-directory and
+  output-staging slots (`NoSlotProvider`) and entry verification (`NoEntryVerifier`) also refuse.
+  It keeps requests and receipts in memory for one boot: after a restart `start` refuses with
+  `execution_state_unknown`. It never removes, kills, execs or pulls; cleanup is the reaper's.
+  `real_enabled` is `false` and `max_containers` is `0` in the example, so it denies by default.
+  It needs a one-account ACL on the rootless daemon socket for `cybersentinel-creator` (same
+  re-grant mechanism as the forwarder) and `broker_uid` in `phase-switch.json` set to that account.
 
 ## Session A results (wp0s-lab, 2026-12-26, c0 `operator_attested_lab (unverified)`)
 
