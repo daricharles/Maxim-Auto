@@ -12,13 +12,14 @@ from app.api.deps import (
     get_execution_repository,
     get_execution_service,
     get_finding_repository,
+    get_real_launch_gateway,
     get_runtime_factory,
     get_scanner_registry,
     require_api_token,
     require_work_allowed,
 )
 from app.core.config import Settings
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError, ServiceUnavailableError
 from app.domain.environments import BuilderIsolationMode
 from app.domain.execution_adapters import (
     SHANNON_DEFAULT_IMAGE,
@@ -46,6 +47,7 @@ from app.schemas.executions import (
     FindingRead,
 )
 from app.services.execution_service import ExecutionService
+from app.services.real_launch.gateway import RealLaunchGateway
 from app.services.runtime_factory import ContainerRuntimeFactory
 
 router = APIRouter(
@@ -246,3 +248,23 @@ async def cancel_execution(
         require_visible_assessment=True,
     )
     return ExecutionRead.from_domain(record)
+
+
+@router.post(
+    "/executions/{execution_id}/real-launch",
+    summary="Ask the fenced real-launch gateway about an execution (always denied for now)",
+    dependencies=[Depends(require_work_allowed)],
+)
+async def request_real_launch(
+    execution_id: UUID,
+    gateway: RealLaunchGateway = Depends(get_real_launch_gateway),
+) -> None:
+    """Fail-closed: no execution is claimed, fenced or started by this route today."""
+    outcome = await gateway.launch(str(execution_id))
+    if outcome.launched:  # unreachable until the launch hand-off exists
+        return
+    if outcome.reason == "real_launch_not_configured":
+        raise ServiceUnavailableError("Real launch is not configured.", code=outcome.reason)
+    if outcome.reason == "execution_not_found":
+        raise NotFoundError("Execution not found.")
+    raise ConflictError("Real launch is not available for this execution.", code=outcome.reason)

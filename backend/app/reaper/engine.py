@@ -566,7 +566,14 @@ class Reaper:
     def status(self, peer: Role) -> Reply:
         if (denied := self._denied("status", peer)) is not None:
             return denied
-        return Reply(True, state=self.status_name())
+        if not self.ledger.latch_set():
+            return Reply(True, state=self.status_name())
+        # Latched: the backend also needs this stop's own progress (and any older failures).
+        older = self.older_failed()
+        data: dict[str, Any] = {"stop_state": self.stop_state()}
+        if older:
+            data["older_failed"] = older
+        return Reply(True, state=self.status_name(), data=data)
 
     def broker_status(self, peer: Role) -> Reply:
         """What the creation broker may learn: ``ready``, ``degraded`` or ``latched``."""

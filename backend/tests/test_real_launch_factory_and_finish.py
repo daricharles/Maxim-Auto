@@ -287,9 +287,15 @@ def test_the_factory_builds_a_service_that_keeps_real_denied(tmp_path: Path) -> 
 
 def test_nothing_in_the_app_imports_the_factory() -> None:
     app = Path(__file__).resolve().parents[1] / "app"
-    me = app / "services" / "real_launch" / "factory.py"
+    # Only the composition root and the real_launch package's own config loader and gateway.
+    allowed = {
+        app / "services" / "real_launch" / "factory.py",
+        app / "services" / "real_launch" / "config_file.py",
+        app / "services" / "real_launch" / "gateway.py",
+        app / "main.py",
+    }
     for path in app.rglob("*.py"):
-        if path != me:
+        if path not in allowed:
             assert "real_launch.factory" not in path.read_text(), path
 
 

@@ -31,9 +31,9 @@ from app.creation_broker.posix_acl import (
     is_canonical,
 )
 from app.creation_broker.records import EntrySlot, ProvisionRequest
+from app.services.real_launch.content_source import MAX_CONTENT, ContentUnavailable
 from app.services.real_launch.pipeline import EntryProvisioningError
 
-MAX_CONTENT = 4096  # rt_secret_file: size ≤ 4 KiB (provisional, §7.8.3)
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 # kind -> (owner class, mode, closed ACL): the table the declared policy must equal
 _CLOSED = {
@@ -162,7 +162,10 @@ class RuntimeEntryProvisioner:
     def _file(self, dfd: int, execution_id: str, slot: EntrySlot, subjects: AclSubjects) -> None:
         if self._content is None:
             raise EntryProvisioningError("entry_content_unavailable")
-        data = self._content(execution_id, slot.name)
+        try:
+            data = self._content(execution_id, slot.name)
+        except ContentUnavailable as exc:
+            raise EntryProvisioningError("entry_content_unavailable") from exc
         if len(data) > MAX_CONTENT:
             raise EntryProvisioningError("entry_content_too_large")
         fd = os.open(

@@ -1498,3 +1498,25 @@ The reply to `stop` was `stop_failed` although the stop had worked. The state wa
 - `stop_state()` now judges this stop's work: an intent that failed *before* the current latch was set (its last transition precedes the `latch_set` event) is reported separately. It does not make the stop `stop_failed`, but while one exists the answer is never `stopped` (it is `stop_unconfirmed`) and the latch cannot be reset. The `stop` reply carries the ids as `data.older_failed`.
 - **`operator_retry`** is a root-only host command (`python -m app.reaper_service.operator_retry`), unreachable from every peer socket, the backend, the broker and any model. It shows the row by default; with `--apply` it records an audited `operator_retry` event (the operator's name) in the hash-chained ledger and moves the row from `failed` to `pending`. It never creates a ledger and refuses any row that is not `failed`.
 - **Ordering in `finish`.** The backend sends `credentials_revoked` before `execution_finished`, on the abort path as well as after a harvest, and reports a refused or failed attestation. Cleanup cannot be verified without it, and a cleanup that runs ahead of it fails permanently once its retries are spent. No execution credentials are issued to containers in this build, so the attestation is vacuous today; it must stay first when credentials are added.
+
+### 22.8 Amendment (Part 2 wiring; repo only, `real` still denied)
+
+* **Configuration.** `CYBERSENTINEL_REAL_LAUNCH_CONFIG` names an optional JSON file (strict keys; a
+  regular, root-owned file that no group or other can write). Unset: real launch is not configured.
+  A configured but unusable file stops the backend at startup. Nothing in it sets
+  `accepted_classes` or a controls flag.
+* **Gateway.** `POST /api/v1/executions/{id}/real-launch` (API token, work-allowed guard) is
+  fail-closed and **not a launch path**. It answers 503 `real_launch_not_configured`, 404, or 409
+  with `execution_not_launchable`, `real_adapter_planner_missing` (the seam for the first reviewed
+  adapter, Nuclei: flat output directory, harmless loopback fixture) or `launch_handoff_not_built`.
+  The claim, decision, fence and `pipeline.run` hand-off is not built.
+* **Emergency stop.** With a configuration, `ControlPlane.emergency_stop` also latches the reaper
+  (`ReaperStopPort`). `status` shows the reaper's `stop_state` and each `older_failed` cleanup
+  (needs the root-only `operator_retry`; audited only in the reaper's hash-chained ledger by owner
+  decision). `reset` needs the reaper to release its latch. An unreachable reaper is
+  `stop_unconfirmed`, never `stopped`.
+* **Protected-file content.** `content_dir` in `entry_grants` names a backend-private store,
+  `<content_dir>/<execution_id>/<entry name>`, read with `O_NOFOLLOW` one component at a time and
+  refused unless owned by the backend, `0600`, single-link and at most 4096 bytes. Without it, file
+  entries stay refused. Approved tool entrypoints should set `umask 022` (no default ACLs); the
+  fail-closed `0600` harvest limit is the backstop.

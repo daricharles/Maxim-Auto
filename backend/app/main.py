@@ -28,11 +28,16 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.transport import TransportConfigError, TransportMode, validate_tcp_mode
 from app.db.session import DatabaseManager
+from app.repositories.execution_repository import SQLAlchemyExecutionRepository
 from app.services.control_service import ControlPlane
 from app.services.engagement_policy.dns_resolver import DnspythonResolver, DNSResolverConfig
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_worker import LocalExecutionWorker
 from app.services.llm_manager.tool_broker import ToolLLMBroker
+from app.services.real_launch.config_file import load_real_launch_config
+from app.services.real_launch.factory import FencedLaunchService, build_real_launch_service
+from app.services.real_launch.gateway import GatewayRecord, RealLaunchGateway
+from app.services.real_launch.stop_port import ReaperStopPort
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.runtime_factory import ContainerRuntimeFactory
 from app.services.tool_library_service import ToolImportCoordinator
@@ -102,7 +107,25 @@ def create_app(
     )
 
     tool_llm_broker = ToolLLMBroker()
+    real_service: FencedLaunchService | None = None
+    if resolved_settings.real_launch_config is not None:
+        # A configured but unusable file stops startup: a half-wired stop path must not run.
+        real_service = build_real_launch_service(
+            load_real_launch_config(
+                resolved_settings.real_launch_config, transport=resolved_settings.transport
+            ),
+            session_factory=resolved_db_manager.session_factory,
+        )
+
+    async def _lookup_execution(execution_id: str) -> GatewayRecord | None:
+        async with resolved_db_manager.session() as session:
+            record = await SQLAlchemyExecutionRepository(session).get_visible_by_id(execution_id)
+        if record is None:
+            return None
+        return GatewayRecord(execution_id, record.execution_class, record.status)
+
     control = ControlPlane(
+        real_stop=None if real_service is None else ReaperStopPort(real_service.reaper),
         db_manager=resolved_db_manager,
         registry=WorkRegistry(),
         coordinator=ToolImportCoordinator(),
@@ -216,6 +239,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.db_manager = resolved_db_manager
     app.state.control = control
+    app.state.real_launch_gateway = RealLaunchGateway(real_service, _lookup_execution)
     app.state.work_registry = control.registry
     app.state.tool_import_coordinator = control.coordinator
     app.state.tool_llm_broker = tool_llm_broker

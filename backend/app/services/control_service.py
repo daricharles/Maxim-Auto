@@ -46,6 +46,7 @@ from app.services.engagement_policy.checkpoint_service import PolicyCheckpointSe
 from app.services.execution_service import ExecutionService
 from app.services.launch_permit import process_permit_authority
 from app.services.llm_manager.tool_broker import ToolLLMBroker
+from app.services.real_launch.stop_port import RealStop
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.run_service import AssessmentRunService
 from app.services.tool_library_service import ToolImportCoordinator
@@ -115,8 +116,10 @@ class ControlPlane:
         session_ttl_seconds: float = 60.0,
         authority: AuthorityClock | None = None,
         now_fn: Callable[[], datetime] | None = None,
+        real_stop: RealStop | None = None,
     ) -> None:
         self._db = db_manager
+        self._real_stop = real_stop  # the reaper's latch, when a real launch path is configured
         self.registry = registry
         self.coordinator = coordinator
         self._broker = broker
@@ -380,6 +383,11 @@ class ControlPlane:
         self._block(True)
         # ADR-020 6.7: every launch permit issued before the stop becomes unusable at once.
         process_permit_authority().revoke_all()
+        if self._real_stop is not None:
+            # The reaper kills and removes what it knows; it does not wait for local cancellation.
+            # A refusal or an unreachable reaper never stops the backend's own stop: `status`
+            # asks again and shows anything that is not confirmed.
+            await self._real_stop.request_stop(reason[:128] or STOP_REASON)
         await self._cancel_all_work(STOP_REASON)
         return await self.status()
 
@@ -432,6 +440,22 @@ class ControlPlane:
                 StopItem(row.kind, row.item_id, "stop_unconfirmed", row.reason)
                 for row in unverified
             ]
+        if self._real_stop is not None:
+            real = await self._real_stop.state()
+            if real.state != "stopped":
+                state = waiting if real.state == "stopping" else real.state
+                items.append(
+                    StopItem("reaper", "reaper", state, real.detail or f"reaper is {real.state}")
+                )
+            items += [
+                StopItem(
+                    "cleanup",
+                    eid,
+                    "stop_unconfirmed",
+                    "failed before this stop; needs operator_retry",
+                )
+                for eid in real.older_failed
+            ]
         items += [
             StopItem(kind, item_id, waiting, "still running")
             for kind, item_id in self.registry.active()
@@ -456,6 +480,11 @@ class ControlPlane:
                     "state": current.state,
                     "items": [f"{i.kind}:{i.item_id}:{i.state}" for i in current.items][:50],
                 },
+            )
+        if self._real_stop is not None and not await self._real_stop.reset():
+            raise StopNotCompleteError(
+                "Emergency stop cannot be reset: the reaper did not release its latch.",
+                details={"state": "stop_unconfirmed", "items": ["reaper:reaper:stop_unconfirmed"]},
             )
         async with self._db.session_factory() as session:
             await self._begin(session)

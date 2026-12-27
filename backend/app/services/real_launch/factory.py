@@ -41,6 +41,7 @@ from app.keytool.pins import PinError, load_pin
 from app.reaper_service.wire import UdsRpc
 from app.services.real_launch.broker_client import BrokerBackendClient, parse_broker_reply
 from app.services.real_launch.builder import RealRequestBundle
+from app.services.real_launch.content_source import FileContentSource
 from app.services.real_launch.coordinator import RealLaunchCoordinator
 from app.services.real_launch.entry_evidence import ReaperEntryEvidence
 from app.services.real_launch.entry_provisioner import RuntimeEntryProvisioner
@@ -87,6 +88,9 @@ class EntryGrantConfig:
     runtime_account: str
     container_uid: int
     subuid_path: Path = Path("/etc/subuid")
+    # Where the bytes of a protected file come from (one private file per execution and entry
+    # name, see ``content_source``). ``None``: protected-file entries are refused.
+    content_dir: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +120,7 @@ def _provisioner(grants: EntryGrantConfig | None) -> EntryProvisioner:
             container_uid=grants.container_uid,
             subuid_path=grants.subuid_path,
         ),
+        content=None if grants.content_dir is None else FileContentSource(grants.content_dir),
     )
 
 
@@ -164,6 +169,7 @@ def _validate(cfg: RealLaunchConfig) -> None:
     if g is not None:
         _need(g.runtime_root.is_absolute() and g.subuid_path.is_absolute(), "entry grant paths")
         _need(g.reaper_uid > 0 and g.daemon_uid > 0 and g.container_uid > 0, "entry grant ids")
+        _need(g.content_dir is None or g.content_dir.is_absolute(), "content_dir must be absolute")
 
 
 class FencedLaunchService:
@@ -192,6 +198,10 @@ class FencedLaunchService:
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
         self._entries = entries
         self._flags, self._host, self._reaper, self._clock = lab_flags, host, reaper, clock
+
+    @property
+    def reaper(self) -> ReaperBackendClient:
+        return self._reaper
 
     def _pipeline(self, fence_facts: Callable[..., RealFenceFacts]) -> RealLaunchPipeline:
         return RealLaunchPipeline(

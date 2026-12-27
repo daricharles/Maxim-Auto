@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     allow_rootful_constrained_build: bool = False
     # Which local Docker daemon runs new work. Read once at startup; no fallback.
     container_runtime: RuntimeKind = RuntimeKind.ROOTFUL
+    # Optional root-owned JSON file that configures the fenced real-launch service. Unset: real
+    # launch is not configured and the gateway denies every request.
+    real_launch_config: Path | None = None
 
     # Bounded DNS resolver configuration (Phase 3B.3 Stage 3)
     dns_nameservers: Annotated[list[str] | None, NoDecode] = None
@@ -287,6 +290,7 @@ class Settings(BaseSettings):
             "sqlite_busy_timeout_ms": self.sqlite_busy_timeout_ms,
             "max_concurrent_assessments": self.max_concurrent_assessments,
             "container_runtime": self.container_runtime.value,
+            "real_launch_configured": self.real_launch_config is not None,
             "external_llm_consent_default": self.external_llm_consent_default,
             "cors_origins_count": len(self.cors_origins),
             "dns_nameservers_override_configured": self.dns_nameservers is not None,

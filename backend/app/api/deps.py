@@ -47,6 +47,7 @@ from app.services.llm_manager.provider_service import LLMProviderService
 from app.services.llm_manager.secret_store import OSKeyringSecretStore, SecretStore
 from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.preferences_service import PreferencesService
+from app.services.real_launch.gateway import RealLaunchGateway
 from app.services.repository_analyzer.git_cloner import GitCloner
 from app.services.repository_analyzer.url_validator import RepositoryUrlValidator
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
@@ -381,6 +382,11 @@ def require_api_token(
 def get_control_plane(request: Request) -> ControlPlane:
     control: ControlPlane = request.app.state.control
     return control
+
+
+def get_real_launch_gateway(request: Request) -> RealLaunchGateway:
+    gateway: RealLaunchGateway = request.app.state.real_launch_gateway
+    return gateway
 
 
 async def require_work_allowed(session: AsyncSession = Depends(get_db_session)) -> None:

@@ -95,10 +95,29 @@ def test_shannon_is_reported_unlaunchable() -> None:
     assert not report.allowed
 
 
+# The only request-path modules that may import the real-launch package, and only for the
+# fail-closed gateway and the emergency-stop port (not for the coordinator or the pipeline).
+_WIRING = {"main.py", "deps.py", "executions.py", "control_service.py"}
+_WIRING_ALLOWED = {
+    "app.services.real_launch.config_file",
+    "app.services.real_launch.factory",
+    "app.services.real_launch.gateway",
+    "app.services.real_launch.stop_port",
+}
+
+
 def test_nothing_in_the_live_path_reaches_real_launch() -> None:
     root = Path(__file__).resolve().parents[1] / "app"
     for path in root.rglob("*.py"):
         if "real_launch" in path.parts:
+            continue
+        if path.name in _WIRING:
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    assert (
+                        not node.module.startswith("app.services.real_launch")
+                        or node.module in _WIRING_ALLOWED
+                    ), (path, node.module)
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             mods: list[str] = []

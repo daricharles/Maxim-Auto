@@ -30,6 +30,7 @@ class ReaperReply:
     state: str | None = None
     attestation: SignedRecord | None = None
     older_failed: tuple[str, ...] = ()  # intents that failed before this stop (need an operator)
+    stop_state: str | None = None  # the stop's own progress, when the reaper is latched
 
 
 class ReaperBackendClient:
@@ -64,7 +65,15 @@ class ReaperBackendClient:
             if isinstance(older, list) and all(isinstance(i, str) and len(i) <= 64 for i in older)
             else ()
         )
-        return ReaperReply(bool(out["ok"]), reason, state, att, failed)
+        progress = data.get("stop_state") if isinstance(data, dict) else None
+        return ReaperReply(
+            bool(out["ok"]),
+            reason,
+            state,
+            att,
+            failed,
+            progress if isinstance(progress, str) and len(progress) <= 32 else None,
+        )
 
     # -- readiness ---------------------------------------------------------------------------
 
