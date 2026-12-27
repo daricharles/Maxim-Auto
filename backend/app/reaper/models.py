@@ -143,6 +143,25 @@ class DirObservation:
 
 
 @dataclass(frozen=True)
+class ObservedEntry:
+    """What the reaper saw (``lstat``, never following links) for one runtime-directory entry."""
+
+    name: str
+    kind: str  # socket | file | dir | symlink | other
+    owner: str  # "reaper" | "backend" | "uid:<n>"
+    mode: int  # permission bits only (0o7777)
+    nlink: int
+    size: int
+    has_acl: bool
+
+
+@dataclass(frozen=True)
+class EntryObservation:
+    identity_matches: bool
+    entries: tuple[ObservedEntry, ...] = ()
+
+
+@dataclass(frozen=True)
 class Checkpoint:
     epoch: str
     seq: int

@@ -57,6 +57,7 @@ _PERMITTED: dict[str, frozenset[Role]] = {
     "broker_status": frozenset({Role.BROKER}),
     "record_creation_intent": frozenset({Role.BROKER}),
     "report_created": frozenset({Role.BROKER}),
+    "observe_entries": frozenset({Role.BACKEND, Role.BROKER}),
     "attest_no_assessment": frozenset({Role.BROKER}),
     "get_attestation": frozenset({Role.BACKEND}),
 }
@@ -248,6 +249,38 @@ class Reaper:
             execution_id, "created_reported", json.dumps(dict(sorted(objects.items())))
         )
         return Reply(True)
+
+    def observe_entries(self, peer: Role, execution_id: str) -> Reply:
+        """Independent evidence about the runtime-directory entries (ADR-020 §7.8.4).
+
+        Read-only. It reports what the reaper observed with ``lstat`` in the directory it created
+        and still holds the identity of; it does not compare anything and grants nothing. Only
+        while the execution is open (``registered``).
+        """
+        if (denied := self._denied("observe_entries", peer)) is not None:
+            return denied
+        row = self.ledger.get_intent(execution_id)
+        if row is None:
+            return Reply(False, "unknown_execution")
+        if row["state"] != "registered":
+            return Reply(False, "not_open")
+        try:
+            obs = self._dirs.observe_entries(execution_id)
+        except PortUnavailable:
+            return Reply(False, "port_unavailable")
+        return Reply(
+            True,
+            data={
+                "identity_matches": obs.identity_matches,
+                "entries": [
+                    {
+                        "name": e.name, "kind": e.kind, "owner": e.owner, "mode": e.mode,
+                        "nlink": e.nlink, "size": e.size, "has_acl": e.has_acl,
+                    }
+                    for e in obs.entries
+                ],
+            },
+        )  # fmt: skip
 
     # -- triggers ------------------------------------------------------------
 

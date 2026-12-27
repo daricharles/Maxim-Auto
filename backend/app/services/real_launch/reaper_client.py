@@ -94,6 +94,14 @@ class ReaperBackendClient:
             accepted_classes=frozenset(classes),
         )
 
+    def observe_entries(self, execution_id: str) -> dict[str, Any]:
+        """The reaper's read-only observation of the runtime-directory entries (§7.8.4)."""
+        out = self._raw(verb="observe_entries", execution_id=execution_id)
+        data = out.get("data")
+        if not out["ok"] or not isinstance(data, dict):
+            raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
+        return data
+
     # -- lifecycle verbs (each returns the reaper's verdict; it never raises on a refusal) ----
 
     def handshake(self, generation: int, last_checkpoint: Checkpoint | None) -> ReaperReply:

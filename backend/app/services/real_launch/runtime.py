@@ -98,6 +98,10 @@ class CreationBrokerRuntime:
         if not verdict.ready:
             raise RealRuntimeDenied(verdict.reasons or ("not_ready",))
 
+    async def readiness(self) -> Verdict:
+        """A fresh readiness verdict (never cached); the fence consults it."""
+        return await asyncio.to_thread(self._verdict)
+
     # -- ContainerRuntime --------------------------------------------------------------------
 
     async def verify_daemon(self) -> str:

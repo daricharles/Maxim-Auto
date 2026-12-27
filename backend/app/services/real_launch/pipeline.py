@@ -1,0 +1,313 @@
+"""The fenced launch pipeline for ``real`` (ADR-020 §6, §7.2, §8.2): one pass, every gate kept.
+
+    prelaunch assessment -> signed provision record -> broker ``prepare`` (receipt verified)
+      -> independent entry evidence -> fence assessment -> durable fence decision
+      -> derived final spec -> signed launch record -> broker ``start``
+
+It *sequences* the pieces that already decide; it decides nothing itself and widens nothing. The
+prelaunch evaluator and the fence evaluator keep their ``real`` guards, so with the production
+callables this pipeline stops at ``prelaunch`` today (``real_not_supported``, ``controls_unmet``)
+and no peer is contacted. A launch record is signed only from a spec the fence assessment attached,
+and only after a fence decision was recorded durably. The decision recorder defaults to a refusing
+one: without a persisted, append-only decision there is no launch.
+
+Anything that goes wrong *after* objects were created asks the reaper to clean up
+(``execution_finished``) and says so in the outcome; a failed cleanup request is reported, never
+hidden. Nothing here retries, and nothing imports this module until the launch path is wired.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+from app.creation_broker.records import ProvisionRecord, ProvisionRequest
+from app.creation_broker.signing import RecordSigner, RecordVerifier, SignedRecord
+from app.domain.execution_adapters import AdapterCapabilities
+from app.services.real_launch.broker_client import PrepareResult, StartResult
+from app.services.real_launch.builder import (
+    RealLaunchContext,
+    RealRequestBundle,
+    RealRequestDenied,
+    make_provision_record,
+)
+from app.services.real_launch.clients import ClientUnavailable
+from app.services.real_launch.coordinator import PrelaunchReport, RealLaunchFacts
+from app.services.real_launch.fence import RealFenceFacts, RealFenceReport, assess_real_fence
+from app.services.real_launch.final_spec import EntryEvidence, RealFinalLaunchSpec
+from app.services.real_launch.launch_record import FenceDecisionRef, build_launch_record
+from app.services.real_launch.readiness import Verdict
+from app.services.real_launch.reaper_client import ReaperReply
+from app.services.real_launch.runtime import RealRuntimeDenied
+
+log = logging.getLogger(__name__)
+
+
+class Stage(StrEnum):
+    PRELAUNCH = "prelaunch"
+    PROVISION = "provision"
+    EVIDENCE = "evidence"
+    FENCE = "fence"
+    RECORD = "record"
+    START = "start"
+    STARTED = "started"
+
+
+class FenceNotRecorded(Exception):
+    """The fence decision could not be persisted; no launch record may be signed."""
+
+
+class EvidenceUnavailable(Exception):
+    """Independent entry evidence could not be gathered."""
+
+
+class FenceRecorder(Protocol):
+    def record_permitted(
+        self,
+        spec: RealFinalLaunchSpec,
+        *,
+        provision_request_hash: str,
+        provision_receipt_hash: str,
+    ) -> FenceDecisionRef:
+        """Append the permitted decision durably (append-only) or raise ``FenceNotRecorded``."""
+        ...
+
+
+class NoFenceRecorder:
+    def record_permitted(
+        self,
+        spec: RealFinalLaunchSpec,
+        *,
+        provision_request_hash: str,
+        provision_receipt_hash: str,
+    ) -> FenceDecisionRef:
+        raise FenceNotRecorded("no durable fence recorder is configured")
+
+
+class EntryEvidenceSource(Protocol):
+    def collect(self, request: ProvisionRequest) -> tuple[EntryEvidence, ...]:
+        """Evidence from a verifier that is not the backend, or raise ``EvidenceUnavailable``."""
+        ...
+
+
+class NoEntryEvidence:
+    """No independent verifier exists yet: fine only for a request with no runtime entries."""
+
+    def collect(self, request: ProvisionRequest) -> tuple[EntryEvidence, ...]:
+        if any(s.kind == "runtime_dir_entry" for s in request.slots):
+            raise EvidenceUnavailable("no independent entry verifier is configured")
+        return ()
+
+
+class LaunchRuntime(Protocol):
+    async def provision(self, signed: SignedRecord, request: ProvisionRequest) -> PrepareResult: ...
+
+    async def start(self, signed: SignedRecord, final_spec_json: str) -> StartResult: ...
+
+    async def readiness(self) -> Verdict: ...
+
+    async def execution_finished(self, execution_id: str) -> ReaperReply: ...
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineInputs:
+    adapter: AdapterCapabilities
+    ctx: RealLaunchContext
+    facts: RealLaunchFacts
+    prelaunch_decision_id: str
+    prelaunch_decision_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineOutcome:
+    stage: Stage  # the stage reached (the failing one when not ``started``)
+    started: bool
+    reasons: tuple[str, ...] = ()
+    provisioned: bool = False
+    cleanup_requested: bool = False
+    final_spec_hash: str | None = None
+    launch_record_hash: str | None = None
+    started_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineClock:
+    now_ms: Callable[[], int]  # the broker/reaper boot clock, in ms
+    now_boot_ns: Callable[[], int]
+
+
+FenceFactsFor = Callable[
+    [RealRequestBundle, SignedRecord, tuple[EntryEvidence, ...]], RealFenceFacts
+]
+PrelaunchAssessor = Callable[
+    [AdapterCapabilities, RealLaunchContext, RealLaunchFacts], PrelaunchReport
+]
+FenceAssessor = Callable[[RealFenceFacts, Verdict], RealFenceReport]
+
+
+def _default_fence(facts: RealFenceFacts, readiness: Verdict) -> RealFenceReport:
+    return assess_real_fence(facts, readiness=readiness)
+
+
+class RealLaunchPipeline:
+    def __init__(
+        self,
+        *,
+        assess_prelaunch: PrelaunchAssessor,
+        runtime: LaunchRuntime,
+        signer: RecordSigner,  # K1: the backend's record key
+        receipt_verifier: RecordVerifier,
+        fence_facts: FenceFactsFor,
+        clock: PipelineClock,
+        recorder: FenceRecorder | None = None,
+        evidence: EntryEvidenceSource | None = None,
+        assess_fence: FenceAssessor = _default_fence,
+        nonce: Callable[[], str] = lambda: secrets.token_hex(32),
+    ) -> None:
+        self._prelaunch, self._runtime, self._signer = assess_prelaunch, runtime, signer
+        self._receipts = receipt_verifier
+        self._fence_facts, self._clock = fence_facts, clock
+        self._recorder = recorder or NoFenceRecorder()
+        self._evidence = evidence or NoEntryEvidence()
+        self._assess_fence, self._nonce = assess_fence, nonce
+
+    # -- helpers -----------------------------------------------------------------------------
+
+    async def _abort(
+        self, stage: Stage, reasons: tuple[str, ...], *, execution_id: str, provisioned: bool,
+        spec_hash: str | None = None,
+    ) -> PipelineOutcome:  # fmt: skip
+        """Stop; if objects exist, ask the reaper to clean them up and say whether that worked."""
+        cleanup = False
+        extra: tuple[str, ...] = ()
+        if provisioned:
+            try:
+                reply = await self._runtime.execution_finished(execution_id)
+                cleanup = reply.ok
+                if not reply.ok:
+                    extra = ("cleanup_request_refused",)
+            except (ClientUnavailable, OSError):
+                extra = ("cleanup_request_failed",)
+        return PipelineOutcome(
+            stage,
+            False,
+            (*reasons, *extra),
+            provisioned=provisioned,
+            cleanup_requested=cleanup,
+            final_spec_hash=spec_hash,
+        )
+
+    # -- the pass ----------------------------------------------------------------------------
+
+    async def run(self, inputs: PipelineInputs) -> PipelineOutcome:
+        execution_id = inputs.ctx.execution_id
+        report = await asyncio.to_thread(self._prelaunch, inputs.adapter, inputs.ctx, inputs.facts)
+        if not report.allowed or report.bundle is None:
+            return PipelineOutcome(Stage.PRELAUNCH, False, report.reasons or ("prelaunch_denied",))
+        bundle = report.bundle
+        request = bundle.broker_request
+
+        try:
+            provision_record: ProvisionRecord = make_provision_record(
+                bundle,
+                prelaunch_decision_id=inputs.prelaunch_decision_id,
+                prelaunch_decision_hash=inputs.prelaunch_decision_hash,
+                now_ms=self._clock.now_ms(),
+                nonce=self._nonce(),
+            )
+        except RealRequestDenied as exc:
+            return PipelineOutcome(Stage.PROVISION, False, (exc.reason,))
+        signed_provision = self._signer.sign(provision_record)
+
+        try:
+            prepared = await self._runtime.provision(signed_provision, request)
+        except (ClientUnavailable, OSError) as exc:
+            # The broker may have created objects before the failure: always ask for cleanup.
+            return await self._abort(
+                Stage.PROVISION, (f"provision_unavailable:{type(exc).__name__}",),
+                execution_id=execution_id, provisioned=True,
+            )  # fmt: skip
+        except RealRuntimeDenied as exc:  # readiness refused: the broker was never asked
+            return PipelineOutcome(Stage.PROVISION, False, exc.reasons)
+        if not prepared.ok or prepared.receipt is None or prepared.receipt_record is None:
+            # A refusal creates nothing; a bad receipt means objects may exist.
+            bad_receipt = bool(prepared.reason and prepared.reason.startswith("receipt_"))
+            return await self._abort(
+                Stage.PROVISION, (prepared.reason or "provision_refused",),
+                execution_id=execution_id, provisioned=bad_receipt,
+            )  # fmt: skip
+        signed_receipt, receipt = prepared.receipt, prepared.receipt_record
+
+        try:
+            evidence = await asyncio.to_thread(self._evidence.collect, request)
+        except EvidenceUnavailable:
+            return await self._abort(
+                Stage.EVIDENCE, ("entry_evidence_unavailable",),
+                execution_id=execution_id, provisioned=True,
+            )  # fmt: skip
+
+        try:
+            readiness = await self._runtime.readiness()
+            fence = self._assess_fence(
+                self._fence_facts(bundle, signed_receipt, evidence), readiness
+            )
+        except Exception:
+            log.exception("real_pipeline_fence_error")
+            return await self._abort(
+                Stage.FENCE, ("fence_error",), execution_id=execution_id, provisioned=True
+            )
+        if not fence.allowed or fence.spec is None:
+            return await self._abort(
+                Stage.FENCE, fence.reasons or ("fence_denied",),
+                execution_id=execution_id, provisioned=True,
+            )  # fmt: skip
+        spec = fence.spec
+
+        try:
+            decision = self._recorder.record_permitted(
+                spec,
+                provision_request_hash=request.request_hash(),
+                provision_receipt_hash=receipt.receipt_hash(),
+            )
+            built = build_launch_record(
+                self._signer, bundle, spec=spec, fence=decision,
+                provision_record=provision_record, signed_receipt=signed_receipt,
+                receipt_verifier=self._receipts, now_ms=self._clock.now_ms(), nonce=self._nonce(),
+            )  # fmt: skip
+        except FenceNotRecorded:
+            return await self._abort(
+                Stage.RECORD, ("fence_not_recorded",), execution_id=execution_id,
+                provisioned=True, spec_hash=spec.final_spec_hash,
+            )  # fmt: skip
+        except RealRequestDenied as exc:
+            return await self._abort(
+                Stage.RECORD, (exc.reason,), execution_id=execution_id,
+                provisioned=True, spec_hash=spec.final_spec_hash,
+            )  # fmt: skip
+
+        try:
+            started = await self._runtime.start(built.signed, spec.canonical())
+        except (ClientUnavailable, OSError) as exc:
+            return await self._abort(
+                Stage.START, (f"start_unavailable:{type(exc).__name__}",),
+                execution_id=execution_id, provisioned=True, spec_hash=spec.final_spec_hash,
+            )  # fmt: skip
+        except RealRuntimeDenied as exc:  # readiness changed since the fence: do not start
+            return await self._abort(
+                Stage.START, exc.reasons, execution_id=execution_id, provisioned=True,
+                spec_hash=spec.final_spec_hash,
+            )  # fmt: skip
+        if not started.ok:
+            return await self._abort(
+                Stage.START, (started.reason or "start_refused",), execution_id=execution_id,
+                provisioned=True, spec_hash=spec.final_spec_hash,
+            )  # fmt: skip
+        return PipelineOutcome(
+            Stage.STARTED, True, (), provisioned=True, final_spec_hash=spec.final_spec_hash,
+            launch_record_hash=built.record_hash, started_ids=started.started,
+        )  # fmt: skip

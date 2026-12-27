@@ -97,6 +97,8 @@ class Dispatcher:
                 self._creation_intent,
             ),
             "report_created": (Role.BROKER, {"execution_id", "objects"}, self._created),
+            "observe_entries": (Role.BACKEND, {"execution_id"}, self._observe_backend),
+            "verify_entries": (Role.BROKER, {"execution_id"}, self._observe_broker),
         }
 
     def handle(self, role: Role, body: bytes) -> Reply:
@@ -170,6 +172,12 @@ class Dispatcher:
         ):
             raise ValueError("bad objects")
         return self._r.report_created(Role.BROKER, _eid(a["execution_id"]), objs)
+
+    def _observe_backend(self, a: Mapping[str, Any]) -> Reply:
+        return self._r.observe_entries(Role.BACKEND, _eid(a["execution_id"]))
+
+    def _observe_broker(self, a: Mapping[str, Any]) -> Reply:
+        return self._r.observe_entries(Role.BROKER, _eid(a["execution_id"]))
 
     def _describe(self, a: Mapping[str, Any]) -> Reply:
         """A fresh readiness view for the backend, stamped with this process's boot clock."""

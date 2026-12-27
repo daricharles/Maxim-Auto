@@ -38,6 +38,8 @@ class IntentAck:
     ack_hash: str
     boot_id: str
     expires_at_ms: int
+    # (st_dev, st_ino) of the reaper-created runtime directory, from the K3-signed ack.
+    runtime_dir: tuple[int, int] | None = None
 
 
 class ReaperPort(Protocol):

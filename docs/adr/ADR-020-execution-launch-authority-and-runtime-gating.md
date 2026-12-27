@@ -1414,3 +1414,13 @@ value. **Backlog order (owner decision):** the K3 forwarder signing domain first
 
 Everything virtualization-related; the lab-flag field and its migration; the host-class record and its machine binding; the `nft` device-keyed backstop; any c1a or c0
 deployment; reboot, restart and concurrency behaviour under any of them.
+
+## 21. Amendment (2026-12-27, U-2(e) entry-verification party; owner decision)
+
+**Decided (owner, 2026-12-27): the independent verifier of runtime-directory entries (§7.8.4 step 7) is a new reaper verification method.** The broker-read-access alternative is not used. This closes only U-2(e); it does not close (f) or (g), and it flips no control.
+
+- **Verifier identity.** `verifier_id = "reaper"`. The backend, which creates its own entries, is never an acceptable verifier (`entry_verifier_not_independent`).
+- **Mechanism.** Two read-only reaper verbs: `observe_entries` (backend socket) and `verify_entries` (broker socket). Each answers only for an open (`registered`) execution, observes the directory the reaper created and still holds the granted `(st_dev, st_ino)` of, uses `lstat` semantics (no link followed), and reports each entry's name, type, owner class (`reaper`, `backend`, `uid:<n>`), permission bits, link count, size and whether any POSIX ACL attribute is present. The reaper compares nothing and grants nothing.
+- **Comparison.** Done by the callers against the declared policy, and **observed must equal declared** (§7.8.3 rule 4): a wider or a silently narrower mode, an extra link, another owner or an undeclared or missing entry each denies. The fence (`entry_permission_mismatch`) and the broker at `start` (§7.8.4 step 9, which also compares an identity digest over everything observed, so a changed object with an identical policy is still detected) both apply it.
+- **ACLs fail closed.** A declared policy is the closed mapping `{owner, mode}`; it cannot express an ACL grant. Any POSIX ACL attribute on an entry therefore denies. ACL support and the mapped-id grant remain unqualified (§7.8.5), and nothing is "made to work" by tolerating one.
+- **Status.** Implemented and tested host-free only (reaper engine, filesystem observer, both clients, `ReaperEntryEvidence`, `ReaperEntryVerifier`). Not run on any host. `C-RTDIR` stays unflipped: U-2(f) (profile table, mapped-id application and id-map reader), the §7.8.5 qualification items and output custody (§18.3) are open, and the controls manifest is unchanged.

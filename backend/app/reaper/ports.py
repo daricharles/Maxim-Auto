@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from app.reaper.models import DirObservation, Resource
+from app.reaper.models import DirObservation, EntryObservation, Resource
 
 
 class PortUnavailable(Exception):
@@ -39,6 +39,10 @@ class RuntimeDirPort(Protocol):
         ...
 
     def observe(self, execution_id: str) -> DirObservation: ...
+
+    def observe_entries(self, execution_id: str) -> EntryObservation:
+        """Type, owner, mode, link count, size and ACL presence of each entry (no link followed)."""
+        ...
 
     def remove_entry(self, execution_id: str, name: str) -> None: ...
 

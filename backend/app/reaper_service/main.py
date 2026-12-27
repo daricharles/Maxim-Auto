@@ -72,7 +72,7 @@ def build(
         installation_id=cfg.installation_id,
         boot_id=clock.boot_id,
         daemon=port,
-        dirs=FsRuntimeDirs(cfg.runtime_root, identity),
+        dirs=FsRuntimeDirs(cfg.runtime_root, identity, backend_uid=cfg.backend_uid),
         phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
     )
     info = DescribeInfo(port.engine_id, cfg.deployment_fingerprint, cfg.accepted_classes)

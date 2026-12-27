@@ -123,6 +123,7 @@ class ReaperBrokerClient:
             ack_hash=hashlib.sha256(signed.record_json.encode("ascii")).hexdigest(),
             boot_id=ack.reaper_boot_id,
             expires_at_ms=request.lifetime_deadline,
+            runtime_dir=(ack.runtime_dir.st_dev, ack.runtime_dir.st_ino),
         )
 
     def record_creation_intent(self, execution_id: str, slot_id: str, kind: str, name: str) -> None:
@@ -133,6 +134,13 @@ class ReaperBrokerClient:
             kind=kind,
             name=name,
         )
+
+    def observe_entries(self, execution_id: str) -> Mapping[str, Any]:
+        """The reaper's read-only observation of the runtime-directory entries (§7.8.4)."""
+        data = self._call(verb="verify_entries", execution_id=execution_id).get("data")
+        if not isinstance(data, dict):
+            raise PortError("reaper_reply_invalid")
+        return data
 
     def report_created(self, execution_id: str, objects: Mapping[str, str]) -> None:
         self._call(verb="report_created", execution_id=execution_id, objects=dict(objects))

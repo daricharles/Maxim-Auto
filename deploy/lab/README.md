@@ -88,6 +88,14 @@ or the rootful socket.
   equal the reaper's) and the daemon answers. `hello` reports `real_enabled`/`controls_hash`
   but grants nothing; `prepare`/`start` re-check the policy every time. Nothing is wired into the
   live launch path and nothing has run on the host.
+  Slots and entries (repo-only so far): the broker binds the runtime-directory slot from the
+  reaper's K3-signed grant (`creation_broker/slots.py`); output staging still refuses
+  (`output_custody_unavailable`) until a custody that guarantees cleanup exists (U-1). Entry
+  verification uses a new reaper verb pair (`observe_entries` for the backend, `verify_entries` for
+  the broker; read-only, `lstat` only, open executions only). This is the "new reaper method"
+  option of ADR-020 §7.8.4 and is still open as contract decision U-2. Observed must equal
+  declared; any ACL, extra link or other owner fails closed (ACL grants are not assumed to work,
+  §7.8.5). The reaper's `backend_uid` is how it names the backend as an entry owner.
 - The creation broker (`backend/app/creation_broker/`, units and `etc/creation-broker.json.example`
   here) is host-free tested only (`test_creation_broker_service.py`); it has never run under
   systemd or against a daemon. Its reaper port is the fail-closed `UnavailableReaper`, so a broker

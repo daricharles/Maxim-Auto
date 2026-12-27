@@ -7,17 +7,19 @@ removed that is not a plain file or socket inside a directory the reaper itself 
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
 from collections.abc import Callable
 from pathlib import Path
 
-from app.reaper.models import UUID_RE, DirObservation
+from app.reaper.models import UUID_RE, DirObservation, EntryObservation, ObservedEntry
 from app.reaper.ports import PortUnavailable
 
 _ENTRY = re.compile(r"^[a-z][a-z0-9_.-]{0,62}$")
 _UNIX = Path("/proc/net/unix")
+_MAX_ENTRIES = 64
 _FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -28,8 +30,10 @@ class FsRuntimeDirs:
         identity: Callable[[str], tuple[int, int] | None],
         *,
         unix_table: Path = _UNIX,
+        backend_uid: int | None = None,
     ) -> None:
         self._root, self._identity, self._unix = root, identity, unix_table
+        self._backend_uid = backend_uid
 
     # -- helpers ---------------------------------------------------------------------------------
 
@@ -116,6 +120,75 @@ class FsRuntimeDirs:
                     entries=tuple(sorted(entries)),
                     sockets_bound=self._bound(execution_id),
                 )
+            finally:
+                os.close(fd)
+        finally:
+            os.close(root)
+
+    def _owner(self, uid: int) -> str:
+        if uid == os.geteuid():
+            return "reaper"
+        if self._backend_uid is not None and uid == self._backend_uid:
+            return "backend"
+        return f"uid:{uid}"
+
+    @staticmethod
+    def _kind(mode: int) -> str:
+        return (
+            "socket" if stat.S_ISSOCK(mode) else "file" if stat.S_ISREG(mode)
+            else "dir" if stat.S_ISDIR(mode) else "symlink" if stat.S_ISLNK(mode) else "other"
+        )  # fmt: skip
+
+    @staticmethod
+    def _has_acl(fd: int, name: str) -> bool:
+        """Any POSIX ACL xattr on the entry. A filesystem without xattrs cannot carry one."""
+        try:
+            leaf = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+        except OSError as exc:
+            raise PortUnavailable("entry cannot be opened for inspection") from exc
+        try:
+            try:
+                names = os.listxattr(f"/proc/self/fd/{leaf}")
+            except OSError as exc:
+                if exc.errno in (errno.ENOTSUP, errno.ENODATA):
+                    return False
+                raise PortUnavailable("entry attributes cannot be read") from exc
+        finally:
+            os.close(leaf)
+        return any(n.startswith("system.posix_acl_") for n in names)
+
+    def observe_entries(self, execution_id: str) -> EntryObservation:
+        self._check(execution_id)
+        root = self._root_fd()
+        try:
+            try:
+                fd = self._open(root, execution_id)
+            except OSError as exc:
+                raise PortUnavailable("runtime directory cannot be opened") from exc
+            try:
+                if not self._matches(execution_id, os.fstat(fd)):
+                    return EntryObservation(identity_matches=False)
+                out: list[ObservedEntry] = []
+                with os.scandir(fd) as it:
+                    names = sorted(e.name for e in it)
+                if len(names) > _MAX_ENTRIES:
+                    raise PortUnavailable("runtime directory has too many entries")
+                for name in names:
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    out.append(
+                        ObservedEntry(
+                            name=name,
+                            kind=self._kind(st.st_mode),
+                            owner=self._owner(st.st_uid),
+                            mode=stat.S_IMODE(st.st_mode),
+                            nlink=st.st_nlink,
+                            size=st.st_size,
+                            has_acl=self._has_acl(fd, name),
+                        )
+                    )
+                return EntryObservation(identity_matches=True, entries=tuple(out))
+            except OSError as exc:
+                raise PortUnavailable("runtime directory entries cannot be read") from exc
             finally:
                 os.close(fd)
         finally:

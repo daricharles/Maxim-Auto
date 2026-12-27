@@ -28,11 +28,13 @@ from app.core.socket_activation import ActivationError, inherited_listener
 from app.creation_broker.broker import CreationBroker
 from app.creation_broker.config import ConfigError, K2Source, ServiceConfig, load_config
 from app.creation_broker.daemon import UdsBrokerDaemon
+from app.creation_broker.entries import ReaperEntryVerifier
 from app.creation_broker.phase_gate import PhaseGate, UdsPhaseTransport
-from app.creation_broker.ports import NoEntryVerifier, NoSlotProvider, ReaperPort, UnavailableReaper
+from app.creation_broker.ports import EntryVerifier, NoEntryVerifier, ReaperPort, UnavailableReaper
 from app.creation_broker.replay_store import ReplayStore, ReplayStoreUnavailable
 from app.creation_broker.service import BrokerServer
 from app.creation_broker.signing import DOMAIN, RecordSigner, RecordVerifier
+from app.creation_broker.slots import NoOutputCustody, RuntimeSlotProvider
 from app.keytool.pins import PinError, load_pin
 from app.phase_switch.models import ATTESTATION_DOMAIN, PHASE_ACK_DOMAIN, PHASE_REQUEST_DOMAIN
 from app.phase_switch.nft import digest, render_ruleset
@@ -87,17 +89,19 @@ def build(
     k4 = load_pin(cfg.k4_pin, required_domains=[_dom(PHASE_ACK_DOMAIN)])
     k2 = load_k2(cfg.k2, env)
     reaper: ReaperPort = UnavailableReaper()  # no reaper configured: every prepare refuses
+    entries: EntryVerifier = NoEntryVerifier()  # likewise: entries cannot be verified
     if cfg.reaper_socket is not None and cfg.k3_pin is not None:
         k3 = load_pin(
             cfg.k3_pin, required_domains=[_dom(REAPER_SIGNING_DOMAIN), _dom(ATTESTATION_DOMAIN)]
         )
-        reaper = ReaperBrokerClient(
+        client = ReaperBrokerClient(
             UdsRpc(cfg.reaper_socket),
             installation_id=cfg.core.installation_id,
             ack_verifier=RecordVerifier(k3, REAPER_SIGNING_DOMAIN),
             attestation_verifier=RecordVerifier(k3, ATTESTATION_DOMAIN),
             clock=clock,
         )
+        reaper, entries = client, ReaperEntryVerifier(client.observe_entries)
     store = ReplayStore.open(cfg.state_dir)
     store.prune_other_boots(clock.boot_id)
     sink = RateLimitedJournalSink(_emit, time.monotonic_ns, service="creation-broker")
@@ -118,8 +122,8 @@ def build(
         gate=gate,
         store=store,
         clock=clock,
-        slots=NoSlotProvider(),
-        entries=NoEntryVerifier(),
+        slots=RuntimeSlotProvider(cfg.core.installation_id, NoOutputCustody()),
+        entries=entries,
         sink=sink,
     )
 

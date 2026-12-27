@@ -17,6 +17,7 @@ from app.reaper.models import (
     OWNER_BROKER,
     SIGNING_DOMAIN,
     DirObservation,
+    EntryObservation,
     IntentRequest,
     Resource,
 )
@@ -99,6 +100,16 @@ class FakeDirs:
             identity_matches=d["identity"],
             entries=tuple(d["entries"]),
             sockets_bound=d["bound"],
+        )
+
+    def observe_entries(self, execution_id: str) -> EntryObservation:
+        if self.unavailable:
+            raise PortUnavailable("dir")
+        d = self.state.get(execution_id)
+        if d is None or not d["exists"]:
+            raise PortUnavailable("dir")
+        return EntryObservation(
+            identity_matches=d["identity"], entries=tuple(d.get("observed", ()))
         )
 
     def remove_entry(self, execution_id: str, name: str) -> None:
