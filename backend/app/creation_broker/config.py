@@ -31,7 +31,7 @@ _OPTIONAL = {
     "runtime_path", "real_enabled", "controls_hash", "max_lifetime_seconds", "max_containers",
     "approved_images", "security_profiles", "entrypoints", "env_allowlist", "mount_handles",
     "output_handles", "permission_profiles", "max_cpu_millis", "max_memory_bytes", "max_pids",
-    "reaper_socket", "k3_pin", "deployment_fingerprint", "per_execution_mounts",
+    "reaper_socket", "k3_pin", "deployment_fingerprint", "per_execution_mounts", "host_class_path",
 }  # fmt: skip
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _PROFILE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -60,6 +60,7 @@ class ServiceConfig:
     nft_match: MatchKey
     reaper_socket: Path | None = None
     k3_pin: Path | None = None
+    host_class_path: Path | None = None
 
 
 def _need(ok: bool, why: str) -> None:
@@ -253,4 +254,7 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         if "reaper_socket" in doc
         else None,
         k3_pin=_abs(doc["k3_pin"], "k3_pin") if "k3_pin" in doc else None,
+        host_class_path=_abs(doc["host_class_path"], "host_class_path")
+        if "host_class_path" in doc
+        else None,
     )

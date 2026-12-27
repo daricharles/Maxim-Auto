@@ -19,7 +19,11 @@ from app.services.real_launch.coordinator import (
     RealLaunchFacts,
 )
 from app.services.real_launch.fence import RealFenceFacts, RealFenceReport
-from app.services.real_launch.final_spec import EntryEvidence, derive_real_final_spec
+from app.services.real_launch.final_spec import (
+    EntryEvidence,
+    HostBinding,
+    derive_real_final_spec,
+)
 from app.services.real_launch.launch_record import FenceDecisionRef
 from app.services.real_launch.pipeline import (
     EvidenceUnavailable,
@@ -118,6 +122,7 @@ class World:
             (),
             now_boot_ns=self.rig.bundle.backend_request.lifetime_deadline_boot_ns - 600 * 10**9,
             effective_deadline_boot_ns=self.rig.bundle.backend_request.lifetime_deadline_boot_ns,
+            host=HostBinding("operator_attested_lab", "d" * 64, True),
         )
 
     # injected collaborators

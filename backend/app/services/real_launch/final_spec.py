@@ -73,6 +73,15 @@ class EntryBindingRef:
 
 
 @dataclass(frozen=True, slots=True)
+class HostBinding:
+    """The attested lab host class and engagement lab flag a spec is bound to (ADR-020 §20)."""
+
+    boundary_class: str
+    record_digest: str
+    lab_flag: bool
+
+
+@dataclass(frozen=True, slots=True)
 class RealFinalLaunchSpec:
     request_hash: str  # the backend request hash, as decisions bind it
     envelope_hash: str
@@ -92,6 +101,7 @@ class RealFinalLaunchSpec:
     mounts: tuple[str, ...]
     timeout_seconds: int
     effective_deadline_boot_ns: int
+    host: HostBinding
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,6 +136,9 @@ class RealFinalLaunchSpec:
             "mounts": list(self.mounts),
             "timeout_seconds": self.timeout_seconds,
             "effective_deadline_boot_ns": self.effective_deadline_boot_ns,
+            "host_boundary_class": self.host.boundary_class,
+            "host_class_digest": self.host.record_digest,
+            "engagement_lab_flag": self.host.lab_flag,
         }
 
     def canonical(self) -> str:
@@ -195,8 +208,11 @@ def derive_real_final_spec(
     *,
     now_boot_ns: int,
     effective_deadline_boot_ns: int,
+    host: HostBinding | None = None,
 ) -> RealFinalLaunchSpec:
     """Derive the spec from verified inputs, or raise ``RealSpecDenied``."""
+    if host is None or not host.record_digest or host.lab_flag is not True:
+        raise RealSpecDenied("host_boundary_missing")
     if requests_agree(bundle):
         raise RealSpecDenied("request_mismatch")
     b, k = bundle.backend_request, bundle.broker_request
@@ -240,4 +256,5 @@ def derive_real_final_spec(
         mounts=mounts,
         timeout_seconds=max(1, remaining // 1_000_000_000),
         effective_deadline_boot_ns=effective_deadline_boot_ns,
+        host=host,
     )

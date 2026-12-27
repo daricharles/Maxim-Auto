@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from app.creation_broker.host_class import BOUNDARY_ATTESTED
 from app.creation_broker.policy import BrokerPolicy, slot_policy_reason
 from app.creation_broker.records import LaunchRecord, ProvisionRecord, ProvisionRequest
 from app.creation_broker.replay_store import (
@@ -33,6 +34,9 @@ class BrokerFacts:
     stop_latch_clear: bool
     daemon_id: str
     attestation_ok: bool
+    # The c0 host-class record as the broker itself reads it now (ADR-018 §5); deny by default.
+    host_boundary: str = "none"
+    host_class_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,8 @@ def _live_reason(facts: BrokerFacts) -> str | None:
         return "stop_latch_set"
     if not facts.attestation_ok:
         return "attestation_not_ok"
+    if facts.host_boundary != BOUNDARY_ATTESTED or not facts.host_class_digest:
+        return "host_boundary_unavailable"
     return None
 
 

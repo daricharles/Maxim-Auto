@@ -37,6 +37,11 @@ from app.creation_broker.build import (
     network_findings,
 )
 from app.creation_broker.daemon import BrokerDaemon, DaemonError
+from app.creation_broker.host_class import (
+    BOUNDARY_ATTESTED,
+    HostClassPort,
+    NoHostClass,
+)
 from app.creation_broker.phase_gate import PhaseError, PhaseGate
 from app.creation_broker.policy import BrokerPolicy
 from app.creation_broker.ports import (
@@ -131,7 +136,9 @@ class CreationBroker:
         slots: SlotProvider,
         entries: EntryVerifier,
         sink: AuditSink | None = None,
+        host_class: HostClassPort | None = None,
     ) -> None:
+        self._host: HostClassPort = host_class or NoHostClass()
         self._cfg, self._verifier, self._signer = cfg, backend_verifier, receipt_signer
         self._daemon, self._reaper, self._gate, self._store = daemon, reaper, gate, store
         self._clock, self._slots, self._entries, self._sink = clock, slots, entries, sink
@@ -155,7 +162,10 @@ class CreationBroker:
             ready, latch = self._reaper.ready(), self._reaper.stop_latch_clear()
         except PortError:
             ready = latch = False
+        host = self._host.current()
         return BrokerFacts(
+            host_boundary=host.boundary,
+            host_class_digest=host.digest,
             boot_id=self._clock.boot_id,
             now_ms=self._now_ms(),
             peer_is_backend=peer_uid == self._cfg.backend_uid,
@@ -437,6 +447,14 @@ class CreationBroker:
             ok = False
         if not ok:
             raise _Abort("spec_exceeds_request")
+        # ADR-020 §20.2: the spec must carry the host class and lab flag, and they must
+        # equal what the broker itself reads now. A mismatch is a denial, never a downgrade.
+        if not (
+            doc.get("host_boundary_class") == facts.host_boundary == BOUNDARY_ATTESTED
+            and doc.get("host_class_digest") == facts.host_class_digest != ""
+            and doc.get("engagement_lab_flag") is True
+        ):
+            raise _Abort("host_boundary_mismatch")
         out: dict[str, Any] = doc
         return out
 

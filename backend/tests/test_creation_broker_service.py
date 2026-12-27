@@ -782,3 +782,48 @@ def test_main_refuses_to_start_on_missing_inputs(tmp_path: Path, capsys: Any) ->
 def test_the_replay_store_is_what_the_broker_uses(svc: Service) -> None:
     assert isinstance(svc.env.store, ReplayStore)
     assert NoSlotProvider().bind(plain_request("none"), None) == ()  # type: ignore[arg-type]
+
+
+# -- c0 host boundary (ADR-020 §20): operator_attested_lab is required at prepare and start --
+
+
+@pytest.mark.parametrize("host", [None, "none"])
+def test_prepare_refuses_without_an_attested_host(svc: Service, host: str | None) -> None:
+    from app.creation_broker.host_class import BOUNDARY_NONE, HostClass, NoHostClass
+    from tests.broker_service_helpers import FakeHostClass
+
+    port: Any = NoHostClass() if host is None else FakeHostClass(HostClass(BOUNDARY_NONE, "x"))
+    svc.broker = svc.make_broker(host_class=port)
+    reply, _, _ = svc.prepare()
+    assert reply.status == "refused" and reply.reason == "host_boundary_unavailable"
+    assert svc.daemon.containers == {}
+
+
+def test_start_refuses_when_the_host_class_lapsed_after_prepare(svc: Service) -> None:
+    from app.creation_broker.host_class import BOUNDARY_NONE, HostClass
+    from tests.broker_service_helpers import FakeHostClass
+
+    reply, req, prov = ok_prepare(svc)
+    lapsed = svc.make_broker(
+        host_class=FakeHostClass(HostClass(BOUNDARY_NONE, "host_class_expired"))
+    )
+    out = svc.launch(reply, req, prov, broker=lapsed)
+    assert out.status == "refused" and out.reason == "host_boundary_unavailable"
+
+
+@pytest.mark.parametrize(
+    "spec_over",
+    [
+        {"host_boundary_class": "none"},
+        {"host_class_digest": "e" * 64},
+        {"host_class_digest": ""},
+        {"engagement_lab_flag": False},
+        {"engagement_lab_flag": None},
+    ],
+)
+def test_start_refuses_a_spec_with_a_wrong_host_binding(
+    svc: Service, spec_over: dict[str, Any]
+) -> None:
+    reply, req, prov = ok_prepare(svc)
+    out = svc.launch(reply, req, prov, spec_over=spec_over)
+    assert out.status == "refused" and out.reason == "host_boundary_mismatch"

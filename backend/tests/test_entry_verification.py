@@ -25,7 +25,7 @@ from app.reaper.ports import PortUnavailable
 from app.reaper_service.dirs import FsRuntimeDirs
 from app.services.real_launch.clients import ClientUnavailable
 from app.services.real_launch.entry_evidence import ReaperEntryEvidence
-from app.services.real_launch.final_spec import RealSpecDenied, derive_real_final_spec
+from app.services.real_launch.final_spec import HostBinding, RealSpecDenied, derive_real_final_spec
 from app.services.real_launch.pipeline import EvidenceUnavailable
 from tests.creation_broker_helpers import EXEC, Env
 from tests.test_real_launch_fence_spec import (
@@ -263,6 +263,7 @@ def spec_for(env: Env, evidence: Any) -> Any:
     return derive_real_final_spec(
         bundle, receipt, evidence, now_boot_ns=NOW_NS,
         effective_deadline_boot_ns=bundle.backend_request.lifetime_deadline_boot_ns,
+        host=HostBinding("operator_attested_lab", "d" * 64, True),
     )  # fmt: skip
 
 

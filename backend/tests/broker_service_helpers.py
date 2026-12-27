@@ -13,6 +13,7 @@ from typing import Any
 from app.creation_broker.broker import BrokerConfig, CreationBroker
 from app.creation_broker.build import BuildConfig
 from app.creation_broker.daemon import DaemonError
+from app.creation_broker.host_class import BOUNDARY_ATTESTED, HostClass
 from app.creation_broker.phase_gate import PhaseGate
 from app.creation_broker.ports import (
     IntentAck,
@@ -262,6 +263,7 @@ class Service:
             "slots": NoSlotProvider(),
             "entries": NoEntryVerifier(),
             "sink": self,
+            "host_class": FakeHostClass(),
         }
         kw.update(over)
         return CreationBroker(self.cfg, **kw)
@@ -298,6 +300,9 @@ class Service:
                 [b.slot_id, b.object_kind, b.object_id, b.config_digest] for b in receipt.bindings
             ],
             "entry_bindings": [],
+            "host_boundary_class": HOST_ATTESTED.boundary,
+            "host_class_digest": HOST_ATTESTED.digest,
+            "engagement_lab_flag": True,
         }
         doc.update(spec_over or {})
         text = raw if raw is not None else json.dumps(doc, sort_keys=True, separators=(",", ":"))
@@ -320,6 +325,19 @@ class Service:
         fields.update(rec_over or {})
         signed = self.env.signer.sign(LaunchRecord(**fields))
         return (broker or self.broker).start(signed, text, uid)
+
+
+HOST_ATTESTED = HostClass(BOUNDARY_ATTESTED, "ok", "d" * 64, 4_000_000_000, "operator")
+
+
+class FakeHostClass:
+    """A host-class port returning a fixed record (the real file reader has its own tests)."""
+
+    def __init__(self, hc: HostClass = HOST_ATTESTED) -> None:
+        self.hc = hc
+
+    def current(self) -> HostClass:
+        return self.hc
 
 
 def _ack_domain() -> bytes:

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.creation_broker.host_class import BOUNDARY_ATTESTED, HostClass
 from app.creation_broker.receipt import bound_slots, expected_binding_digest, issue_receipt
 from app.creation_broker.records import EntrySlot, ProvisionReceipt, SlotBinding
 from app.creation_broker.signing import RecordSigner, SignedRecord
@@ -31,6 +32,7 @@ from app.services.real_launch.fence import (
 )
 from app.services.real_launch.final_spec import (
     EntryEvidence,
+    HostBinding,
     RealFinalLaunchSpec,
     RealSpecDenied,
     derive_real_final_spec,
@@ -108,12 +110,17 @@ def env(tmp_path: Path) -> Env:
     return Env(tmp_path)
 
 
+HOST = HostBinding("operator_attested_lab", "d" * 64, True)
+ATTESTED = HostClass(BOUNDARY_ATTESTED, "ok", "d" * 64, 4_000_000_000, "operator")
+
+
 def derive(env: Env, bundle: RealRequestBundle | None = None, ev: Any = None, **over: Any) -> Any:
     bundle = bundle or bundle_with_entry()
     receipt, _ = receipt_for(env.signer, bundle)
     kw: dict[str, Any] = {
         "now_boot_ns": NOW_NS,
         "effective_deadline_boot_ns": bundle.backend_request.lifetime_deadline_boot_ns,
+        "host": HOST,
     }
     kw.update(over)
     return derive_real_final_spec(bundle, receipt, (evidence(),) if ev is None else ev, **kw)
@@ -219,6 +226,7 @@ def test_receipt_defects_are_refused(env: Env) -> None:
                 (evidence(),),
                 now_boot_ns=NOW_NS,
                 effective_deadline_boot_ns=bundle.backend_request.lifetime_deadline_boot_ns,
+                host=HOST,
             )
         assert err.value.reason == reason, reason
 
@@ -329,6 +337,8 @@ def fence_facts(env: Env, **over: Any) -> RealFenceFacts:
         "receipt_verifier": env.verifier,
         "entry_evidence": (evidence(),),
         "now_ms": NOW_MS + 1,
+        "host": ATTESTED,
+        "engagement_lab_flag": True,
     }
     base.update(over)
     return RealFenceFacts(**base)
@@ -395,3 +405,33 @@ def test_spec_type_is_distinct_from_the_simulation_spec() -> None:
     from app.domain.launch_decision import FinalLaunchSpec
 
     assert RealFinalLaunchSpec is not FinalLaunchSpec
+
+
+@pytest.mark.parametrize(
+    ("over", "reasons"),
+    [
+        ({"host": None, "engagement_lab_flag": True}, ["host_class_unavailable"]),
+        ({"host": None, "engagement_lab_flag": None}, ["host_class_unavailable", "lab_flag_unset"]),
+        ({"engagement_lab_flag": None}, ["lab_flag_unset"]),
+        ({"engagement_lab_flag": False}, ["engagement_not_lab"]),
+        (
+            {"host": HostClass("none", "host_class_expired"), "engagement_lab_flag": True},
+            ["host_class_expired"],
+        ),
+    ],
+)
+def test_lab_gate_denies_and_attaches_no_spec(env: Env, over: Any, reasons: list[str]) -> None:
+    report = assess_real_fence(fence_facts(env, **over), readiness=READY)
+    assert not report.allowed and report.spec is None
+    assert all(r in report.real for r in reasons)
+    assert "host_boundary_missing" in report.real  # the spec itself refuses without a binding
+
+
+def test_lab_gate_open_derives_a_spec_carrying_the_host_binding(env: Env) -> None:
+    report = assess_real_fence(fence_facts(env), readiness=READY)
+    assert not any(r.startswith(("host_", "lab_", "engagement_")) for r in report.real)
+    d = derive(env).to_dict()
+    assert d["host_boundary_class"] == "operator_attested_lab"
+    assert d["host_class_digest"] == "d" * 64 and d["engagement_lab_flag"] is True
+    other = derive(env, host=HostBinding("operator_attested_lab", "e" * 64, True))
+    assert other.final_spec_hash != derive(env).final_spec_hash  # the host is part of the hash

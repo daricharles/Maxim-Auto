@@ -194,3 +194,16 @@ protected by the host key only.
   and `revoke` worked for K2 (A1), K3 and K4 (A2). `revoke` leaves `check` failing ("revoked but still installed")
   until the key is replaced, as designed.
 - The first A2 use created `/var/lib/systemd/credential.secret`; it was removed at cleanup.
+
+## c0 host class (operator-attested lab)
+
+`real` needs the host-class record `/etc/cybersentinel/host-class.json` (root-owned, mode 0644, one hard
+link, no symlink) and an owner-set engagement lab flag. The record is an *operator's assertion* that the
+host is disposable, holds no real data and has no route to production or management networks. The code
+cannot verify any of that, so every report and screen says `host_boundary: operator_attested_lab
+(unverified)`, never "isolated" or "verified". The record expires within 90 days and is bound to
+`/etc/machine-id`; a missing, unsafe, expired, malformed or machine-mismatched record is class `none`.
+The broker (`host_class_path`) re-reads it on every `prepare` and `start`, and a launch spec must carry the
+same class, record digest and lab flag. Set `C-VMBOUNDARY` and `real` remain untouched: this gate only adds
+a refusal. The engagement lab flag field does not exist yet (it needs a migration), so it reads as unset
+and denies.

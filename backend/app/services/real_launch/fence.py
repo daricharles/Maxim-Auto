@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
+from app.creation_broker.host_class import HostClass, lab_gate
 from app.creation_broker.receipt import ReceiptError, verify_receipt
 from app.creation_broker.signing import RecordVerifier, SignedRecord
 from app.domain.launch_decision import (
@@ -28,6 +29,7 @@ from app.domain.launch_decision import (
 from app.services.real_launch.builder import NS_PER_MS, RealRequestBundle
 from app.services.real_launch.final_spec import (
     EntryEvidence,
+    HostBinding,
     RealFinalLaunchSpec,
     RealSpecDenied,
     derive_real_final_spec,
@@ -45,6 +47,8 @@ class RealFenceFacts:
     receipt_verifier: RecordVerifier | None = None
     entry_evidence: tuple[EntryEvidence, ...] | None = None
     now_ms: int | None = None
+    host: HostClass | None = None
+    engagement_lab_flag: bool | None = None  # owner-set; None (unset/unreadable) denies
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +84,16 @@ def assess_real_fence(facts: RealFenceFacts, *, readiness: Verdict) -> RealFence
 
     real_reasons: list[str] = []
     spec: RealFinalLaunchSpec | None = None
+    host_binding: HostBinding | None = None
+    if facts.host is None:
+        real_reasons.append("host_class_unavailable")
+        if facts.engagement_lab_flag is None:
+            real_reasons.append("lab_flag_unset")
+    else:
+        gate = lab_gate(facts.host, engagement_lab_flag=facts.engagement_lab_flag)
+        real_reasons.extend(gate.reasons)
+        if gate.allowed:
+            host_binding = HostBinding(facts.host.boundary, facts.host.digest, True)
     prior = facts.base.prelaunch
     required = (
         facts.bundle,
@@ -131,6 +145,7 @@ def assess_real_fence(facts: RealFenceFacts, *, readiness: Verdict) -> RealFence
                     facts.entry_evidence,
                     now_boot_ns=facts.base.now_boot_ns,
                     effective_deadline_boot_ns=effective,
+                    host=host_binding,
                 )
             except RealSpecDenied as exc:
                 real_reasons.append(exc.reason)

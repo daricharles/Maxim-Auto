@@ -62,6 +62,8 @@ def facts(**over: Any) -> BrokerFacts:
         stop_latch_clear=True,
         daemon_id="daemon-1",
         attestation_ok=True,
+        host_boundary="operator_attested_lab",
+        host_class_digest="d" * 64,
     )
     return replace(base, **over)
 

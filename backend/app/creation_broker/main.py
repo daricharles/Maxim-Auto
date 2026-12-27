@@ -29,6 +29,7 @@ from app.creation_broker.broker import CreationBroker
 from app.creation_broker.config import ConfigError, K2Source, ServiceConfig, load_config
 from app.creation_broker.daemon import UdsBrokerDaemon
 from app.creation_broker.entries import ReaperEntryVerifier
+from app.creation_broker.host_class import HostClassFile, NoHostClass
 from app.creation_broker.phase_gate import PhaseGate, UdsPhaseTransport
 from app.creation_broker.ports import EntryVerifier, NoEntryVerifier, ReaperPort, UnavailableReaper
 from app.creation_broker.replay_store import ReplayStore, ReplayStoreUnavailable
@@ -132,6 +133,11 @@ def build(
         slots=RuntimeSlotProvider(cfg.core.installation_id, custody),
         entries=entries,
         sink=sink,
+        host_class=(
+            HostClassFile(cfg.host_class_path, clock=time.time)
+            if cfg.host_class_path is not None
+            else NoHostClass()
+        ),
     )
 
 

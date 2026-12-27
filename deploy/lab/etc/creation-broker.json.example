@@ -10,6 +10,7 @@
   "k4_pin": "/etc/cybersentinel/pins/creation-broker/K4.pub.json",
   "reaper_socket": "/run/cybersentinel/reaper-broker.sock",
   "k3_pin": "/etc/cybersentinel/pins/creation-broker/K3.pub.json",
+  "host_class_path": "/etc/cybersentinel/host-class.json",
   "k2": {"source": "credential", "value": "K2"},
   "nft_match": {"kind": "skuid", "value": "999"},
   "deployment_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
