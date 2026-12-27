@@ -1,0 +1,130 @@
+"""The backend's client of the reaper (ADR-017, ADR-020 §6.8): readiness view and lifecycle verbs.
+
+Transport is the reaper's backend socket (mode 0600, the backend's account only). ``hello`` is a
+fresh snapshot stamped with the *reaper's* boot clock; any transport failure, refusal, malformed
+reply or ledger-epoch mismatch raises ``ClientUnavailable`` so readiness denies. The pinned
+``expected_epoch`` is the same value the operator aligned into the forwarder's and the phase
+switch's ``accepted_epoch``; a reaper whose ledger has a different epoch is not trusted.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import ValidationError
+
+from app.creation_broker.signing import SignedRecord
+from app.reaper.models import EPOCH_RE, HEX64, Checkpoint
+from app.reaper_service.wire import Rpc, WireError
+from app.services.real_launch.clients import ClientUnavailable, ReaperHello
+
+_ENGINE = re.compile(r"^.{1,256}$")
+
+
+@dataclass(frozen=True, slots=True)
+class ReaperReply:
+    ok: bool
+    reason: str | None
+    state: str | None = None
+    attestation: SignedRecord | None = None
+
+
+class ReaperBackendClient:
+    def __init__(self, rpc: Rpc, *, expected_epoch: str) -> None:
+        if not EPOCH_RE.match(expected_epoch):
+            raise ValueError("expected_epoch must be 32 lowercase hex characters")
+        self._rpc, self._epoch = rpc, expected_epoch
+
+    def _raw(self, **doc: Any) -> dict[str, Any]:
+        try:
+            return self._rpc.call(doc)
+        except WireError as exc:
+            raise ClientUnavailable(str(exc)) from exc
+
+    def _reply(self, **doc: Any) -> ReaperReply:
+        out = self._raw(**doc)
+        reason, state = out.get("reason"), out.get("state")
+        if (reason is not None and not isinstance(reason, str)) or (
+            state is not None and not isinstance(state, str)
+        ):
+            raise ClientUnavailable("the reaper's reply is malformed")
+        att: SignedRecord | None = None
+        if out.get("attestation") is not None:
+            try:
+                att = SignedRecord.model_validate(out["attestation"])
+            except ValidationError as exc:
+                raise ClientUnavailable("the reaper's attestation is malformed") from exc
+        return ReaperReply(bool(out["ok"]), reason, state, att)
+
+    # -- readiness ---------------------------------------------------------------------------
+
+    def hello(self) -> ReaperHello:
+        out = self._raw(verb="describe")
+        data = out.get("data")
+        if not out["ok"] or not isinstance(data, dict):
+            raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
+        try:
+            if data["ledger_epoch"] != self._epoch:
+                raise ClientUnavailable("ledger_epoch_mismatch")
+            boot, daemon, fp = data["boot_id"], data["daemon_id"], data["deployment_fingerprint"]
+            at = data["observed_at_ms"]
+            flags = [data["ready"], data["stop_latched"], data["attestation_ok"]]
+            classes = data["accepted_classes"]
+            if (
+                not isinstance(boot, str) or not 0 < len(boot) <= 64
+                or not isinstance(daemon, str) or not _ENGINE.match(daemon)
+                or not isinstance(fp, str) or not HEX64.match(fp)
+                or isinstance(at, bool) or not isinstance(at, int) or at < 0
+                or not all(isinstance(f, bool) for f in flags)
+                or not isinstance(classes, list) or not all(isinstance(c, str) for c in classes)
+            ):  # fmt: skip
+                raise ClientUnavailable("the reaper's hello is malformed")
+        except KeyError as exc:
+            raise ClientUnavailable("the reaper's hello is incomplete") from exc
+        return ReaperHello(
+            boot_id=boot,
+            observed_at_ms=at,
+            daemon_id=daemon,
+            deployment_fingerprint=fp,
+            ready=flags[0],
+            stop_latched=flags[1],
+            attestation_ok=flags[2],
+            accepted_classes=frozenset(classes),
+        )
+
+    # -- lifecycle verbs (each returns the reaper's verdict; it never raises on a refusal) ----
+
+    def handshake(self, generation: int, last_checkpoint: Checkpoint | None) -> ReaperReply:
+        cp = (
+            None
+            if last_checkpoint is None
+            else {
+                "epoch": last_checkpoint.epoch,
+                "seq": last_checkpoint.seq,
+                "head_hash": last_checkpoint.head_hash,
+            }
+        )
+        return self._reply(verb="hello", generation=generation, last_checkpoint=cp)
+
+    def liveness(self, generation: int, counter: int) -> ReaperReply:
+        return self._reply(verb="liveness", generation=generation, counter=counter)
+
+    def execution_finished(self, execution_id: str) -> ReaperReply:
+        return self._reply(verb="execution_finished", execution_id=execution_id)
+
+    def credentials_revoked(self, execution_id: str) -> ReaperReply:
+        return self._reply(verb="credentials_revoked", execution_id=execution_id)
+
+    def stop(self, generation: int, reason: str) -> ReaperReply:
+        return self._reply(verb="stop", generation=generation, reason=reason)
+
+    def reset_latch(self, *, backend_stopped: bool) -> ReaperReply:
+        return self._reply(verb="reset_latch", backend_stopped=backend_stopped)
+
+    def status(self) -> ReaperReply:
+        return self._reply(verb="status")
+
+    def get_attestation(self, execution_id: str) -> ReaperReply:
+        return self._reply(verb="get_attestation", execution_id=execution_id)

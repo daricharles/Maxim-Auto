@@ -223,3 +223,9 @@ def network_findings(
     seen = {k: v for k, v in (doc.get("Labels") or {}).items() if k.startswith("cybersentinel.")}
     need(seen == labels_for(cfg, request, slot.slot_id, kind="network"), "labels_mismatch")
     return out
+
+
+def container_name(request: ProvisionRequest, slot: ContainerSlot) -> str:
+    """The daemon-side name of a container slot (also declared to the reaper as an intent)."""
+    stem = slot.kind.split("_")[0]
+    return f"cs-{stem}-{request.execution_id}-{slot.slot_id}".replace("_", "-")[:100]

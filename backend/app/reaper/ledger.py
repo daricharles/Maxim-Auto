@@ -13,6 +13,7 @@ An epoch marker beside the database turns a deleted or swapped file into
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import sqlite3
@@ -382,6 +383,13 @@ class Ledger:
                 (key,),
             )
             return int(cur.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()[0])
+
+    def expected_names(self, execution_id: str) -> frozenset[str]:
+        """Names the broker declared in the intent (written in the intent's own transaction)."""
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key=?", (f"names:{execution_id}",)
+        ).fetchone()
+        return frozenset(json.loads(row[0])) if row else frozenset()
 
     def next_phase_attestation_seq(self) -> int:
         """Next ``NoAssessmentAttestation.attestation_seq``: durable, increasing per ledger epoch.

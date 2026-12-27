@@ -537,6 +537,10 @@ def base_config(**over: Any) -> dict[str, Any]:
     return doc
 
 
+def put_cfg(tmp: Path, doc: dict[str, Any], mode: int = 0o644) -> Path:
+    return write_cfg(tmp, doc, mode)
+
+
 def write_cfg(tmp: Path, doc: dict[str, Any], mode: int = 0o644) -> Path:
     p = tmp / "broker.json"
     p.write_text(json.dumps(doc))

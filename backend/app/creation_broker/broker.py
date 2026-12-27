@@ -30,6 +30,7 @@ from app.creation_broker.build import (
     BuildConfig,
     container_body,
     container_findings,
+    container_name,
     labels_digest,
     labels_for,
     network_body,
@@ -111,11 +112,6 @@ class _Provisioned:
     request: ProvisionRequest
     receipt: ProvisionReceipt
     object_ids: dict[str, str] = field(default_factory=dict)  # slot id -> docker id
-
-
-def _container_name(request: ProvisionRequest, slot: ContainerSlot) -> str:
-    stem = slot.kind.split("_")[0]
-    return f"cs-{stem}-{request.execution_id}-{slot.slot_id}".replace("_", "-")[:100]
 
 
 class CreationBroker:
@@ -255,7 +251,7 @@ class CreationBroker:
                 network_body(cfg.build, request, net)
             )
         for c in containers:
-            name = _container_name(request, c)
+            name = container_name(request, c)
             self._reaper.record_creation_intent(execution, c.slot_id, "container", name)
             created[c.slot_id] = self._daemon.create_container(
                 name, container_body(cfg.build, request, c, net_names)
@@ -326,7 +322,7 @@ class CreationBroker:
             if isinstance(slot, NetworkSlot):
                 kind, name, label_kind = "network", slot.name, "network"
             elif isinstance(slot, ContainerSlot):
-                kind, name, label_kind = "container", _container_name(request, slot), slot.kind
+                kind, name, label_kind = "container", container_name(request, slot), slot.kind
             else:
                 continue  # runtime-directory and output-staging slots come from the provider
             labels = labels_for(self._cfg.build, request, slot.slot_id, kind=label_kind)

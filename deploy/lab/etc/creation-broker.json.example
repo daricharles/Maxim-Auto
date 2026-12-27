@@ -8,6 +8,8 @@
   "state_dir": "/var/lib/cybersentinel-creation-broker",
   "k1_pin": "/etc/cybersentinel/pins/creation-broker/K1.pub.json",
   "k4_pin": "/etc/cybersentinel/pins/creation-broker/K4.pub.json",
+  "reaper_socket": "/run/cybersentinel/reaper-broker.sock",
+  "k3_pin": "/etc/cybersentinel/pins/creation-broker/K3.pub.json",
   "k2": {"source": "credential", "value": "K2"},
   "nft_match": {"kind": "skuid", "value": "999"},
   "real_enabled": false,

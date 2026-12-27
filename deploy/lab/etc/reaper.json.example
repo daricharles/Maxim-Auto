@@ -5,5 +5,7 @@
   "forwarder_socket": "/run/cybersentinel/forwarder.sock",
   "state_dir": "/var/lib/cybersentinel-reaper",
   "runtime_root": "/run/cybersentinel-reaper",
-  "k3": {"source": "credential", "value": "K3"}
+  "k3": {"source": "credential", "value": "K3"},
+  "deployment_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+  "accepted_classes": []
 }

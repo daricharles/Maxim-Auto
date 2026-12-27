@@ -15,8 +15,10 @@ from app.reaper.models import UUID_RE
 _MAX = 16 * 1024
 _KEYS = {
     "installation_id", "backend_uid", "broker_uid", "forwarder_socket", "state_dir",
-    "runtime_root", "k3",
+    "runtime_root", "k3", "deployment_fingerprint",
 }  # fmt: skip
+_OPTIONAL = {"accepted_classes"}
+_CLASSES = {"real"}
 
 
 class ConfigError(Exception):
@@ -33,6 +35,8 @@ class ServiceConfig:
     runtime_root: Path
     k3_source: str
     k3_value: str
+    deployment_fingerprint: str
+    accepted_classes: frozenset[str]
 
 
 def _need(ok: bool, why: str) -> None:
@@ -72,7 +76,17 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         doc = json.loads(raw)
     except ValueError as exc:
         raise ConfigError("configuration is not JSON") from exc
-    _need(isinstance(doc, dict) and set(doc) == _KEYS, "missing or unknown keys")
+    _need(
+        isinstance(doc, dict) and _KEYS <= set(doc) and not set(doc) - _KEYS - _OPTIONAL,
+        "missing or unknown keys",
+    )
+    fp = doc["deployment_fingerprint"]
+    _need(isinstance(fp, str) and bool(re.fullmatch(r"[0-9a-f]{64}", fp)), "deployment_fingerprint")
+    classes = doc.get("accepted_classes", [])
+    _need(
+        isinstance(classes, list) and all(c in _CLASSES for c in classes),
+        "accepted_classes must list known classes",
+    )
     _need(isinstance(doc["installation_id"], str) and bool(UUID_RE.match(doc["installation_id"])),
           "installation_id")  # fmt: skip
     backend, broker = _uid(doc, "backend_uid"), _uid(doc, "broker_uid")
@@ -93,4 +107,6 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         runtime_root=_abs(doc, "runtime_root"),
         k3_source=k3["source"],
         k3_value=k3["value"],
+        deployment_fingerprint=fp,
+        accepted_classes=frozenset(classes),
     )

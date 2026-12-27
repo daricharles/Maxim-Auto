@@ -64,11 +64,20 @@ def _checkpoint(v: Any) -> Checkpoint | None:
     return Checkpoint(str(v["epoch"]), _int(v["seq"]), str(v["head_hash"]))
 
 
+@dataclass(frozen=True)
+class DescribeInfo:
+    """What the backend's readiness check needs that the engine does not own."""
+
+    engine_id: Callable[[], str]
+    deployment_fingerprint: str
+    accepted_classes: frozenset[str] = frozenset()
+
+
 class Dispatcher:
     """Maps one decoded request to one engine call. Pure: no sockets, no clock of its own."""
 
-    def __init__(self, reaper: Reaper, clock: Clock) -> None:
-        self._r, self._clock = reaper, clock
+    def __init__(self, reaper: Reaper, clock: Clock, describe: DescribeInfo | None = None) -> None:
+        self._r, self._clock, self._info = reaper, clock, describe
         self._table: dict[str, tuple[Role, set[str], Callable[[Mapping[str, Any]], Reply]]] = {
             "hello": (Role.BACKEND, {"generation", "last_checkpoint"}, self._hello),
             "liveness": (Role.BACKEND, {"generation", "counter"}, self._liveness),
@@ -81,6 +90,13 @@ class Dispatcher:
             "register_intent": (Role.BROKER, {"request"}, self._register),
             "broker_status": (Role.BROKER, set(), lambda a: self._r.broker_status(Role.BROKER)),
             "attest_no_assessment": (Role.BROKER, set(), self._attest),
+            "describe": (Role.BACKEND, set(), self._describe),
+            "record_creation_intent": (
+                Role.BROKER,
+                {"execution_id", "slot_id", "kind", "name"},
+                self._creation_intent,
+            ),
+            "report_created": (Role.BROKER, {"execution_id", "objects"}, self._created),
         }
 
     def handle(self, role: Role, body: bytes) -> Reply:
@@ -139,6 +155,42 @@ class Dispatcher:
             raise ValueError("bad request")
         return self._r.register_intent(Role.BROKER, a["request"], now_boot_ns=self._now_ns())
 
+    def _creation_intent(self, a: Mapping[str, Any]) -> Reply:
+        slot, kind, name = a["slot_id"], a["kind"], a["name"]
+        if not all(isinstance(x, str) for x in (slot, kind, name)):
+            raise ValueError("bad creation intent")
+        return self._r.record_creation_intent(
+            Role.BROKER, _eid(a["execution_id"]), slot, kind, name
+        )
+
+    def _created(self, a: Mapping[str, Any]) -> Reply:
+        objs = a["objects"]
+        if not isinstance(objs, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in objs.items()
+        ):
+            raise ValueError("bad objects")
+        return self._r.report_created(Role.BROKER, _eid(a["execution_id"]), objs)
+
+    def _describe(self, a: Mapping[str, Any]) -> Reply:
+        """A fresh readiness view for the backend, stamped with this process's boot clock."""
+        if self._info is None:
+            return Reply(False, "describe_unavailable")
+        ledger = self._r.ledger
+        return Reply(
+            True,
+            data={
+                "boot_id": self._clock.boot_id,
+                "observed_at_ms": self._clock.boot_ns() // _MS,
+                "daemon_id": self._info.engine_id(),
+                "deployment_fingerprint": self._info.deployment_fingerprint,
+                "ledger_epoch": ledger.epoch,
+                "ready": self._r.status_name() == "ready",
+                "stop_latched": ledger.latch_set(),
+                "attestation_ok": ledger.ready(),
+                "accepted_classes": sorted(self._info.accepted_classes),
+            },
+        )
+
     def _attest(self, a: Mapping[str, Any]) -> Reply:
         return self._r.attest_no_assessment(Role.BROKER, now_boot_ns=self._now_ns())
 
@@ -151,6 +203,7 @@ def encode_reply(reply: Reply) -> bytes:
             "state": reply.state,
             "ack": reply.ack.model_dump() if reply.ack else None,
             "attestation": reply.attestation.model_dump() if reply.attestation else None,
+            "data": reply.data,
         },
         separators=(",", ":"),
     ).encode("ascii")

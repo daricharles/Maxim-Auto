@@ -31,6 +31,7 @@ _OPTIONAL = {
     "runtime_path", "real_enabled", "controls_hash", "max_lifetime_seconds", "max_containers",
     "approved_images", "security_profiles", "entrypoints", "env_allowlist", "mount_handles",
     "output_handles", "permission_profiles", "max_cpu_millis", "max_memory_bytes", "max_pids",
+    "reaper_socket", "k3_pin",
 }  # fmt: skip
 _NAME = re.compile(r"^[a-z][a-z0-9_-]{0,62}$")
 _PROFILE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -57,6 +58,8 @@ class ServiceConfig:
     k4_pin: Path
     k2: K2Source
     nft_match: MatchKey
+    reaper_socket: Path | None = None
+    k3_pin: Path | None = None
 
 
 def _need(ok: bool, why: str) -> None:
@@ -221,6 +224,8 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         mount_paths=mount_paths,
     )
     core = BrokerConfig(install, backend_uid, daemon_id, runtime_path, build, policy)
+    has_reaper = "reaper_socket" in doc
+    _need(has_reaper == ("k3_pin" in doc), "reaper_socket and k3_pin go together")
     return ServiceConfig(
         core=core,
         daemon_socket=_abs(doc["daemon_socket"], "daemon_socket"),
@@ -231,4 +236,8 @@ def load_config(path: Path, *, root_uid: int = 0) -> ServiceConfig:
         k4_pin=_abs(doc["k4_pin"], "k4_pin"),
         k2=K2Source(k2["source"], k2["value"]),
         nft_match=match,
+        reaper_socket=_abs(doc["reaper_socket"], "reaper_socket")
+        if "reaper_socket" in doc
+        else None,
+        k3_pin=_abs(doc["k3_pin"], "k3_pin") if "k3_pin" in doc else None,
     )

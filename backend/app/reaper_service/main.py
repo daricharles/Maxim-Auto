@@ -32,7 +32,7 @@ from app.reaper_service.config import ConfigError, ServiceConfig, load_config
 from app.reaper_service.dirs import FsRuntimeDirs
 from app.reaper_service.keys import KeyLoadError, load_signing_key
 from app.reaper_service.phase import phase_issuer
-from app.reaper_service.server import Background, Dispatcher, ReaperServer
+from app.reaper_service.server import Background, DescribeInfo, Dispatcher, ReaperServer
 from app.reaper_service.transport import UdsForwarderTransport
 
 EX_CONFIG = 78
@@ -75,7 +75,8 @@ def build(
         dirs=FsRuntimeDirs(cfg.runtime_root, identity),
         phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
     )
-    return Dispatcher(reaper, clock), Background(reaper, port, clock, sink)
+    info = DescribeInfo(port.engine_id, cfg.deployment_fingerprint, cfg.accepted_classes)
+    return Dispatcher(reaper, clock, info), Background(reaper, port, clock, sink)
 
 
 def main(argv: list[str] | None = None) -> int:

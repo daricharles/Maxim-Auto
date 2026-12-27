@@ -3,9 +3,9 @@
 Run as ``python -m app.creation_broker.main --config F``.
 
 Refuses to start on any configuration, pin, key, store or activation doubt. It never creates a
-socket: the listener is the one systemd passes in. The reaper port is the fail-closed
-``UnavailableReaper`` until a reaper service exists, so a broker started today refuses every
-``prepare`` with ``reaper_not_ready``. That is deliberate; ``real`` stays unavailable.
+socket: the listener is the one systemd passes in. Without ``reaper_socket`` and ``k3_pin`` the
+reaper port is the fail-closed ``UnavailableReaper``, so every ``prepare`` refuses with
+``reaper_not_ready``. That is deliberate; ``real`` stays unavailable either way.
 """
 
 from __future__ import annotations
@@ -29,13 +29,16 @@ from app.creation_broker.broker import CreationBroker
 from app.creation_broker.config import ConfigError, K2Source, ServiceConfig, load_config
 from app.creation_broker.daemon import UdsBrokerDaemon
 from app.creation_broker.phase_gate import PhaseGate, UdsPhaseTransport
-from app.creation_broker.ports import NoEntryVerifier, NoSlotProvider, UnavailableReaper
+from app.creation_broker.ports import NoEntryVerifier, NoSlotProvider, ReaperPort, UnavailableReaper
 from app.creation_broker.replay_store import ReplayStore, ReplayStoreUnavailable
 from app.creation_broker.service import BrokerServer
 from app.creation_broker.signing import DOMAIN, RecordSigner, RecordVerifier
 from app.keytool.pins import PinError, load_pin
-from app.phase_switch.models import PHASE_ACK_DOMAIN, PHASE_REQUEST_DOMAIN
+from app.phase_switch.models import ATTESTATION_DOMAIN, PHASE_ACK_DOMAIN, PHASE_REQUEST_DOMAIN
 from app.phase_switch.nft import digest, render_ruleset
+from app.reaper.models import SIGNING_DOMAIN as REAPER_SIGNING_DOMAIN
+from app.reaper_service.broker_client import ReaperBrokerClient
+from app.reaper_service.wire import UdsRpc
 
 EX_CONFIG = 78
 
@@ -83,6 +86,18 @@ def build(
     k1 = load_pin(cfg.k1_pin, required_domains=[_dom(DOMAIN)])
     k4 = load_pin(cfg.k4_pin, required_domains=[_dom(PHASE_ACK_DOMAIN)])
     k2 = load_k2(cfg.k2, env)
+    reaper: ReaperPort = UnavailableReaper()  # no reaper configured: every prepare refuses
+    if cfg.reaper_socket is not None and cfg.k3_pin is not None:
+        k3 = load_pin(
+            cfg.k3_pin, required_domains=[_dom(REAPER_SIGNING_DOMAIN), _dom(ATTESTATION_DOMAIN)]
+        )
+        reaper = ReaperBrokerClient(
+            UdsRpc(cfg.reaper_socket),
+            installation_id=cfg.core.installation_id,
+            ack_verifier=RecordVerifier(k3, REAPER_SIGNING_DOMAIN),
+            attestation_verifier=RecordVerifier(k3, ATTESTATION_DOMAIN),
+            clock=clock,
+        )
     store = ReplayStore.open(cfg.state_dir)
     store.prune_other_boots(clock.boot_id)
     sink = RateLimitedJournalSink(_emit, time.monotonic_ns, service="creation-broker")
@@ -99,7 +114,7 @@ def build(
         backend_verifier=RecordVerifier(k1, DOMAIN),
         receipt_signer=RecordSigner(k2, DOMAIN),
         daemon=UdsBrokerDaemon(cfg.daemon_socket, cfg.api_version),
-        reaper=UnavailableReaper(),
+        reaper=reaper,
         gate=gate,
         store=store,
         clock=clock,

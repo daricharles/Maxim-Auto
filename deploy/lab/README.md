@@ -67,8 +67,22 @@ or the rootful socket.
   `FsRuntimeDirs` uses directory fds with `O_NOFOLLOW`, and leaves a directory alone whose
   device/inode differs from the one in the ack. The forwarder's `accepted_epoch` must be set to
   the ledger epoch (written to `<state_dir>/` at first start) before it will honour anything.
-  Not yet built: the broker-side reaper client (`ReaperPort`), the `record_creation_intent` and
-  `report_created` verbs, and the backend-side client. Nothing has run on the host.
+  Clients (host-free tested, `test_reaper_clients.py`): the creation broker talks to the reaper
+  through `reaper_service/broker_client.py` (set `reaper_socket` and `k3_pin` in
+  `creation-broker.json`; the K3 pin must list the reaper ack domain
+  `cybersentinel.reaper.v1` and `cybersentinel.reaper-no-assessment.v1`; without them the broker
+  keeps the fail-closed stub). The backend uses `services/real_launch/reaper_client.py`, pinned to
+  the ledger epoch. The reaper's `describe` verb gives the backend its readiness view;
+  `deployment_fingerprint` is required in `reaper.json` and `accepted_classes` defaults to empty,
+  so `class_not_accepted` until an operator lists `real`.
+  Epoch alignment (a root step, never done by a service):
+  `python -m app.reaper_service.epoch --state-dir /var/lib/cybersentinel-reaper
+  --forwarder-config /etc/cybersentinel/forwarder.json --phase-switch-config
+  /etc/cybersentinel/phase-switch.json [--apply] [--replace]` shows the change by default, writes
+  atomically after the real loader accepts it, refuses to replace a different pinned epoch without
+  `--replace`, and restarts nothing. Restart the forwarder and phase switch afterwards.
+  Not yet built: the backend-side broker client (`prepare`/`start`/`hello`, C-1) and the broker's
+  `hello` verb. Nothing has run on the host.
 - The creation broker (`backend/app/creation_broker/`, units and `etc/creation-broker.json.example`
   here) is host-free tested only (`test_creation_broker_service.py`); it has never run under
   systemd or against a daemon. Its reaper port is the fail-closed `UnavailableReaper`, so a broker

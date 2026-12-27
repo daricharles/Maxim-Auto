@@ -8,6 +8,8 @@ is refused before anything else is read. Destructive work happens only through
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
@@ -18,6 +20,7 @@ from app.creation_broker.canonical import sha256_hex
 from app.creation_broker.signing import RecordSigner, SignedRecord, key_id
 from app.reaper.ledger import Ledger, LedgerError, LedgerUnavailable
 from app.reaper.models import (
+    HEX64,
     LABEL_EXECUTION,
     LAPSE_MS,
     LEASE_TTL_NS,
@@ -52,6 +55,8 @@ _PERMITTED: dict[str, frozenset[Role]] = {
     "reset_latch": frozenset({Role.BACKEND}),
     "status": frozenset({Role.BACKEND}),
     "broker_status": frozenset({Role.BROKER}),
+    "record_creation_intent": frozenset({Role.BROKER}),
+    "report_created": frozenset({Role.BROKER}),
     "attest_no_assessment": frozenset({Role.BROKER}),
     "get_attestation": frozenset({Role.BACKEND}),
 }
@@ -64,6 +69,7 @@ class Reply:
     ack: SignedRecord | None = None
     attestation: SignedRecord | None = None
     state: str | None = None
+    data: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -200,9 +206,48 @@ class Reaper:
                 )
                 if written != seq:
                     raise LedgerError("sequence_mismatch")
+                cur.execute(
+                    "INSERT OR IGNORE INTO meta VALUES (?, ?)",
+                    (f"names:{req.execution_id}", json.dumps(sorted(req.expected_names))),
+                )
         except (LedgerError, LedgerUnavailable):
             return Reply(False, "ledger_unavailable")
         return Reply(True, ack=signed)
+
+    # -- creation reports ------------------------------------------------------
+
+    def record_creation_intent(
+        self, peer: Role, execution_id: str, slot_id: str, kind: str, name: str
+    ) -> Reply:
+        """The broker names an object before it creates it (ADR-017 §4). Evidence only."""
+        if (denied := self._denied("record_creation_intent", peer)) is not None:
+            return denied
+        row = self.ledger.get_intent(execution_id)
+        if row is None:
+            return Reply(False, "unknown_execution")
+        if row["state"] != "registered":
+            return Reply(False, "not_accepting_creations")
+        if kind not in ("container", "network") or not 0 < len(slot_id) <= 64:
+            return Reply(False, "request_schema_invalid")
+        if name not in self.ledger.expected_names(execution_id):
+            return Reply(False, "name_not_declared")
+        self.ledger.record_event(execution_id, "creation_intent", f"{slot_id}:{kind}:{name}")
+        return Reply(True)
+
+    def report_created(self, peer: Role, execution_id: str, objects: Mapping[str, str]) -> Reply:
+        """The broker lists what it created. Evidence only: cleanup finds objects by label."""
+        if (denied := self._denied("report_created", peer)) is not None:
+            return denied
+        if self.ledger.get_intent(execution_id) is None:
+            return Reply(False, "unknown_execution")
+        if len(objects) > 32 or any(
+            not 0 < len(k) <= 64 or not HEX64.match(v) for k, v in objects.items()
+        ):
+            return Reply(False, "request_schema_invalid")
+        self.ledger.record_event(
+            execution_id, "created_reported", json.dumps(dict(sorted(objects.items())))
+        )
+        return Reply(True)
 
     # -- triggers ------------------------------------------------------------
 

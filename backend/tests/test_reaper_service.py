@@ -546,6 +546,7 @@ def good_cfg(**over: Any) -> dict[str, Any]:
         "state_dir": "/var/lib/cybersentinel-reaper",
         "runtime_root": "/run/cybersentinel-reaper/executions",
         "k3": {"source": "credential", "value": "K3"},
+        "deployment_fingerprint": "f" * 64,
     }
     doc.update(over)
     return doc
