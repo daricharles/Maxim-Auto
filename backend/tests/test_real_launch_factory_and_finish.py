@@ -315,6 +315,7 @@ def test_launch_reads_the_lab_flag_and_host_class_for_each_pass() -> None:
             signer=None,  # type: ignore[arg-type]
             receipt_verifier="rv",  # type: ignore[arg-type]
             evidence=None,  # type: ignore[arg-type]
+            entries=None,  # type: ignore[arg-type]
             recorder=None,  # type: ignore[arg-type]
             lab_flags=flags,  # type: ignore[arg-type]
             host=host,

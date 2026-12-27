@@ -341,7 +341,34 @@ def test_nothing_in_the_app_imports_the_pipeline() -> None:
     app = Path(__file__).resolve().parents[1] / "app"
     me = app / "services" / "real_launch" / "pipeline.py"
     evidence = app / "services" / "real_launch" / "entry_evidence.py"  # uses its error type only
+    provisioner = app / "services" / "real_launch" / "entry_provisioner.py"  # its error type only
     factory = app / "services" / "real_launch" / "factory.py"  # the (unwired) dependency factory
     for path in app.rglob("*.py"):
-        if path not in (me, evidence, factory):
+        if path not in (me, evidence, provisioner, factory):
             assert "real_launch.pipeline" not in path.read_text(), path
+
+
+@pytest.mark.asyncio
+async def test_entry_provisioning_runs_before_the_evidence_and_a_failure_stops_the_launch(
+    w: World,
+) -> None:
+    from app.services.real_launch.pipeline import EntryProvisioningError
+
+    seen: list[str] = []
+
+    class Entries:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+
+        def create(self, request: Any) -> None:
+            seen.append(request.execution_id)
+            if self.fail:
+                raise EntryProvisioningError("entry_creation_failed")
+
+    ok = await w.pipeline(entries=Entries(False)).run(w.inputs())
+    assert seen and ok.stage is not Stage.EVIDENCE
+    w.evidence_error = False
+    out = await w.pipeline(entries=Entries(True)).run(w.inputs())
+    assert out.stage is Stage.EVIDENCE and out.cleanup_requested
+    assert out.reasons == ("entry_provisioning_failed:entry_creation_failed",)
+    assert "readiness" not in w.rt.log or w.rec.calls <= 1

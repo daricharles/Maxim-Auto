@@ -211,3 +211,56 @@ def mapped_uid_from_subuid(text: str, account: str, container_uid: int) -> int:
     if container_uid > count or start + container_uid - 1 >= 1 << 32:
         raise AclError("container uid is outside the subuid range")
     return start + container_uid - 1
+
+
+_TEXT_TAGS = {"user": TAG_USER, "group": TAG_GROUP}
+
+
+def encode_xattr(text: str, subjects: AclSubjects) -> bytes:
+    """Binary ``system.posix_acl_access`` for a closed, symbolic ACL text.
+
+    Only the symbolic subjects (``backend``, ``daemon``, ``mapped``) are encodable, and each must be
+    resolved: a numeric ``uid:``/``gid:`` form, an unresolved subject or a non-canonical text raises
+    ``AclError``, so nothing but the closed profile can ever be applied. Entries are emitted in the
+    order the kernel requires (by tag, then by id).
+    """
+    if not is_canonical(text):
+        raise AclError("acl text is not canonical")
+    ids = {
+        "backend": subjects.backend_uid,
+        "daemon": subjects.daemon_uid,
+        "mapped": subjects.mapped_uid,
+    }
+    out: list[AclEntry] = []
+    for part in text.split(","):
+        fields = part.split(":")
+        tag, subject, perm = fields[0], fields[1], fields[-1]
+        bits = (
+            (4 if perm[0] == "r" else 0)
+            | (2 if perm[1] == "w" else 0)
+            | (1 if perm[2] == "x" else 0)
+        )
+        if subject == "":
+            code = {
+                "user": TAG_USER_OBJ,
+                "group": TAG_GROUP_OBJ,
+                "mask": TAG_MASK,
+                "other": TAG_OTHER,
+            }[tag]
+            out.append(AclEntry(code, bits, UNDEFINED_ID))
+        elif tag == "user" and subject in ids:
+            uid = ids[subject]
+            if uid is None:
+                raise AclError("acl subject is not resolved")
+            out.append(AclEntry(TAG_USER, bits, uid))
+        else:
+            raise AclError("acl subject is not encodable")
+    out.sort(key=lambda e: (e.tag, e.qualifier if e.qualifier != UNDEFINED_ID else 0))
+    keys = [(e.tag, e.qualifier) for e in out]
+    if len(set(keys)) != len(keys):
+        raise AclError("two subjects resolve to the same uid")
+    raw = struct.pack("<I", ACL_VERSION) + b"".join(
+        struct.pack("<HHI", e.tag, e.perm, e.qualifier) for e in out
+    )
+    parse_xattr(raw)  # the encoder never emits what the parser would refuse
+    return raw

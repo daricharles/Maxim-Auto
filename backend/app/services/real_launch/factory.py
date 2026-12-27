@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.boot_clock import BootClock
 from app.core.transport import TransportMode
+from app.creation_broker.acl_apply import resolve_subjects
 from app.creation_broker.host_class import HostClassFile, HostClassPort, NoHostClass
 from app.creation_broker.signing import DOMAIN, RecordSigner, RecordVerifier, SignedRecord
 from app.domain.controls_manifest import controls_manifest_hash, real_controls_satisfied
@@ -42,11 +43,14 @@ from app.services.real_launch.broker_client import BrokerBackendClient, parse_br
 from app.services.real_launch.builder import RealRequestBundle
 from app.services.real_launch.coordinator import RealLaunchCoordinator
 from app.services.real_launch.entry_evidence import ReaperEntryEvidence
+from app.services.real_launch.entry_provisioner import RuntimeEntryProvisioner
 from app.services.real_launch.fence import RealFenceFacts
 from app.services.real_launch.fence_recorder import SqlFenceRecorder, SqlLabFlagReader
 from app.services.real_launch.final_spec import EntryEvidence
 from app.services.real_launch.pipeline import (
+    EntryProvisioner,
     FinishOutcome,
+    NoEntryProvisioner,
     PipelineClock,
     PipelineInputs,
     PipelineOutcome,
@@ -70,6 +74,22 @@ class KeySource:
 
 
 @dataclass(frozen=True, slots=True)
+class EntryGrantConfig:
+    """How the backend creates its runtime-directory entries (ADR-020 §22.2).
+
+    The same account facts the reaper is configured with; the reaper's independent observation
+    still decides whether the result is the closed profile.
+    """
+
+    runtime_root: Path  # the reaper's runtime root (one directory per execution below it)
+    reaper_uid: int
+    daemon_uid: int
+    runtime_account: str
+    container_uid: int
+    subuid_path: Path = Path("/etc/subuid")
+
+
+@dataclass(frozen=True, slots=True)
 class RealLaunchConfig:
     broker_socket: Path
     reaper_socket: Path  # the reaper's *backend* socket
@@ -80,6 +100,23 @@ class RealLaunchConfig:
     expected_epoch: str
     transport: TransportMode
     host_class_path: Path | None = None
+    entry_grants: EntryGrantConfig | None = None  # None: create no entries (real stays refused)
+
+
+def _provisioner(grants: EntryGrantConfig | None) -> EntryProvisioner:
+    if grants is None:
+        return NoEntryProvisioner()
+    return RuntimeEntryProvisioner(
+        runtime_root=grants.runtime_root,
+        reaper_uid=grants.reaper_uid,
+        subjects=lambda: resolve_subjects(
+            backend_uid=os.geteuid(),
+            daemon_uid=grants.daemon_uid,
+            account=grants.runtime_account,
+            container_uid=grants.container_uid,
+            subuid_path=grants.subuid_path,
+        ),
+    )
 
 
 def _need(ok: bool, why: str) -> None:
@@ -123,6 +160,10 @@ def _validate(cfg: RealLaunchConfig) -> None:
     _need(bool(cfg.expected_epoch), "the pinned ledger epoch is required")
     if cfg.host_class_path is not None:
         _need(cfg.host_class_path.is_absolute(), "host_class_path must be an absolute path")
+    g = cfg.entry_grants
+    if g is not None:
+        _need(g.runtime_root.is_absolute() and g.subuid_path.is_absolute(), "entry grant paths")
+        _need(g.reaper_uid > 0 and g.daemon_uid > 0 and g.container_uid > 0, "entry grant ids")
 
 
 class FencedLaunchService:
@@ -140,6 +181,7 @@ class FencedLaunchService:
         signer: RecordSigner,
         receipt_verifier: RecordVerifier,
         evidence: ReaperEntryEvidence,
+        entries: EntryProvisioner,
         recorder: SqlFenceRecorder,
         lab_flags: SqlLabFlagReader,
         host: HostClassPort,
@@ -148,6 +190,7 @@ class FencedLaunchService:
     ) -> None:
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
+        self._entries = entries
         self._flags, self._host, self._reaper, self._clock = lab_flags, host, reaper, clock
 
     def _pipeline(self, fence_facts: Callable[..., RealFenceFacts]) -> RealLaunchPipeline:
@@ -160,6 +203,7 @@ class FencedLaunchService:
             clock=self._clock,
             recorder=self._recorder,
             evidence=self._evidence,
+            entries=self._entries,
             harvest_source=self._reaper,
         )
 
@@ -254,6 +298,7 @@ def build_real_launch_service(
         signer=signer,
         receipt_verifier=receipts,
         evidence=ReaperEntryEvidence(reaper.observe_entries),
+        entries=_provisioner(cfg.entry_grants),
         recorder=SqlFenceRecorder(session_factory),
         lab_flags=SqlLabFlagReader(session_factory),
         host=host,

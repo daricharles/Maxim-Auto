@@ -77,6 +77,27 @@ class EvidenceUnavailable(Exception):
     """Independent entry evidence could not be gathered."""
 
 
+class EntryProvisioningError(Exception):
+    """The backend could not create its declared runtime-directory entries as declared."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class EntryProvisioner(Protocol):
+    def create(self, request: ProvisionRequest) -> None:
+        """Create the declared entries with only the declared policy, or raise."""
+        ...
+
+
+class NoEntryProvisioner:
+    """Creates nothing: the evidence source then refuses any request that declares entries."""
+
+    def create(self, request: ProvisionRequest) -> None:
+        return None
+
+
 class FenceRecorder(Protocol):
     async def record_permitted(
         self,
@@ -192,6 +213,7 @@ class RealLaunchPipeline:
         clock: PipelineClock,
         recorder: FenceRecorder | None = None,
         evidence: EntryEvidenceSource | None = None,
+        entries: EntryProvisioner | None = None,
         assess_fence: FenceAssessor = _default_fence,
         nonce: Callable[[], str] = lambda: secrets.token_hex(32),
         harvest_source: HarvestSource | None = None,
@@ -203,6 +225,7 @@ class RealLaunchPipeline:
         self._fence_facts, self._clock = fence_facts, clock
         self._recorder = recorder or NoFenceRecorder()
         self._evidence = evidence or NoEntryEvidence()
+        self._entries = entries or NoEntryProvisioner()
         self._assess_fence, self._nonce = assess_fence, nonce
 
     # -- helpers -----------------------------------------------------------------------------
@@ -271,6 +294,14 @@ class RealLaunchPipeline:
                 execution_id=execution_id, provisioned=bad_receipt,
             )  # fmt: skip
         signed_receipt, receipt = prepared.receipt, prepared.receipt_record
+
+        try:
+            await asyncio.to_thread(self._entries.create, request)
+        except EntryProvisioningError as exc:
+            return await self._abort(
+                Stage.EVIDENCE, (f"entry_provisioning_failed:{exc.reason}",),
+                execution_id=execution_id, provisioned=True,
+            )  # fmt: skip
 
         try:
             evidence = await asyncio.to_thread(self._evidence.collect, request)

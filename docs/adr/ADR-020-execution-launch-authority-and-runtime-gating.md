@@ -1473,7 +1473,7 @@ Chosen: the container writes tool output into a **flat** directory. Directory cr
 
 ### 22.4 What does not change
 
-Every control flag stays `False`; `accepted_classes` stays empty; `MockExecutionAdapter` is untouched. This amendment does not apply a grant: the reaper creating the directory with its ACL, the backend applying its entry ACLs and the install step for the parent directory are not built.
+Every control flag stays `False`; `accepted_classes` stays empty; `MockExecutionAdapter` is untouched. The grants are applied by code, host-free and untested on a host: the reaper gives its runtime directory the closed ACL when it creates it and gives the parent directory its closed ACL on every start (the parent lives on a tmpfs, so an install-time `setfacl` would not survive a reboot); the backend creates its socket and protected file fd-relative and applies only the closed profile for the entry kind (`rt_socket`, `rt_secret_file`), after checking that the directory is the reaper's and carries exactly the closed directory ACL. Every apply reads the attribute back. Only symbolic subjects are encodable, so no other ACL can be applied through this path.
 
 ### 22.5 Not tested
 

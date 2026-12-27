@@ -206,8 +206,9 @@ def fs(tmp_path: Path) -> Any:
     root = tmp_path / "rt"
     root.mkdir(mode=0o700)
     ids: dict[str, tuple[int, int]] = {}
-    d = FsRuntimeDirs(root, ids.get, backend_uid=BACKEND, acl_subjects=lambda: SUBJECTS)
-    ids[EXEC] = d.create(EXEC)
+    d = FsRuntimeDirs(root, ids.get, backend_uid=BACKEND)
+    ids[EXEC] = d.create(EXEC)  # no grant: this fixture only observes (grants have their own tests)
+    d._acl_subjects = lambda: SUBJECTS
     return d, root, ids
 
 
@@ -300,10 +301,12 @@ def test_an_unparseable_attribute_is_reported_as_such(fs: Any, monkeypatch: Any)
 # --- the comparers ------------------------------------------------------------------------------
 
 
-def bundle_with_policy(policy: dict[str, str]) -> Any:
+def bundle_with_policy(policy: dict[str, str], kind: str = "socket") -> Any:
     bundle = bundle_with_entry()
     slots = tuple(
-        s.model_copy(update={"policy": policy}) if isinstance(s, EntrySlot) else s
+        s.model_copy(update={"policy": policy, "entry_kind": kind})
+        if isinstance(s, EntrySlot)
+        else s
         for s in bundle.broker_request.slots
     )
     backend = replace(
@@ -466,9 +469,9 @@ def test_subjects_resolve_from_the_subuid_table_on_every_call(tmp_path: Path) ->
     assert resolve() == AclSubjects(995, 999, None)
 
 
-def test_without_the_acl_keys_only_the_backend_resolves(tmp_path: Path) -> None:
+def test_without_the_acl_keys_no_subjects_and_so_no_grants(tmp_path: Path) -> None:
     cfg = load_config(write_cfg(tmp_path), root_uid=os.getuid())
-    assert _acl_subjects(cfg)() == AclSubjects(995)
+    assert _acl_subjects(cfg) is None  # no subjects: no grant is ever applied
 
 
 @pytest.mark.parametrize(

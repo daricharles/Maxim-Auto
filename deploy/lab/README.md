@@ -279,9 +279,26 @@ Units, sockets, configs, keys, `/opt` trees, state and runtime dirs, the leftove
   directory. Callers compare for **equality** with the closed table in
   `app/creation_broker/posix_acl.py`; a different mask, a group or other grant, an unknown uid or an
   unparseable attribute denies.
-- **Not built yet:** applying the grants. The reaper creating its directory with the ACL, the backend
-  applying the socket/file ACLs and the install step for the parent directory still have to be
-  written and qualified in Session D. Until then `real` cannot pass the entry evidence.
+- **Grants (written, not yet run on a host):**
+  - The reaper gives each execution directory the closed ACL when it creates it
+    (`user:backend rwx`, `user:daemon --x`, `user:mapped --x`, mask `rwx`, nothing else) and refuses
+    to adopt a directory that carries any other ACL, a default ACL, or a changed mode.
+  - The reaper gives the **parent directory** (`runtime_root`) its closed ACL on **every start**
+    (`--x` for the backend and the daemon account, no `r`, so execution ids cannot be listed). It
+    lives on a tmpfs (`RuntimeDirectory=`), so an install-time `setfacl` would not survive a reboot.
+    There is no manual install step; check it with `getfacl -p /run/cybersentinel-reaper`, which
+    must show exactly `user:<backend>:--x`, `user:<daemon>:--x`, `mask::--x` and no `default:` lines.
+    The directories above `runtime_root` (`/run`) must stay traversable by those two accounts.
+  - These grants are applied only when the reaper config has the three subject keys
+    (`daemon_uid`, `runtime_account`, `container_uid`). Without them nothing is granted, and the
+    entry verification refuses the directory.
+  - The backend creates its socket (`0620`) and protected file (`0440`) itself, applies the closed ACL
+    for that kind and checks the result. Configure it with `RealLaunchConfig.entry_grants`
+    (`runtime_root`, `reaper_uid` 992, `daemon_uid`, `runtime_account`, `container_uid`). Without it
+    no entry is created and `real` stays refused. A protected file also needs a content source,
+    which is not wired.
+  - Session D qualifies it: the real kernel's behaviour with these ACLs, the mask after the
+    backend's own operations, a real container start, and connecting through the read-only mount.
 - **`cs-runc`** now refuses a bundle with no seccomp profile (`seccomp_missing`) and removes
   `mkdir`/`mkdirat` from it, so tools that need output subdirectories are unsupported under `real`
   for now. Re-install the wrapper (`/usr/local/sbin/cs-runc`) when updating.

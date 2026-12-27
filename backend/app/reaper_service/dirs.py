@@ -14,7 +14,18 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
-from app.creation_broker.posix_acl import AclSubjects, observe_acl
+from app.creation_broker.acl_apply import (
+    AclApplyError,
+    apply_closed_acl,
+    has_default_acl,
+    read_acl_text,
+)
+from app.creation_broker.posix_acl import (
+    RT_DIR_ACL_V1,
+    RT_PARENT_ACL_V1,
+    AclSubjects,
+    observe_acl,
+)
 from app.reaper.models import UUID_RE, DirObservation, EntryObservation, ObservedEntry
 from app.reaper.ports import PortUnavailable
 
@@ -81,11 +92,59 @@ class FsRuntimeDirs:
                 raise PortUnavailable("runtime directory cannot be opened") from exc
             try:
                 st = os.fstat(fd)
-                if st.st_uid != os.geteuid() or st.st_mode & 0o077 or os.listdir(fd):
+                if st.st_uid != os.geteuid() or os.listdir(fd):
                     raise PortUnavailable("runtime directory is not a fresh private directory")
+                self._grant(fd, st)
                 return st.st_dev, st.st_ino
             finally:
                 os.close(fd)
+        finally:
+            os.close(root)
+
+    def _grant(self, fd: int, st: os.stat_result) -> None:
+        """Give the closed ACL (ADR-020 §22.2) to a directory that is still private to the reaper.
+
+        Without ACL subjects configured nothing is granted, and the independent verifiers then
+        refuse the directory (they require the closed ACL). A directory left by a crash after the
+        grant is adopted only if it already carries exactly that ACL.
+        """
+        if self._acl_subjects is None:
+            if st.st_mode & 0o077:
+                raise PortUnavailable("runtime directory is not a fresh private directory")
+            return
+        subjects = self._subjects()
+        path = f"/proc/self/fd/{fd}"
+        try:
+            current = read_acl_text(path, subjects)
+            if has_default_acl(path) or current not in ("", RT_DIR_ACL_V1):
+                raise PortUnavailable("runtime directory already carries another ACL")
+            if current == "" and st.st_mode & 0o077:
+                raise PortUnavailable("runtime directory is not a fresh private directory")
+            if current == RT_DIR_ACL_V1 and st.st_mode & 0o007:
+                raise PortUnavailable("runtime directory is not a fresh private directory")
+            apply_closed_acl(path, RT_DIR_ACL_V1, subjects)
+        except AclApplyError as exc:
+            raise PortUnavailable("runtime directory ACL cannot be applied") from exc
+
+    def prepare_root(self) -> None:
+        """Give the directory that holds every execution directory its closed ACL.
+
+        ``--x`` for the backend and the daemon account and nothing readable, so execution ids
+        cannot be listed. It lives on a tmpfs, so this runs on every start. A no-op without ACL
+        subjects configured.
+        """
+        if self._acl_subjects is None:
+            return
+        root = self._root_fd()
+        try:
+            subjects = self._subjects()
+            path = f"/proc/self/fd/{root}"
+            try:
+                if has_default_acl(path):
+                    raise PortUnavailable("runtime root carries a default ACL")
+                apply_closed_acl(path, RT_PARENT_ACL_V1, subjects)
+            except AclApplyError as exc:
+                raise PortUnavailable("runtime root ACL cannot be applied") from exc
         finally:
             os.close(root)
 

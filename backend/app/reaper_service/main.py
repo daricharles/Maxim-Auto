@@ -22,7 +22,8 @@ from app.core.audit_journal import RateLimitedJournalSink
 from app.core.boot_clock import BootClock
 from app.core.sd_notify import notify_ready
 from app.core.socket_activation import ActivationError, inherited_named_listeners
-from app.creation_broker.posix_acl import AclSubjects, mapped_uid_from_subuid
+from app.creation_broker.acl_apply import resolve_subjects
+from app.creation_broker.posix_acl import AclSubjects
 from app.creation_broker.signing import RecordSigner
 from app.phase_switch.models import ATTESTATION_DOMAIN
 from app.reaper.engine import Reaper
@@ -30,6 +31,7 @@ from app.reaper.forwarder_messages import ReaperForwarderSigner
 from app.reaper.forwarder_port import ForwarderDaemonPort
 from app.reaper.ledger import Ledger, LedgerUnavailable
 from app.reaper.models import SIGNING_DOMAIN
+from app.reaper.ports import PortUnavailable
 from app.reaper_service.config import ConfigError, ServiceConfig, load_config
 from app.reaper_service.dirs import FsRuntimeDirs
 from app.reaper_service.keys import KeyLoadError, load_signing_key
@@ -46,24 +48,24 @@ def _emit(line: str) -> None:
     sys.stdout.flush()
 
 
-def _acl_subjects(cfg: ServiceConfig) -> Callable[[], AclSubjects]:
-    """Resolve the symbolic ACL subjects afresh on every observation (``/etc/subuid`` may change).
+def _acl_subjects(cfg: ServiceConfig) -> Callable[[], AclSubjects] | None:
+    """Resolve the symbolic ACL subjects afresh on every use (``/etc/subuid`` may change).
 
-    Without the three optional keys only ``backend`` resolves, so no ACL can match a policy that
-    names ``daemon`` or ``mapped``.
+    ``None`` without the three optional keys: no ACL is granted then, and the independent
+    verifiers refuse the (unprepared) directory.
     """
+    if cfg.runtime_account is None or cfg.container_uid is None or cfg.daemon_uid is None:
+        return None
+    account, container_uid, daemon_uid = cfg.runtime_account, cfg.container_uid, cfg.daemon_uid
 
     def subjects() -> AclSubjects:
-        if cfg.runtime_account is None or cfg.container_uid is None or cfg.daemon_uid is None:
-            return AclSubjects(backend_uid=cfg.backend_uid)
-        try:
-            text = cfg.subuid_path.read_text(encoding="ascii")
-            mapped: int | None = mapped_uid_from_subuid(
-                text, cfg.runtime_account, cfg.container_uid
-            )
-        except (OSError, UnicodeError, ValueError):
-            mapped = None  # unresolved: nothing can be called "mapped"
-        return AclSubjects(cfg.backend_uid, cfg.daemon_uid, mapped)
+        return resolve_subjects(
+            backend_uid=cfg.backend_uid,
+            daemon_uid=daemon_uid,
+            account=account,
+            container_uid=container_uid,
+            subuid_path=cfg.subuid_path,
+        )
 
     return subjects
 
@@ -100,18 +102,24 @@ def build(
         installation_id=cfg.installation_id,
         ledger_epoch=ledger.epoch,
     )
+    dirs = FsRuntimeDirs(
+        cfg.runtime_root,
+        identity,
+        backend_uid=cfg.backend_uid,
+        acl_subjects=_acl_subjects(cfg),
+    )
+    try:
+        dirs.prepare_root()  # the closed ACL of the parent directory (tmpfs: every start)
+    except PortUnavailable:
+        # Keep serving (cleanup of existing state must not stop); entry verification will deny.
+        sink.note("runtime_root_acl_unavailable", {})
     reaper = Reaper(
         ledger=ledger,
         signer=RecordSigner(k3, SIGNING_DOMAIN),
         installation_id=cfg.installation_id,
         boot_id=clock.boot_id,
         daemon=port,
-        dirs=FsRuntimeDirs(
-            cfg.runtime_root,
-            identity,
-            backend_uid=cfg.backend_uid,
-            acl_subjects=_acl_subjects(cfg),
-        ),
+        dirs=dirs,
         phase_issuer=phase_issuer(RecordSigner(k3, ATTESTATION_DOMAIN)),
         accepted_classes=cfg.accepted_classes,
         staging=(
