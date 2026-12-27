@@ -224,3 +224,37 @@ After the backend sees a scan stop, `FencedLaunchService.finish(execution_id, sc
 destination=...)` harvests the output through the reaper **first** (the reaper's cleanup removes the staging
 directory) and then requests cleanup. Cleanup is requested even if the harvest fails or is cancelled, and a
 refused or failed cleanup request is reported. Without `scan_stopped=True` nothing happens.
+
+## Session C results (wp0s-lab, 2026-12-27, c0 `operator_attested_lab (unverified)`)
+
+Real reaper, forwarder, phase switch and creation broker under systemd, with real K1–K4 keys, on the lab host. A local, loopback-only fixture was used and there were no external targets. `real` stayed denied: `accepted_classes` empty, every control flag `False`, `MockExecutionAdapter` untouched. The reboot test (Step 10) was deferred and was not run. The root-owned drop-in comparison was not run. The host was reverted afterwards (see the end).
+
+**Verified**
+- Real account ids on the host: `cybersentinel` 995, `-creator` 994, `-forwarder` 993, `-reaper` 992, `-runtime` 999. The example configs guess others (e.g. reaper `broker_uid` 991), so edit them per host. `install.sh` dry run and `--apply` create no accounts, overwrite nothing and start nothing.
+- Keys: K1 (file), K2/K3/K4 (`systemd-creds`, host-key protected, no TPM2). Pins are created and `check` passes. The K3 pin lists all four reaper domains.
+- Socket isolation: each account reaches only its own sockets. The backend reaches the reaper-backend and creation-broker sockets, the creator reaches the reaper-broker and phase-switch sockets, and the reaper reaches the forwarder. The forwarder, runtime, `nobody` and an unrelated account reach none.
+- Epoch: a forwarder snapshot is refused (403) until `accepted_epoch` is set, as designed. After aligning with the epoch tool, snapshots succeed. A wrong expected epoch gives `ledger_epoch_mismatch`.
+- Deployment fingerprint is identical in the reaper, broker and backend hellos. A mismatch gives `deployment_fingerprint_changed` or `daemon_mismatch`. The production clamp reports `controls_unmet`.
+- Broker `prepare` with the production config gives `class_disabled`. With a test-only overlay the refusal chain was observed in order: `resource_limit_exceeded`, `attestation_not_ok`, `host_boundary_unavailable`, `image_absent`, then success (runtime dir, container created with `cs-runc`, staging slot, all 0700 and reaper-owned).
+- Host-class matrix on the real host (all as expected): missing, valid, 90 days accepted, 91 days refused, expired, not yet valid, other machine, group/world-writable, wrong owner, hard link, symlink, malformed, changed assertion text.
+- Harvest drill (real reaper): `observe_entries` identity matches. `harvest_list` accepts plain files and subdirectories and rejects hidden names, ACL files, symlinks and hard links. `harvest_output` writes files 0600 and dirs 0700 with sha256 verified, and refuses an existing destination.
+
+**Findings (repo gaps, not fixed here)**
+1. **Broker containers are never recognised as owned by the reaper.** `creation_broker/build.py::labels_for` does not set `cybersentinel.owner=creation-broker` or `cybersentinel.runtime_kind`, but `reaper/ownership.py::ownership_problem` requires both. After `execution_finished` the container survived and the final state was `ownership_unknown` / `unowned_resource`. This blocks cleanup of every real container until the broker stamps both labels (and the reaper's intent must record the same `runtime_kind`).
+2. The reaper does not refuse `register_intent` when `real` is not in `accepted_classes`. Only the broker's `real_enabled` and the backend's `LiveReadiness` stop it.
+3. The broker needs `controls_hash` and `host_class_path` in its config. Without `host_class_path` it reports `host_boundary_unavailable` even with a valid record. The example config should carry both.
+4. The broker reports `attestation_not_ok` until `cs-runc` is registered in the rootless daemon's `daemon.json` (`runtimes.cs-runc.path`).
+5. Staging objects created by the mapped container uid (e.g. a 0700 subdirectory, host uid `200000+N-1`) cannot be removed by the reaper, giving `staging_remaining` / `ownership_unknown`. Confirmed on a real host.
+
+**§7.8.5 qualification (plain `docker run`, default runc, as the daemon account)**
+- The rootless daemon cannot bind-mount a reaper-owned 0700 directory (`daemon_status_400`). Granting the daemon account alone is not enough: the mapped container uid also needs access.
+- With a named ACL for the mapped host uid the container can read the file and list the directory. `connect()` to a unix socket through a read-only bind mount works, and entries created after start are visible.
+- A named ACL changes the `ls` mode through the mask, and a later `chmod` zeroes the mask. This conflicts with the independent entry verifier's rule of failing closed on any ACL (ADR-020 §21). Delegation candidate A needs a verifier amendment, or candidate B (`SCM_RIGHTS`). This stays an owner decision.
+- `/etc/subuid` and the daemon's `uid_map` are world-readable.
+- Not tested: confining the backend's grant to the single execution's directory.
+
+**Not run**
+- Step 10 (reboot), the root-owned drop-in comparison, crash/kill drills, emergency stop with deny-all confirmed, and expiry cleanup of an orphan intent.
+
+**Revert (verified)**
+Units, sockets, configs, keys, `/opt` trees, state and runtime dirs, the leftover container, the nft table `inet cybersentinel_egress`, `/usr/local/sbin/cs-runc`, the test harness, the `daemon.json` change (restored, daemon restarted, same daemon id), the apt packages (purged) and the `systemd-creds` host secret were all removed. The pre-existing user docker drop-in `10-acl.conf` and its ACLs were left alone. The nft ruleset hash was not stable between runs because of rootful docker, so only the table list was compared (no `cybersentinel` table remains). The throwaway `claude-spike` account, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove.
