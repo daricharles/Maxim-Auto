@@ -62,6 +62,10 @@ class EngagementModel(Base):
         default="deny",
         server_default="deny",
     )
+    # Owner-set c0 lab flag (migration 0026): 0 denies. Locked by triggers once used or active.
+    lab_host_attested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("0")
+    )
     # ADR-020 (migration 0021). Stored only: nothing consults it yet and no API sets it.
     permitted_execution_classes_json: Mapped[list[str]] = mapped_column(
         JSON, nullable=False, default=lambda: ["simulation"], server_default='["simulation"]'

@@ -93,8 +93,9 @@ class Recorder:
         self.calls = 0
         self.fail = False
 
-    def record_permitted(self, spec: Any, **kw: Any) -> FenceDecisionRef:
+    async def record_permitted(self, spec: Any, **kw: Any) -> FenceDecisionRef:
         self.calls += 1
+        self.last_ack = kw["reaper_intent_ack_id"]
         if self.fail:
             raise FenceNotRecorded("down")
         return FenceDecisionRef(
@@ -193,6 +194,9 @@ async def test_the_full_pass_runs_every_stage_in_order(w: World) -> None:
     assert w.rt.log == ["prelaunch", "provision", "readiness", "start"]
     assert out.started_ids == ("a" * 64,) and not out.cleanup_requested
     assert w.rec.calls == 1
+    assert (
+        w.rec.last_ack == w.rig.receipt.reaper_intent_ack_id
+    )  # the reaper ack reaches the recorder
 
 
 @pytest.mark.asyncio

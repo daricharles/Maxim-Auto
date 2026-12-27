@@ -58,6 +58,10 @@ class FinalSpecLike(Protocol):
     def final_spec_hash(self) -> str: ...
 
 
+class FenceNotRecorded(Exception):
+    """The fence decision could not be persisted; no launch record may be signed."""
+
+
 @dataclass(frozen=True, slots=True)
 class FenceDecisionRef:
     """What the backend recorded for the permitted fence (the append-only decision row)."""

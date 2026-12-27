@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-from app.core.exceptions import NotFoundError, ValidationAppError
+from sqlalchemy.exc import DBAPIError
+
+from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
 from app.domain.audit import AuditOutcome
 from app.domain.engagements import EngagementRecord, EngagementStatus, RedirectPolicy
 from app.repositories.engagement_repository import EngagementRepository
@@ -201,6 +203,63 @@ class EngagementService:
                 "changed_fields": changed_fields,
                 "status": updated.status.value,
             },
+        )
+        return updated
+
+    async def set_lab_host_attested(
+        self,
+        engagement_id: str,
+        *,
+        value: bool,
+        actor: str = "local_user",
+        source: str = "desktop_api",
+    ) -> EngagementRecord:
+        """Owner-set c0 lab flag (ADR-020 §20). Only while the engagement is a draft.
+
+        This is the only writer. It is not part of generic engagement or policy updates, and
+        nothing derived from tool output or an LLM reaches it. The database triggers also lock
+        the flag once any launch decision exists, whatever this check says.
+        """
+        if not isinstance(value, bool):
+            raise ValidationAppError("lab_host_attested must be a boolean.")
+        existing = await self._repository.get_by_id(engagement_id)
+        if existing is None:
+            raise NotFoundError("Engagement not found.")
+        if existing.status is not EngagementStatus.DRAFT:
+            raise ConflictError("The lab flag can be changed only while the engagement is a draft.")
+        if existing.lab_host_attested == value:
+            return existing
+        try:
+            updated = await self._repository.set_lab_host_attested(
+                engagement_id, value=value, updated_at=datetime.now(UTC), commit=False
+            )
+            if updated is None:
+                raise NotFoundError("Engagement not found.")
+            if self._audit_service is not None:
+                await self._audit_service.record_event(
+                    event_type="policy.engagement_lab_flag_updated",
+                    actor=actor,
+                    source=source,
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="engagement",
+                    resource_id=updated.id,
+                    metadata={
+                        "previous_lab_host_attested": existing.lab_host_attested,
+                        "lab_host_attested": updated.lab_host_attested,
+                        "host_boundary": "operator_attested_lab (unverified)",
+                    },
+                    commit=False,
+                )
+            await self._repository.commit()
+        except DBAPIError as exc:  # a trigger refused (locked, or not a draft)
+            await self._repository.rollback()
+            raise ConflictError("The lab flag is locked for this engagement.") from exc
+        except Exception:
+            await self._repository.rollback()
+            raise
+        logger.info(
+            "Engagement lab flag updated",
+            extra={"engagement_id": updated.id, "lab_host_attested": updated.lab_host_attested},
         )
         return updated
 

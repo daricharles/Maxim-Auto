@@ -20,7 +20,7 @@ from tests.test_scanning_engine import BASE_NOW, _alembic_config, _FakeDNSClient
 REV_0018 = "20261220_0018"
 REV_0019 = "20261223_0019"
 REV_0020 = "20261224_0020"
-REV_0021 = "20261224_0025"  # current head (name kept from Stage 1)
+REV_0021 = "20261224_0026"  # current head (name kept from Stage 1)
 
 EXPECTED_TRIGGERS = {
     "trg_assessments_no_deleted_insert",
@@ -112,6 +112,14 @@ def _revert_to_0019_state(db_path: Path) -> None:
     """
     with _connect(db_path) as conn:
         # The 0022/0023 launch objects reference the 0021 columns, so they go first.
+        for trg in (
+            "trg_engagements_lab_flag_domain_insert",
+            "trg_engagements_lab_flag_domain_update",
+            "trg_engagements_lab_flag_draft_insert",
+            "trg_engagements_lab_flag_locked_update",
+        ):  # 0026
+            conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
+        conn.execute("ALTER TABLE engagements DROP COLUMN lab_host_attested")
         conn.execute("DROP TRIGGER IF EXISTS trg_executions_launch_binding_update")
         conn.execute("DROP INDEX IF EXISTS uq_assessment_executions_launch_decision")
         conn.execute("ALTER TABLE assessment_executions DROP COLUMN launch_decision_id")

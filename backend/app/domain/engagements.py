@@ -44,6 +44,7 @@ class EngagementRecord:
     updated_at: datetime
     allow_private_targets: bool = False
     redirect_policy: RedirectPolicy = RedirectPolicy.DENY
+    lab_host_attested: bool = False
 
 
 @dataclass(frozen=True, slots=True)

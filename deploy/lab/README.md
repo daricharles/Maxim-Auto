@@ -205,5 +205,8 @@ cannot verify any of that, so every report and screen says `host_boundary: opera
 `/etc/machine-id`; a missing, unsafe, expired, malformed or machine-mismatched record is class `none`.
 The broker (`host_class_path`) re-reads it on every `prepare` and `start`, and a launch spec must carry the
 same class, record digest and lab flag. Set `C-VMBOUNDARY` and `real` remain untouched: this gate only adds
-a refusal. The engagement lab flag field does not exist yet (it needs a migration), so it reads as unset
-and denies.
+a refusal. The engagement lab flag is `engagements.lab_host_attested` (migration 0026, default 0 = deny). The owner
+sets it through `PUT /engagements/{id}/lab-flag` only while the engagement is a draft; it is audited, and
+database triggers freeze it once the engagement is active or any launch decision exists. The fence reads it
+through `SqlLabFlagReader` (unreadable means unset, which denies), and `SqlFenceRecorder` re-checks it before
+appending the permitted fence decision.

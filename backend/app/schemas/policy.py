@@ -51,6 +51,29 @@ class EngagementPolicySettingsUpdate(BaseModel):
     redirect_policy: RedirectPolicy | None = None
 
 
+class EngagementLabFlagRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    engagement_id: str
+    lab_host_attested: bool
+    host_boundary: str = "operator_attested_lab (unverified)"
+    updated_at: datetime
+
+    @classmethod
+    def from_domain(cls, record: EngagementRecord) -> EngagementLabFlagRead:
+        return cls(
+            engagement_id=record.id,
+            lab_host_attested=record.lab_host_attested,
+            updated_at=record.updated_at,
+        )
+
+
+class EngagementLabFlagUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    lab_host_attested: bool
+
+
 # ---------------------------------------------------------------------------
 # Authorization Revocation
 # ---------------------------------------------------------------------------

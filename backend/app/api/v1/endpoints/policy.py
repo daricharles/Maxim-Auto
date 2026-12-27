@@ -20,6 +20,8 @@ from app.api.deps import (
 )
 from app.schemas.policy import (
     AuthorizationRevokeRead,
+    EngagementLabFlagRead,
+    EngagementLabFlagUpdate,
     EngagementPolicySettingsRead,
     EngagementPolicySettingsUpdate,
     PolicyDecisionRead,
@@ -57,6 +59,34 @@ async def get_engagement_policy_settings(
 ) -> EngagementPolicySettingsRead:
     record = await service.get_engagement(str(engagement_id))
     return EngagementPolicySettingsRead.from_domain(record)
+
+
+@router.get(
+    "/{engagement_id}/lab-flag",
+    response_model=EngagementLabFlagRead,
+    summary="Read the owner-set c0 lab flag (operator_attested_lab, unverified)",
+)
+async def get_engagement_lab_flag(
+    engagement_id: UUID,
+    service: EngagementService = Depends(get_engagement_service),
+) -> EngagementLabFlagRead:
+    return EngagementLabFlagRead.from_domain(await service.get_engagement(str(engagement_id)))
+
+
+@router.put(
+    "/{engagement_id}/lab-flag",
+    response_model=EngagementLabFlagRead,
+    summary="Set the owner-set c0 lab flag (draft engagements only; audited)",
+)
+async def set_engagement_lab_flag(
+    engagement_id: UUID,
+    payload: EngagementLabFlagUpdate,
+    service: EngagementService = Depends(get_engagement_service),
+) -> EngagementLabFlagRead:
+    record = await service.set_lab_host_attested(
+        str(engagement_id), value=payload.lab_host_attested
+    )
+    return EngagementLabFlagRead.from_domain(record)
 
 
 @router.patch(

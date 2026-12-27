@@ -40,7 +40,11 @@ from app.services.real_launch.clients import ClientUnavailable
 from app.services.real_launch.coordinator import PrelaunchReport, RealLaunchFacts
 from app.services.real_launch.fence import RealFenceFacts, RealFenceReport, assess_real_fence
 from app.services.real_launch.final_spec import EntryEvidence, RealFinalLaunchSpec
-from app.services.real_launch.launch_record import FenceDecisionRef, build_launch_record
+from app.services.real_launch.launch_record import (
+    FenceDecisionRef,
+    FenceNotRecorded,
+    build_launch_record,
+)
 from app.services.real_launch.readiness import Verdict
 from app.services.real_launch.reaper_client import ReaperReply
 from app.services.real_launch.runtime import RealRuntimeDenied
@@ -58,33 +62,31 @@ class Stage(StrEnum):
     STARTED = "started"
 
 
-class FenceNotRecorded(Exception):
-    """The fence decision could not be persisted; no launch record may be signed."""
-
-
 class EvidenceUnavailable(Exception):
     """Independent entry evidence could not be gathered."""
 
 
 class FenceRecorder(Protocol):
-    def record_permitted(
+    async def record_permitted(
         self,
         spec: RealFinalLaunchSpec,
         *,
         provision_request_hash: str,
         provision_receipt_hash: str,
+        reaper_intent_ack_id: str,
     ) -> FenceDecisionRef:
         """Append the permitted decision durably (append-only) or raise ``FenceNotRecorded``."""
         ...
 
 
 class NoFenceRecorder:
-    def record_permitted(
+    async def record_permitted(
         self,
         spec: RealFinalLaunchSpec,
         *,
         provision_request_hash: str,
         provision_receipt_hash: str,
+        reaper_intent_ack_id: str,
     ) -> FenceDecisionRef:
         raise FenceNotRecorded("no durable fence recorder is configured")
 
@@ -269,10 +271,11 @@ class RealLaunchPipeline:
         spec = fence.spec
 
         try:
-            decision = self._recorder.record_permitted(
+            decision = await self._recorder.record_permitted(
                 spec,
                 provision_request_hash=request.request_hash(),
                 provision_receipt_hash=receipt.receipt_hash(),
+                reaper_intent_ack_id=receipt.reaper_intent_ack_id,
             )
             built = build_launch_record(
                 self._signer, bundle, spec=spec, fence=decision,
