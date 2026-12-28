@@ -246,3 +246,101 @@ def test_a_separate_staging_root_loads_and_the_old_layout_still_loads_without_gr
     assert cfg.staging_root == Path("/var/lib/cybersentinel-reaper-staging")
     old = good_cfg(staging_root="/var/lib/cybersentinel-reaper/staging")
     assert load_config(put(tmp_path, old), root_uid=os.geteuid()).daemon_uid is None
+
+
+# -- the mask-only repair of the staging root (Session E: systemd resets the directory mode) --
+
+
+def _raw(*entries: tuple[int, int, int]) -> bytes:
+    """A binary access ACL from (tag, perm, qualifier) triples, in the kernel's order."""
+    import struct
+
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in sorted(entries))
+
+
+U, UO, GO, MASK, OTHER, GRP = 0x02, 0x01, 0x04, 0x10, 0x20, 0x08
+NONE = 0xFFFFFFFF
+DAEMON = SUBJECTS.daemon_uid
+
+
+def _zeroed(*extra: tuple[int, int, int], mask: int = 0, group: int = 0, other: int = 0) -> bytes:
+    return _raw(
+        (UO, 7, NONE), (U, 1, DAEMON), (GO, group, NONE), (MASK, mask, NONE), (OTHER, other, NONE),
+        *extra,
+    )  # fmt: skip
+
+
+def _install(root: Path, raw: bytes) -> None:
+    os.setxattr(root, "system.posix_acl_access", raw)
+
+
+def test_a_zeroed_mask_is_repaired_to_the_exact_closed_profile_on_every_start(root: Path) -> None:
+    p = port(root)
+    p.prepare_root()
+    for _ in range(2):  # two restarts: systemd resets the mode, the kernel zeroes the mask
+        _install(root, _zeroed())
+        os.chmod(root, 0o700)
+        assert text(root) != RT_STAGING_PARENT_ACL_V1
+        port(root).prepare_root()
+        assert text(root) == RT_STAGING_PARENT_ACL_V1
+        assert root.stat().st_mode & 0o007 == 0
+    assert port(root).create(EXEC)  # the repaired root is private again
+
+
+@pytest.mark.parametrize(
+    ("what", "raw"),
+    [
+        ("foreign uid", _zeroed((U, 1, 12345))),
+        ("a second grant to the daemon's neighbour", _zeroed((U, 7, DAEMON + 1))),
+        (
+            "wider daemon entry",
+            _raw((UO, 7, NONE), (U, 7, DAEMON), (GO, 0, NONE), (MASK, 0, NONE), (OTHER, 0, NONE)),
+        ),
+        ("group entry", _zeroed((GRP, 1, 4242))),
+        ("non-empty group object", _zeroed(group=1)),
+        ("non-empty other", _zeroed(other=1)),
+        ("a mask that is not zero or closed", _zeroed(mask=7)),
+    ],
+)  # fmt: skip
+def test_only_the_mask_may_differ_everything_else_is_refused_and_left_alone(
+    root: Path, what: str, raw: bytes
+) -> None:
+    _install(root, raw)
+    before = os.getxattr(root, "system.posix_acl_access")
+    with pytest.raises(PortUnavailable, match="another ACL"):
+        port(root).prepare_root()
+    assert os.getxattr(root, "system.posix_acl_access") == before, what  # never rewritten
+
+
+def test_a_zeroed_mask_with_a_default_acl_is_refused_not_repaired(root: Path) -> None:
+    _install(root, _zeroed())
+    os.setxattr(root, "system.posix_acl_default", DEFAULT_ACL)
+    before = os.getxattr(root, "system.posix_acl_access")
+    with pytest.raises(PortUnavailable, match="another ACL"):
+        port(root).prepare_root()
+    assert os.getxattr(root, "system.posix_acl_access") == before
+
+
+def test_a_root_owned_by_someone_else_is_never_repaired(root: Path, monkeypatch: Any) -> None:
+    _install(root, _zeroed())
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(root).st_uid + 1)
+    with pytest.raises(PortUnavailable, match="not owned"):
+        port(root).prepare_root()
+
+
+def test_an_execution_directory_with_a_zeroed_mask_gets_no_repair(root: Path) -> None:
+    ids: dict[str, Any] = {}
+    p = port(root, ids)
+    p.prepare_root()
+    ids[EXEC] = p.create(EXEC)
+    zeroed_dir = _raw(
+        (UO, 7, NONE), (U, 1, DAEMON), (U, 7, SUBJECTS.mapped_uid), (GO, 0, NONE),
+        (MASK, 0, NONE), (OTHER, 0, NONE),
+    )  # fmt: skip
+    _install(root / EXEC, zeroed_dir)
+    port(root, ids).prepare_root()  # a restart repairs the root only
+    assert os.getxattr(root / EXEC, "system.posix_acl_access") == zeroed_dir
+    obs = port(root, ids).observe(EXEC)
+    assert obs.dir_acl != RT_STAGING_DIR_ACL_V1  # visible, so the broker refuses it
+    with pytest.raises(StagingRefused, match="staging_identity_changed"):
+        port(root, ids).manifest(EXEC)

@@ -56,6 +56,10 @@ MAX_ENTRIES = 1024
 MAX_DEPTH = 8
 MAX_CHUNK = 256 * 1024
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# What systemd leaves when it starts the unit: it resets the mode of a ``StateDirectory=`` to
+# ``StateDirectoryMode`` (0700), and the kernel rewrites the mask of a stored ACL from the group
+# bits. The closed ACL keeps every entry and the mask reads ``---``. Session E measured this.
+_MASK_ZEROED = RT_STAGING_PARENT_ACL_V1.replace("mask::--x", "mask::---")
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
@@ -126,6 +130,9 @@ class FsStaging:
         """Give the staging root its closed ACL (daemon ``--x`` only). A no-op without subjects.
 
         Run on every start. A default ACL or any other ACL on the root is refused, never replaced.
+        The one state that is repaired is the closed ACL with a zeroed mask (what a systemd mode
+        reset leaves): every entry is the closed one and only the mask differs, so the exact closed
+        profile is applied again. Execution directories get no such repair.
         """
         subjects = self._subjects()
         if subjects is None:
@@ -136,7 +143,7 @@ class FsStaging:
             if st.st_uid != os.geteuid():
                 raise PortUnavailable("staging root is not owned by the reaper")
             text, default = self._acl(fd, subjects)
-            if default or text not in ("", RT_STAGING_PARENT_ACL_V1):
+            if default or text not in ("", RT_STAGING_PARENT_ACL_V1, _MASK_ZEROED):
                 raise PortUnavailable("staging root carries another ACL")
             if text == "" and st.st_mode & 0o077:
                 raise PortUnavailable("staging root is not private to the reaper")

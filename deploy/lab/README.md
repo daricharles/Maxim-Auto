@@ -314,13 +314,47 @@ Candidate A qualification (A to G below; the broker `start` verb and the fenced 
 
 **Revert (verified):** units, sockets, configs, keys, credentials, pins, the host-class record, `/opt` trees, state and runtime dirs, `/usr/local/sbin/cs-runc`, the AppArmor test profile (unloaded), the nft table, the `daemon.json` change (restored; the daemon id is unchanged and `cs-runc` is no longer listed), the `systemd-creds` host secret and the temporary files were removed. No container remains. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove. The Session D private key stays only in the local scratchpad.
 
+## Session E results (wp0s-lab, 2026-12-27, c0 `operator_attested_lab (unverified)`)
+
+Real reaper, forwarder, phase switch and creation broker under systemd with fresh K1-K4 keys, `cs-runc` registered in the rootless `daemon.json`, a scratch `cs-tool-v1` AppArmor profile, a scratch host-class record, scratch configs (reaper `accepted_classes: ["real"]` and broker `real_enabled: true` **in the scratch files only**) and a loopback-only `python:3-slim` fixture. `real` stayed denied in the repository: shipped `accepted_classes` empty, every control flag `False`, `MockExecutionAdapter` and migrations untouched. The reboot test was skipped as agreed. Code at commit `aa1589e` plus the staging-root fix below. Drivers and scratch configs lived only in the local scratchpad and on the host until the revert.
+
+**1. Staging ACL and systemd (`StateDirectory=cybersentinel-reaper-staging`)**
+- First start: `/var/lib/cybersentinel-reaper-staging` was `cybersentinel-reaper` 0710 with exactly `user::rwx|user:cybersentinel-runtime:--x|group::---|mask::--x|other::---` and no `default:` entry. The runtime parent matched `RT_PARENT_ACL_V1`.
+- **Finding (failure, fixed in the repo):** after `systemctl restart` systemd reset the mode to 0700, which zeroed the mask (`user:cybersentinel-runtime:--x #effective:---`, `mask::---`), and the old `prepare_root` refused the root as "another ACL" (`staging_root_acl_unavailable`, twice). The daemon could not have traversed it. The runtime parent in `/run` was not affected.
+- **Fix:** `prepare_root` now repairs exactly one state: the closed ACL with a zeroed mask (every entry the closed one, no default ACL, reaper-owned). It reapplies the exact closed profile. A default ACL, a foreign or extra uid, a wider daemon entry, a group entry, non-empty group or other, or another mask are still refused and left byte-for-byte unchanged. Execution directories get no repair (a zeroed-mask execution directory stays as it is and `observe` reports it). `tests/test_staging_acl.py` covers each case.
+- After the fix, two restarts: mode 710 (mask-derived), ACL read back as the exact closed profile both times, no `staging_root_acl_unavailable`. With the mask zeroed by hand (`setfacl -m m::---`) a `prepare` was refused (`port_unavailable`) and a reaper restart repaired it.
+- An execution directory carried exactly `RT_STAGING_DIR_ACL_V1` (`user:cybersentinel-runtime:--x`, `user:265531:rwx`, `mask::rwx`, 0770 by mask, no default).
+
+**2. Bind mount, mapped-uid flat writes, harvest, cleanup (broker `prepare` with the output slot, then `docker start` as the daemon account)**
+- `prepare` succeeded with the staging slot, so the signed ack carried the staging grant and no `staging_acl_mismatch` appeared. The container had runtime `cs-runc`, annotation `cs-tool-v1`, label `cybersentinel.owner=creation-broker` and mounts `.../reaper-staging/<id> -> /mnt/output`, `.../reaper/<id> -> /mnt/runtime`. **No `daemon_status_400`.**
+- As uid 65532 (host 265531): three flat files written (`umask 022`: 0644), `mkdir` returned errno 1 (seccomp), the protected file was read (`protected-content`), the socket answered `pong-from-backend`, listing `/mnt/runtime` gave errno 13.
+- Harvest through the reaper took the three files (sha256 verified, destination files 0600, directory 0700). `credentials_revoked` then `execution_finished`: `all_classes_clean` / `verified`, container, runtime directory and staging directory gone.
+- Files the tool wrote 0600 (`umask 077`): harvest was refused fail-closed (`the reaper refused: port_unavailable`, reported by the client as `reaper_unavailable`) and cleanup still verified. This is the owner-accepted backstop; the entrypoint of an approved tool must set `umask 022`. The refusal reason is opaque to the backend.
+
+**3. Live stop (`ReaperStopPort` against the real reaper)**
+- Before any stop: `stop_unconfirmed` ("the reaper is not latched"). A row that never got `credentials_revoked` ended `failed: credentials_unwitnessed:retry_budget_exhausted` after five passes (about 50 s).
+- With a second execution running, `stop` returned `stopping` with `older_failed` listing the failed row. The container and directories were gone within seconds, but the state stayed `stopping` until the backend revoked credentials (`credentials_unwitnessed`), then became `stop_unconfirmed` with `older_failed` still listed. `reset` returned False.
+- `operator_retry` as root (`--operator claude-spike`; `sessionE` was refused as an operator name): `would retry ... failed (...), attempts 5`, then `retry recorded`. The row went `verified`, the state became `stopped` and `reset` returned True (status `ready`).
+- Reaper stopped: `state()` and `request_stop()` both `stop_unconfirmed` ("the reaper cannot be reached").
+- `credentials_revoked` ahead of `execution_finished` worked in every finish above; without it the row stays `pending` as designed.
+- **Finding:** nothing in the backend's emergency stop sends `credentials_revoked` for the executions it stopped (only `FencedLaunchService.finish` does). Through `ControlPlane` alone a stop therefore stays `stopping` and ends `stop_failed` after the retry budget. The stop path needs to revoke credentials for active executions.
+
+**4. `FileContentSource` and the broker**
+- The backend-owned content store supplied the protected file (18 bytes) for the broker `prepare` above; the reaper's `observe_entries` showed the closed ACL text for the file and the socket.
+- Refusals on the host: 0640 and 0604 `content_not_private_file`, 5000 bytes `content_too_large`, hard link `content_not_private_file`, symlink `content_absent`, absent name or execution `content_absent`, `../good` `content_name_invalid`, store 0750 `content_store_not_private`. A 0600 file read `ok`.
+- **Finding:** a `prepare` refused because the staging root was unusable left the runtime directory `/run/cybersentinel-reaper/<id>` behind (no intent, no journal line, ACL intact). The orphan sweep only records. It stays until removed or reboot; the revert removed it.
+
+**Not run:** the broker `start` verb and the fenced pipeline (a launch spec needs a permitted fence, which stays denied), the backend route against a live backend, the reboot, `cargo test`.
+
+**Revert (verified):** units, sockets, configs, keys, credentials, pins, host-class record, `/opt/cybersentinel` (code, venv, vendored packages, driver), state, runtime, content and harvest directories, `/usr/local/sbin/cs-runc`, the AppArmor profile (unloaded), the nft table `inet cybersentinel_egress`, `/var/lib/systemd/credential.secret`, temporary files and the `python3-pydantic` package were removed. `daemon.json` is back to `{"live-restore": true}` and the daemon id is unchanged (`332529fe-...`) with no containers. The docker socket ACL for the forwarder and creator accounts is as before. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove. The Session E private key stays only in the local scratchpad.
+
 ## Runtime-directory ACL profile and no-`mkdir` containers (ADR-020 §22; repo only, not yet run on a host)
 
 - **Output staging (§22.6, written after Session D, not yet run on a host):** the unit has a second
   `StateDirectory=cybersentinel-reaper-staging` and `reaper.json` sets `staging_root` to
   `/var/lib/cybersentinel-reaper-staging`. With the three subject keys configured the reaper gives that
   root `--x` for the daemon account on every start (systemd resets the mode of a state directory when it
-  starts the unit, so the ACL is applied after that) and each execution directory
+  starts the unit, which zeroes the ACL mask; the reaper repairs exactly that state, see Session E) and each execution directory
   `user:daemon:--x,user:mapped:rwx`; check with `getfacl -p /var/lib/cybersentinel-reaper-staging`. The
   broker's `output` mount handle must name the same path (`per_execution_mounts`). The broker refuses the
   grant unless the signed ack carries the closed ACL texts (`staging_acl_mismatch`), so without the subject keys
