@@ -309,6 +309,20 @@ class Ledger:
                 (new, reason, seq, 1 if bump_attempts else 0, execution_id),
             )
 
+    def state_event_detail(self, execution_id: str) -> str | None:
+        """The ``detail`` of the event that set the intent's current state (``reason|detail``).
+
+        It is part of the hash chain, so a stored detail cannot be edited without ``verify_chain``
+        failing. ``None`` when the intent or its event is missing.
+        """
+        row = self._conn.execute(
+            "SELECT e.detail FROM intents i JOIN ledger_events e "
+            "ON e.seq = i.state_seq AND e.execution_id = i.execution_id "
+            "WHERE i.execution_id=?",
+            (execution_id,),
+        ).fetchone()
+        return None if row is None else str(row[0])
+
     def record_event(self, execution_id: str | None, kind: str, detail: str = "") -> int:
         with self.tx() as cur:
             return self.append(cur, execution_id, kind, detail)

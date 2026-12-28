@@ -1786,3 +1786,24 @@ Design, handshake rules, epoch rotation and rollout order: `docs/design/reaper-c
   Optional `checkpoint: {installation_id}` config section.
 * **Not done.** No host session has run this against a live reaper; the reaper must be upgraded
   before the section is enabled (rollout order in the design doc).
+
+### 22.19 The reaper serves the witnesses it recorded (found in Session I; `real` still denied)
+
+* **Defect.** The backend can only learn the cleanup verdict through `get_attestation`, but that verb
+  re-signed the stored state with `witnesses=[]`; only the attestation built inside the cleanup pass
+  carried the four per-class witnesses, and it never reached the backend. The backend correctly refused
+  every `verified` claim (`verified_missing_classes`), so a real run's cleanup could never become
+  `verified`. Host-free tests had used a fake source that supplied witnesses and could not see it.
+* **Fix (reaper only; no ledger schema change, no backend change, no relaxed check).** The settle
+  transition records the witnesses as canonical JSON in the `detail` of the same atomic, hash-chained
+  state event (`reason|witnesses=[...]`), so a state can never exist without the observations that
+  justified it. `get_attestation` reads them back from the event that set the current state
+  (`Ledger.state_event_detail`) and signs them again with a fresh sequence number. A state set by any
+  other path (registration, `operator_retry`, evidence recorded) carries no witnesses; an absent,
+  malformed or invalid record yields an empty list, which the backend refuses for `verified`
+  (fail closed). The backend still verifies the signature, installation, epoch, sequence and a clean,
+  witnessed verdict for each of `containers`, `networks`, `runtime_files` and `credentials`.
+* **Rejected.** Accepting an empty witness list in the backend (removes the per-class check) and
+  re-observing the daemon on every `get_attestation` (costly; fails when the daemon is down).
+* **Not done.** The host session that re-runs the attestation fetch (`pending` -> `verified`, fail-closed
+  refusals), the reconciler and the checkpoint handshake against this reaper.

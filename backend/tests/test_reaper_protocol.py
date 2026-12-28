@@ -21,6 +21,7 @@ from app.reaper.models import (
     Checkpoint,
     IntentAck,
 )
+from app.services.real_launch.projection import REQUIRED_CLASSES, _verified_claim_problem
 from tests.reaper_helpers import (
     DEADLINE_NS,
     EXEC,
@@ -534,6 +535,50 @@ def test_a_lower_state_cannot_replace_a_verified_projection(w: World) -> None:
     assert exc.value.reason == "would_lower_verified"
     att = w.verifier.verify(reply.attestation, Attestation, "attestation")
     assert att.state == "pending" and att.key_id == w.verifier.key_id
+
+
+# --- witnesses survive until the backend asks (Session I finding 1) ------------
+
+
+def test_a_later_get_attestation_serves_the_witnesses_the_cleanup_recorded(w: World) -> None:
+    """The backend can only ask; a verified claim without its witnesses was always refused."""
+    w.register()
+    w.populate()
+    out = finish(w)
+    assert out.attestation is not None
+    settled = w.verifier.verify(out.attestation, Attestation, "attestation")
+    assert settled.state == "verified" and len(settled.witnesses) == 4
+
+    reply = w.reaper.get_attestation(Role.BACKEND, EXEC)
+    assert reply.ok and reply.attestation is not None
+    later = w.verifier.verify(reply.attestation, Attestation, "attestation")
+    assert later.state == "verified" and later.attestation_seq > settled.attestation_seq
+    assert later.witnesses == settled.witnesses
+    assert {x.resource_class for x in later.witnesses} == REQUIRED_CLASSES
+    assert _verified_claim_problem(later) is None
+
+
+def test_a_state_set_without_witnesses_is_served_with_none(w: World) -> None:
+    """Fail closed: nothing is invented, so a verified claim would be refused by the backend."""
+    w.register()
+    for detail in ("", "garbage", "witnesses=[{", 'witnesses={"a":1}', 'witnesses=[{"x":1}]'):
+        w.ledger.transition(EXEC, "pending", "forced", detail=detail)
+        reply = w.reaper.get_attestation(Role.BACKEND, EXEC)
+        assert reply.attestation is not None
+        att = w.verifier.verify(reply.attestation, Attestation, "attestation")
+        assert att.witnesses == (), detail
+
+
+def test_the_witnesses_are_recorded_in_the_same_event_as_the_state(w: World) -> None:
+    w.register()
+    w.populate()
+    finish(w)
+    row = w.ledger.get_intent(EXEC)
+    assert row is not None and row["state"] == "verified"
+    detail = w.ledger.state_event_detail(EXEC)
+    assert detail is not None and detail.startswith("all_classes_clean|witnesses=[")
+    assert w.ledger.state_event_detail("no-such-execution") is None
+    assert w.ledger.verify_chain()
 
 
 # --- isolation ----------------------------------------------------------------

@@ -811,8 +811,32 @@ class Reaper:
         bump = state == "pending"
         if bump and row["attempts"] + 1 >= RETRY_BUDGET:
             state, reason = "failed", f"{reason}:retry_budget_exhausted"
-        self.ledger.transition(eid, state, reason, bump_attempts=bump)
+        # The witnesses go into the same atomic, hash-chained state event, so a state can never
+        # exist without the observations that justified it, and ``get_attestation`` can serve them.
+        self.ledger.transition(
+            eid, state, reason, bump_attempts=bump, detail=_witness_detail(witnesses)
+        )
         return CleanupOutcome(state, reason, False, self._attest(eid, state, reason, witnesses))
+
+    def _stored_witnesses(self, execution_id: str) -> list[ClassWitness]:
+        """The witnesses recorded with the current state; empty when absent or unreadable.
+
+        Empty is the fail-closed answer: the backend refuses a ``verified`` claim without one
+        clean, witnessed entry per resource class.
+        """
+        detail = self.ledger.state_event_detail(execution_id)
+        if detail is None or "|" not in detail:
+            return []
+        rest = detail.split("|", 1)[1]
+        if not rest.startswith(_WITNESS_PREFIX):
+            return []
+        try:
+            raw = json.loads(rest[len(_WITNESS_PREFIX) :])
+            if not isinstance(raw, list):
+                return []
+            return [ClassWitness.model_validate(item) for item in raw]
+        except (ValueError, TypeError):
+            return []
 
     # -- attestations & sweeps -----------------------------------------------
 
@@ -839,7 +863,12 @@ class Reaper:
         row = self.ledger.get_intent(execution_id)
         if row is None:
             return Reply(False, "unknown_execution")
-        return Reply(True, attestation=self._attest(execution_id, row["state"], row["reason"], []))
+        return Reply(
+            True,
+            attestation=self._attest(
+                execution_id, row["state"], row["reason"], self._stored_witnesses(execution_id)
+            ),
+        )
 
     def sweep_orphans(self) -> list[str]:
         """Record, never delete, labelled resources the ledger cannot account for.
@@ -878,6 +907,16 @@ def retry_failed(ledger: Ledger, execution_id: str, operator: str) -> Reply:
     ledger.record_event(execution_id, "operator_retry", operator[:64])
     ledger.transition(execution_id, "pending", "operator_retry")
     return Reply(True)
+
+
+_WITNESS_PREFIX = "witnesses="
+
+
+def _witness_detail(witnesses: list[ClassWitness]) -> str:
+    """Canonical JSON of the witnesses, recorded in the state event's ``detail``."""
+    return _WITNESS_PREFIX + json.dumps(
+        [w.model_dump() for w in witnesses], sort_keys=True, separators=(",", ":")
+    )
 
 
 def _as_state(value: str) -> LedgerState:
