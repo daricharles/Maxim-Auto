@@ -19,6 +19,19 @@ control flags stay `False` and `real` stays denied.
 | `etc/*.example` | `/etc/cybersentinel/` (copy to the real name, then edit) |
 | `install.sh` | dry run by default; `--apply` as root; never overwrites, never starts anything |
 
+## Host prerequisite for `internal_only` runs
+
+The creation broker gives an `internal_only` run a per-execution `--internal` network with `icc=false`.
+The rootless daemon refuses to create it unless the kernel's bridge netfilter is present: with the
+`br_netfilter` module not loaded, `POST /networks/create` fails with `stat /proc/sys/net/bridge/
+bridge-nf-call-iptables: no such file or directory` and the broker's `prepare` returns
+`daemon_status_500` (Session H). Load it deliberately (`modprobe br_netfilter`) and, when finished,
+unload only that module with `rmmod br_netfilter`: `modprobe -r` also removes a dependency such as
+`bridge` that has become unused, which deletes existing bridge devices (it removed the rootful
+`docker0` in Session H). Record `lsmod | grep bridge` before loading. Do not set
+`DOCKER_IGNORE_BR_NETFILTER_ERROR`: it removes the inter-container restriction the broker asks for.
+Whether `http-probe` still needs this network is decided in ADR-020 §22.13.
+
 ## Review checklist (before any Session B)
 
 1. Accounts exist: `cybersentinel`, `cybersentinel-creator` (K2), `cybersentinel-reaper` (K3,

@@ -1632,3 +1632,42 @@ only). Nothing here flips a control flag, adds an accepted class or touches the 
 * **Not verified on a host.** That `connect()` from the container reaches the backend socket under
   `cs-runc` and the global seccomp policy, that a read-only bind mount of the runtime directory
   works as designed, and the whole request against a real broker. The next host session checks them.
+
+### 22.13 Decision record (does `http-probe` keep the internal network? repo only, `real` still denied)
+
+**Question.** Session H showed the probe reaches its target only through `egress.sock` on the
+read-only `/mnt/runtime` mount. The broker nevertheless creates a `--internal`, `icc=false` bridge
+for the run and attaches the scanner to it. §7.3 puts a scanner on that network only when a sidecar
+needs it and on network `none` otherwise. Keep or omit?
+
+**Evidence.**
+* The internal network carried no traffic in any Session H run; the container never needed an
+  interface (the egress path is a unix socket, the proxy runs in the host namespace).
+* The rootless daemon could not create the network until `br_netfilter` was loaded
+  (`bridge-nf-call-iptables` missing: `daemon_status_500`). It is an extra host prerequisite, a
+  loaded kernel module that changes bridged-traffic handling, for a network the tool does not use.
+* `network_mode` is not only a Docker setting. The recorded `internal_only` is the policy fact "this
+  run may contact its scoped target through the proxy": it is stored on the execution row, bound
+  into the prelaunch and fence decisions, compared by the frozen-identity check, and `none` runs
+  must use the no-network hostname basis (`R_BASIS_INVALID`, `R_NETWORK_NOT_NONE`).
+* The broker derives the declared mode from the network slots (`policy.slot_policy_reason`:
+  `network_mode_mismatch`, `network_attachment_with_mode_none`). Its post-create verification already
+  accepts a container with no attachment (`attachments_mismatch` expects `["none"]`).
+
+**Decision.** *Keep the internal network for now; the target shape is "no network slot unless a
+sidecar needs one" (§7.3).* Omitting it is not a builder-only edit: the builder would have to emit
+`internal_only` with no network slot and the broker's closed validation would have to accept exactly
+that shape, which changes a security-critical, fail-closed rule. That change is worth making and
+needs its own reviewed pass; folding it into this one would loosen a check without its tests. Until
+then nothing is weakened: the container keeps one attachment to a per-execution internal network with
+no gateway and `icc=false`, and the host prerequisite is documented (deploy README, "Host prerequisite
+for `internal_only` runs") rather than worked around (`DOCKER_IGNORE_BR_NETFILTER_ERROR` stays unset).
+A test pins today's shape, so changing it is a deliberate act.
+
+**What the omit change must contain** (not done here): (1) the broker accepts `internal_only` with zero
+network slots only when the request has an egress socket entry, no sidecar and the scanner mounts
+the runtime directory read-only, and still refuses every other mismatch of mode and slots; (2) the
+builder omits the `NetworkSlot` and the scanner's `network_slot_ids` for an egress run without a
+sidecar; (3) `expected_config_digest`, the receipt bindings and the post-create verification agree
+(attachments `["none"]`); (4) tests for each refusal that stays and for the new accepted shape; (5) a
+host session that no longer loads `br_netfilter`, and a check that the probe still connects.

@@ -757,3 +757,15 @@ def test_egress_mode_refuses_a_hostname_target_and_extra_arguments(
             [str(egress_build["probe"]), *argv], capture_output=True, timeout=60, env={}
         )
         assert done.returncode == 64
+
+
+def test_an_egress_run_keeps_exactly_one_internal_network_until_adr_22_13_is_superseded() -> None:
+    """Pins ADR-020 §22.13: changing the shape must be deliberate, with the broker change."""
+    request = build_real_request(internal_adapter(), egress_ctx()).broker_request
+    nets = [s for s in request.slots if s.kind == "network"]
+    assert len(nets) == 1 and nets[0].mode == "internal_only" and nets[0].icc is False
+    (container,) = [s for s in request.slots if isinstance(s, ContainerSlot)]
+    assert (
+        container.network_slot_ids == (nets[0].slot_id,) and request.network_mode == "internal_only"
+    )
+    assert not any(s.kind == "sidecar_container" for s in request.slots)
