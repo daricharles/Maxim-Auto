@@ -285,6 +285,53 @@ def test_the_factory_builds_a_service_that_keeps_real_denied(tmp_path: Path) -> 
     assert stat.S_ISREG(os.stat(tmp_path / "k1").st_mode)
 
 
+def _boot_clock(tmp_path: Path) -> Any:
+    boot = tmp_path / "boot_id"
+    boot.write_text("01234567-89ab-cdef-0123-456789abcdef\n")
+    from app.core.boot_clock import BootClock
+
+    return BootClock(boot)
+
+
+def _k3_pin(path: Path) -> Path:
+    from app.reaper.models import SIGNING_DOMAIN
+
+    pub = RecordSigner.generate(SIGNING_DOMAIN).public_key
+    path.write_text(
+        json.dumps(
+            {
+                "public_key": base64.b64encode(pub).decode(),
+                "key_id": key_id(pub),
+                "domains": [SIGNING_DOMAIN.rstrip(b"\x00").decode()],
+            }
+        )
+    )
+    path.chmod(0o644)
+    return path
+
+
+def test_the_attester_exists_only_when_a_k3_pin_is_configured_and_usable(tmp_path: Path) -> None:
+    from app.services.real_launch.factory import AttestationConfig
+
+    k2 = write_pin(tmp_path / "K2.pub.json")
+    clock = _boot_clock(tmp_path)
+
+    def build(**over: Any) -> FencedLaunchService:
+        return build_real_launch_service(
+            config(tmp_path, k2_pin=k2, **over),
+            session_factory=SimpleNamespace(),  # type: ignore[arg-type]
+            clock=clock,
+            pin_root_uid=os.getuid(),
+        )
+
+    assert build().attester is None  # nothing configured: the cleanup stays pending
+    good = AttestationConfig(_k3_pin(tmp_path / "K3.pub.json"), "install-1")
+    assert build(attestation=good).attester is not None
+    for pin in (tmp_path / "missing.json", write_pin(tmp_path / "K2copy.json")):  # wrong domain
+        with pytest.raises(RealLaunchConfigError, match="K3 pin"):
+            build(attestation=AttestationConfig(pin, "install-1"))
+
+
 def test_nothing_in_the_app_imports_the_factory() -> None:
     app = Path(__file__).resolve().parents[1] / "app"
     # Only the composition root and the real_launch package's own config loader and gateway.

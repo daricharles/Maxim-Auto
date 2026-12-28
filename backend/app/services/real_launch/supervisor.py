@@ -8,8 +8,9 @@ have stopped (``scan_state``), and only an explicit ``exited`` counts. Then it
    credentials-revoked attestation, then the cleanup request (the pipeline's own order);
 2. hands the harvested files to a tool-specific interpreter (strict parser, unverified findings);
 3. records the outcome: ``RUNNING -> COMPLETED`` with raw evidence and findings, or
-   ``RUNNING -> FAILED`` with stable reason codes. Cleanup stays ``pending`` in both: the reaper
-   owns it, and this process has not seen its attestation.
+   ``RUNNING -> FAILED`` with stable reason codes. Cleanup stays ``pending`` until the reaper's
+   attestation has been fetched and verified by ``attestation_fetch`` (``attest`` hook), which
+   only runs when the cleanup was actually requested.
 
 It decides nothing about scope or authorization. It cannot stop a scan it cannot confirm stopped:
 a scan that never reports ``exited`` within the wait limit (or a reaper that cannot be asked) fails
@@ -85,6 +86,9 @@ class HarvestingSupervisor:
     # Called when a run's supervision ends for any reason (finished, failed, cancelled): revokes the
     # run's egress path. Idempotent, and it must not raise.
     on_end: Callable[[str], Awaitable[None]] | None = None
+    # Called after the run is recorded and its cleanup was requested: fetches and projects the
+    # reaper's attestation (``verified`` only ever comes from a verified one). Must not raise.
+    attest: Callable[[str], Awaitable[object]] | None = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     monotonic: Callable[[], float] = time.monotonic
     _tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -109,7 +113,8 @@ class HarvestingSupervisor:
 
     async def _run(self, execution_id: str) -> None:
         try:
-            await self._supervise(execution_id)
+            if await self._supervise(execution_id) and self.attest is not None:
+                await self._attest(execution_id, self.attest)
         except asyncio.CancelledError:
             log.warning("real_supervisor_cancelled")
             raise
@@ -123,13 +128,22 @@ class HarvestingSupervisor:
                 except Exception:
                     log.exception("real_supervisor_on_end_error")
 
-    async def _supervise(self, execution_id: str) -> None:
+    async def _attest(self, execution_id: str, attest: Callable[[str], Awaitable[object]]) -> None:
+        try:
+            outcome = await attest(execution_id)
+        except Exception:
+            log.exception("real_supervisor_attest_error")
+            return
+        log.info("real_supervisor_attested", extra={"outcome": repr(outcome)})
+
+    async def _supervise(self, execution_id: str) -> bool:
+        """``True`` when the cleanup was requested (so an attestation can be expected)."""
         stopped_by = await self._wait_for_exit(execution_id)
         if stopped_by is not None:
             await self._fail(
                 execution_id, "The scan was not confirmed stopped.", (stopped_by, "cleanup_pending")
             )
-            return
+            return False
         outcome = await self.finisher.finish(
             execution_id, scan_stopped=True, destination=self.harvest_root / execution_id
         )
@@ -148,7 +162,7 @@ class HarvestingSupervisor:
             log.warning("real_supervisor_run_with_open_steps", extra={"reasons": codes})
         if interpreted is None or interpreted.parsed is None or interpreted.reason_codes:
             await self._fail(execution_id, "The scan output was not accepted.", tuple(codes))
-            return
+            return outcome.cleanup_requested
         if (
             await self.recorder.complete_real_run(
                 execution_id, parsed=interpreted.parsed, raw=interpreted.raw
@@ -156,6 +170,7 @@ class HarvestingSupervisor:
             is None
         ):
             log.warning("real_supervisor_run_not_running")  # cancelled meanwhile; nothing to add
+        return outcome.cleanup_requested
 
     async def _wait_for_exit(self, execution_id: str) -> str | None:
         """``None`` once the reaper reports ``exited``; otherwise the reason it gave up."""

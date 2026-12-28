@@ -39,7 +39,9 @@ from app.creation_broker.signing import DOMAIN, RecordSigner, RecordVerifier, Si
 from app.domain.controls_manifest import controls_manifest_hash, real_controls_satisfied
 from app.domain.launch_decision import FenceFacts
 from app.keytool.pins import PinError, load_pin
+from app.reaper.models import SIGNING_DOMAIN
 from app.reaper_service.wire import UdsRpc
+from app.services.real_launch.attestation_fetch import CleanupAttester, sql_projector
 from app.services.real_launch.broker_client import BrokerBackendClient, parse_broker_reply
 from app.services.real_launch.builder import EGRESS_AUTH, RealRequestBundle
 from app.services.real_launch.content_source import ContentUnavailable, FileContentSource
@@ -112,6 +114,18 @@ class HttpProbeConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class AttestationConfig:
+    """Where the backend learns a run's cleanup verdict (ADR-017 §7). Absent: cleanup stays pending.
+
+    ``k3_pin`` is the reaper's attestation public key (root-owned pin); ``installation_id`` is the
+    installation the reaper's attestations must name. The ledger epoch is ``expected_epoch``.
+    """
+
+    k3_pin: Path
+    installation_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class RealLaunchConfig:
     broker_socket: Path
     reaper_socket: Path  # the reaper's *backend* socket
@@ -124,6 +138,7 @@ class RealLaunchConfig:
     host_class_path: Path | None = None
     entry_grants: EntryGrantConfig | None = None  # None: create no entries (real stays refused)
     http_probe: HttpProbeConfig | None = None  # None: the first tool is not wired (fail closed)
+    attestation: AttestationConfig | None = None  # None: no attestation fetch (stays pending)
 
 
 def _provisioner(
@@ -227,8 +242,9 @@ class FencedLaunchService:
         reaper: ReaperBackendClient,
         clock: PipelineClock,
         egress: EgressLifecycle | None = None,
+        attester: CleanupAttester | None = None,
     ) -> None:
-        self._egress = egress
+        self._egress, self._attester = egress, attester
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
         self._entries = entries
@@ -241,6 +257,10 @@ class FencedLaunchService:
     @property
     def egress(self) -> EgressLifecycle | None:
         return self._egress
+
+    @property
+    def attester(self) -> CleanupAttester | None:
+        return self._attester
 
     def _pipeline(self, fence_facts: FenceFactsFor) -> RealLaunchPipeline:
         return RealLaunchPipeline(
@@ -350,6 +370,25 @@ def build_real_launch_service(
         if cfg.entry_grants is None
         else EgressLifecycle(allow_private=db_allow_private(session_factory))
     )
+    attester: CleanupAttester | None = None
+    if cfg.attestation is not None:
+        try:
+            k3 = load_pin(
+                cfg.attestation.k3_pin,
+                required_domains=[SIGNING_DOMAIN.rstrip(b"\x00").decode()],
+                root_uid=pin_root_uid,
+            )
+        except PinError as exc:
+            raise RealLaunchConfigError(f"the K3 pin is not usable: {exc}") from exc
+        attester = CleanupAttester(
+            source=reaper,
+            projector=sql_projector(
+                session_factory,
+                verifier=RecordVerifier(k3, SIGNING_DOMAIN),
+                installation_id=cfg.attestation.installation_id,
+                ledger_epoch=cfg.expected_epoch,
+            ),
+        )
     return FencedLaunchService(
         coordinator=RealLaunchCoordinator(readiness),
         runtime=runtime,
@@ -358,6 +397,7 @@ def build_real_launch_service(
         evidence=ReaperEntryEvidence(reaper.observe_entries),
         entries=_provisioner(cfg.entry_grants, egress),
         egress=egress,
+        attester=attester,
         recorder=SqlFenceRecorder(session_factory),
         lab_flags=SqlLabFlagReader(session_factory),
         host=host,

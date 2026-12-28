@@ -18,6 +18,7 @@ from typing import Any
 
 from app.core.transport import TransportMode
 from app.services.real_launch.factory import (
+    AttestationConfig,
     EntryGrantConfig,
     HttpProbeConfig,
     KeySource,
@@ -38,7 +39,9 @@ _TOP = {
     "host_class_path",
     "entry_grants",
     "http_probe",
+    "attestation",
 }
+_ATTEST = {"k3_pin", "installation_id"}
 _PROBE = {"image_digest", "harvest_dir", "entrypoint"}
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _GRANTS = {
@@ -143,6 +146,16 @@ def load_real_launch_config(
     probe: HttpProbeConfig | None = None
     if top.get("http_probe") is not None:
         probe = _probe(_obj(top["http_probe"], _PROBE, "http_probe"))
+    attestation: AttestationConfig | None = None
+    if top.get("attestation") is not None:
+        a = _obj(top["attestation"], _ATTEST, "attestation")
+        pin = _path(a, "k3_pin")
+        if pin is None or not pin.is_absolute():
+            raise RealLaunchConfigError("attestation.k3_pin must be an absolute path")
+        attestation = AttestationConfig(
+            k3_pin=pin,
+            installation_id=_str(a, "installation_id"),  # type: ignore[arg-type]
+        )
     return RealLaunchConfig(
         broker_socket=_path(top, "broker_socket"),  # type: ignore[arg-type]
         reaper_socket=_path(top, "reaper_socket"),  # type: ignore[arg-type]
@@ -155,4 +168,5 @@ def load_real_launch_config(
         host_class_path=_path(top, "host_class_path", required=False),
         entry_grants=grants,
         http_probe=probe,
+        attestation=attestation,
     )

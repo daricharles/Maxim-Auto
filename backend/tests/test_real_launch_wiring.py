@@ -356,6 +356,26 @@ def test_the_config_loads_when_owned_by_the_expected_uid(tmp_path: Path) -> None
     )
 
 
+def test_the_attestation_section_is_optional_strict_and_absolute(tmp_path: Path) -> None:
+    def load(**over: Any) -> Any:
+        return load_real_launch_config(
+            _config(tmp_path, **over),
+            transport=TransportMode.SYSTEM_UNIX,
+            root_uid=os.geteuid(),
+        )
+
+    assert load().attestation is None
+    att = load(attestation={"k3_pin": "/etc/k3.pin", "installation_id": "i-1"}).attestation
+    assert att is not None and att.k3_pin == Path("/etc/k3.pin") and att.installation_id == "i-1"
+    for bad in (
+        {"k3_pin": "k3.pin", "installation_id": "i-1"},  # relative
+        {"k3_pin": "/etc/k3.pin"},  # no installation
+        {"k3_pin": "/etc/k3.pin", "installation_id": "i-1", "extra": 1},  # unknown key
+    ):
+        with pytest.raises(RealLaunchConfigError):
+            load(attestation=bad)
+
+
 def test_the_config_must_be_root_owned_and_not_writable(tmp_path: Path) -> None:
     path = _config(tmp_path)
     with pytest.raises(RealLaunchConfigError, match="root-owned"):

@@ -1692,3 +1692,31 @@ The omit change is implemented as the five points of §22.13 require, except poi
 * **Not done.** Point (5): no host session has run this shape. Until one does, the lab deployment
   guidance (`br_netfilter` prerequisite) in `deploy/lab/README.md` still applies to any host that
   still runs the previous shape, and the claim that a host no longer needs the module is unverified.
+
+### 22.15 Cleanup-attestation fetch (repo only; `real` still denied)
+
+Until now nothing in the backend asked the reaper for its verdict: a finished run's cleanup stayed
+`pending` forever, because `project_attestation` (ADR-017 §7) had no caller.
+
+* **Source.** The supervisor, after the run is recorded and only when the cleanup request was
+  accepted, calls `CleanupAttester.attest` (`real_launch/attestation_fetch.py`). A run whose stop was
+  never confirmed, or whose cleanup request failed, is not attested: there is nothing to expect.
+* **Loop.** `get_attestation` over the reaper's backend socket, then the existing verified projection
+  in its own transaction. `registered`/`pending` are polled until a deadline (default 120 s);
+  `verified`, `failed` and `ownership_unknown` are final (the last two are reported as
+  `cleanup_failed` / `cleanup_ownership_unknown`, an operator's problem, not retried).
+* **Fail closed.** The loop never writes a state itself. A refused request, a reply without an
+  attestation, a bad signature, another installation or epoch, a `verified` claim without a clean
+  witness for every class or for a run that has not finished, an exhausted retry budget on an
+  unreachable reaper, and a deadline all leave the cleanup `pending`, with a stable reason code in
+  the log (`attestation_refused:*`, `attestation_missing`, `attestation_rejected:*`,
+  `attestation_source_unavailable`, `attestation_wait_timeout`). An attestation that is not newer
+  than the last projected one (`seq_not_increasing`) is waited out, never trusted and never lowers
+  `verified`.
+* **Configuration.** Optional `attestation: {k3_pin, installation_id}` in the real-launch file: the
+  reaper's K3 public pin (root-owned, domain `cybersentinel.reaper.v1`) and the installation the
+  attestations must name; the ledger epoch is the existing `expected_epoch`. Absent: no fetch, the
+  cleanup stays `pending` (today's behaviour). An unusable pin stops start-up of the service
+  (`RealLaunchConfigError`).
+* **Not done.** A restart drops the in-memory wait; attesting runs that were in flight is item 4
+  (restart reconciliation). No host session has exercised the fetch against a live reaper.

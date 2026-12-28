@@ -60,7 +60,9 @@ def _none() -> None:
 
 
 def _service() -> Any:
-    return SimpleNamespace(reaper=SimpleNamespace(scan_state=lambda _e: "running"), egress=None)
+    return SimpleNamespace(
+        reaper=SimpleNamespace(scan_state=lambda _e: "running"), egress=None, attester=None
+    )
 
 
 def _handoff(state: Any) -> RealLaunchHandoff:
@@ -303,3 +305,23 @@ async def test_an_app_without_a_probe_section_has_neither_seam(
             )
     assert denied.status_code == 503
     assert denied.json()["error"]["code"] == "real_launch_not_configured"
+
+
+async def test_the_supervisor_gets_the_attestation_hook_only_when_the_service_has_an_attester(
+    tmp_path: Path,
+) -> None:
+    async def attest(_e: str) -> object:
+        return None
+
+    for attester, expected in ((None, None), (SimpleNamespace(attest=attest), attest)):
+        service = _service()
+        service.attester = attester
+        state = SimpleNamespace()
+        assert install_http_probe(
+            state,
+            _cfg(tmp_path),
+            service=service,
+            sessions=None,
+            worker=_none,  # type: ignore[arg-type]
+        )
+        assert state.real_run_supervisor.attest == expected
