@@ -15,6 +15,7 @@ from tests.test_scanning_engine import _alembic_config
 
 REV_0026 = "20261224_0026"
 REV_0027 = "20261224_0027"
+HEAD = "20261224_0028"  # 0028 (attestations) sits on top of this migration
 TRIGGERS = {"trg_reaper_checkpoints_forward_only", "trg_reaper_checkpoints_no_delete"}
 H1, H2 = "a" * 64, "b" * 64
 EPOCH = "e" * 32
@@ -47,7 +48,7 @@ def _update(conn: sqlite3.Connection, **cols: object) -> None:
 
 def test_the_table_and_its_triggers_exist_at_head(tmp_path: Path) -> None:
     with _connect(_upgrade(tmp_path)) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == REV_0027
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == HEAD
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
         assert TRIGGERS <= names
         cols = {r[1] for r in conn.execute("PRAGMA table_info(reaper_ledger_checkpoints)")}
@@ -128,5 +129,5 @@ async def test_downgrade_is_refused_while_work_has_not_finished(tmp_path: Path) 
     with pytest.raises(DatabaseGuardError):
         await asyncio.to_thread(command.downgrade, cfg, REV_0026)
     with _connect(path) as conn:
-        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == REV_0027
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == HEAD
         assert conn.execute("SELECT COUNT(*) FROM reaper_ledger_checkpoints").fetchone()[0] == 0

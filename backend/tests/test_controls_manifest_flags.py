@@ -203,7 +203,10 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
 # Controls whose implementation is still owed (ADR-020 section 23). They have no evidence yet and
 # must stay False until the change that lands them adds it and moves them into EVIDENCE.
 PENDING: dict[str, str] = {
-    "C-HTTPS-SCOPE": "Model B attestation, then Model A interception (section 23, decision 4)",
+    "C-HTTPS-SCOPE": (
+        "Model B is built (test_hostname_attestation.py, section 26) but Model A is not, and the"
+        " owner has not yet decided whether Model B with Model A refused satisfies the flag"
+    ),
     "C-LLMBROKER": "issue, mount and revoke wired into the real-launch pipeline (decision 3)",
 }
 

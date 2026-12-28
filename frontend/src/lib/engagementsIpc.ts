@@ -5,17 +5,22 @@ import type {
   AuthorizationListResponse,
   CreateAuthorizationRequest,
   CreateEngagementRequest,
+  CreateHostnameAttestationRequest,
   CreateTargetRequest,
   EngagementDto,
   EngagementListResponse,
   EngagementStatus,
   GetEngagementRequest,
   GetTargetRequest,
+  HostnameAttestationDto,
+  HostnameAttestationListResponse,
   IpcError,
   IpcErrorCode,
   ListAuthorizationsRequest,
   ListEngagementsRequest,
+  ListHostnameAttestationsRequest,
   ListTargetsRequest,
+  RevokeHostnameAttestationRequest,
   TargetDto,
   TargetListResponse,
   TargetType,
@@ -746,6 +751,217 @@ export const tauriEngagementsIpcClient: EngagementsIpcClient = {
       const raw = await invoke<unknown>('update_authorization', { request: payload });
       const parsed = parseAuthorizationDto(raw, request.engagementId);
       return parsed ? { ok: true, data: parsed } : malformedResponseResult('authorization record');
+    } catch (reason: unknown) {
+      return { ok: false, error: normalizeIpcError(reason) };
+    }
+  },
+};
+
+// ---------------------------------------------------------------------------
+// HTTPS hostname-scope attestations (ADR-020 section 26, Model B)
+// ---------------------------------------------------------------------------
+
+const HOSTNAME_ATTESTATION_KEYS = new Set([
+  'id',
+  'engagementId',
+  'pinnedIp',
+  'hostnames',
+  'evidence',
+  'attestedBy',
+  'validFrom',
+  'validUntil',
+  'contentHash',
+  'revokedAt',
+  'createdAt',
+  'notice',
+]);
+
+export const MAX_ATTESTATION_HOSTNAMES = 16;
+export const MAX_ATTESTATION_EVIDENCE_LENGTH = 4000;
+
+export interface HostnameAttestationIpcClient {
+  createHostnameAttestation(
+    request: CreateHostnameAttestationRequest,
+  ): Promise<IpcResult<HostnameAttestationDto>>;
+  listHostnameAttestations(
+    request: ListHostnameAttestationsRequest,
+  ): Promise<IpcResult<HostnameAttestationListResponse>>;
+  revokeHostnameAttestation(
+    request: RevokeHostnameAttestationRequest,
+  ): Promise<IpcResult<HostnameAttestationDto>>;
+}
+
+export function parseHostnameAttestationDto(
+  raw: unknown,
+  expectedEngagementId?: string,
+): HostnameAttestationDto | null {
+  if (!isRecord(raw) || !hasOnlyAllowedKeys(raw, HOSTNAME_ATTESTATION_KEYS)) {
+    return null;
+  }
+  const {
+    id,
+    engagementId,
+    pinnedIp,
+    hostnames,
+    evidence,
+    attestedBy,
+    validFrom,
+    validUntil,
+    contentHash,
+    revokedAt,
+    createdAt,
+    notice,
+  } = raw;
+  if (
+    !isValidUuid(id) ||
+    !isValidUuid(engagementId) ||
+    !isNonEmptyString(pinnedIp) ||
+    !Array.isArray(hostnames) ||
+    hostnames.length === 0 ||
+    hostnames.length > MAX_ATTESTATION_HOSTNAMES ||
+    !hostnames.every(isNonEmptyString) ||
+    !isNonEmptyString(evidence) ||
+    !isNonEmptyString(attestedBy) ||
+    !isNonEmptyString(validFrom) ||
+    !isNonEmptyString(validUntil) ||
+    !isNonEmptyString(contentHash) ||
+    !isNullableString(revokedAt) ||
+    !isNonEmptyString(createdAt) ||
+    !isNonEmptyString(notice)
+  ) {
+    return null;
+  }
+  if (
+    expectedEngagementId !== undefined &&
+    engagementId.toLowerCase() !== expectedEngagementId.toLowerCase()
+  ) {
+    return null;
+  }
+  return {
+    id,
+    engagementId,
+    pinnedIp,
+    hostnames: [...(hostnames as string[])],
+    evidence,
+    attestedBy,
+    validFrom,
+    validUntil,
+    contentHash,
+    revokedAt,
+    createdAt,
+    notice,
+  };
+}
+
+export function parseHostnameAttestationListResponse(
+  raw: unknown,
+  expectedEngagementId?: string,
+): HostnameAttestationListResponse | null {
+  if (!isRecord(raw) || !hasOnlyAllowedKeys(raw, LIST_KEYS)) {
+    return null;
+  }
+  const { items, total, limit, offset } = raw;
+  if (
+    !Array.isArray(items) ||
+    typeof total !== 'number' ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    typeof limit !== 'number' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_ENGAGEMENT_PAGE_LIMIT ||
+    typeof offset !== 'number' ||
+    !Number.isInteger(offset) ||
+    offset < 0 ||
+    offset > MAX_ENGAGEMENT_PAGE_OFFSET ||
+    items.length > limit ||
+    items.length > total
+  ) {
+    return null;
+  }
+  const parsedItems: HostnameAttestationDto[] = [];
+  for (const item of items) {
+    const parsed = parseHostnameAttestationDto(item, expectedEngagementId);
+    if (!parsed) {
+      return null;
+    }
+    parsedItems.push(parsed);
+  }
+  return { items: parsedItems, total, limit, offset };
+}
+
+export const tauriHostnameAttestationIpcClient: HostnameAttestationIpcClient = {
+  async createHostnameAttestation(
+    request: CreateHostnameAttestationRequest,
+  ): Promise<IpcResult<HostnameAttestationDto>> {
+    if (!isValidUuid(request.engagementId)) {
+      return invalidRequestResult('Engagement identifier must be a valid UUID.');
+    }
+    if (
+      !isNonEmptyString(request.pinnedIp) ||
+      request.hostnames.length === 0 ||
+      request.hostnames.length > MAX_ATTESTATION_HOSTNAMES ||
+      !request.hostnames.every(isNonEmptyString) ||
+      !isNonEmptyString(request.evidence) ||
+      request.evidence.length > MAX_ATTESTATION_EVIDENCE_LENGTH ||
+      !isNonEmptyString(request.attestedBy) ||
+      !isNonEmptyString(request.validUntil)
+    ) {
+      return invalidRequestResult('The attestation is incomplete or too large.');
+    }
+    const payload: Record<string, unknown> = {
+      engagementId: request.engagementId,
+      pinnedIp: request.pinnedIp.trim(),
+      hostnames: request.hostnames.map((name) => name.trim()),
+      evidence: request.evidence.trim(),
+      attestedBy: request.attestedBy.trim(),
+      validUntil: request.validUntil,
+    };
+    if (request.validFrom !== undefined && request.validFrom !== null) {
+      payload.validFrom = request.validFrom;
+    }
+    try {
+      const raw = await invoke<unknown>('create_hostname_attestation', { request: payload });
+      const parsed = parseHostnameAttestationDto(raw, request.engagementId);
+      return parsed ? { ok: true, data: parsed } : malformedResponseResult('attestation');
+    } catch (reason: unknown) {
+      return { ok: false, error: normalizeIpcError(reason) };
+    }
+  },
+
+  async listHostnameAttestations(
+    request: ListHostnameAttestationsRequest,
+  ): Promise<IpcResult<HostnameAttestationListResponse>> {
+    if (!isValidUuid(request.engagementId)) {
+      return invalidRequestResult('Engagement identifier must be a valid UUID.');
+    }
+    const page = validatePaginationParams(request.limit, request.offset);
+    if (!page) {
+      return invalidRequestResult('Attestation pagination parameters are invalid.');
+    }
+    try {
+      const raw = await invoke<unknown>('list_hostname_attestations', {
+        request: { engagementId: request.engagementId, limit: page.limit, offset: page.offset },
+      });
+      const parsed = parseHostnameAttestationListResponse(raw, request.engagementId);
+      return parsed ? { ok: true, data: parsed } : malformedResponseResult('attestation list');
+    } catch (reason: unknown) {
+      return { ok: false, error: normalizeIpcError(reason) };
+    }
+  },
+
+  async revokeHostnameAttestation(
+    request: RevokeHostnameAttestationRequest,
+  ): Promise<IpcResult<HostnameAttestationDto>> {
+    if (!isValidUuid(request.engagementId) || !isValidUuid(request.attestationId)) {
+      return invalidRequestResult('Engagement and attestation identifiers must be valid UUIDs.');
+    }
+    try {
+      const raw = await invoke<unknown>('revoke_hostname_attestation', {
+        request: { engagementId: request.engagementId, attestationId: request.attestationId },
+      });
+      const parsed = parseHostnameAttestationDto(raw, request.engagementId);
+      return parsed ? { ok: true, data: parsed } : malformedResponseResult('attestation');
     } catch (reason: unknown) {
       return { ok: false, error: normalizeIpcError(reason) };
     }

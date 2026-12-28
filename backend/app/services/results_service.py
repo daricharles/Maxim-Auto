@@ -22,6 +22,8 @@ from app.core.exceptions import NotFoundError, ValidationAppError
 from app.domain.execution_classification import ExecutionClass, presented_class
 from app.domain.executions import AssessmentExecutionRecord
 from app.domain.findings import EvidenceArtifactRecord, FindingRecord
+from app.domain.hostname_attestation import NOTICE as HOSTNAME_ATTESTATION_NOTICE
+from app.domain.launch_decision import HostnameScopeBasis
 from app.domain.scanners import MOCK_SCANNER_ID
 from app.repositories.execution_repository import ExecutionRepository
 from app.repositories.finding_repository import (
@@ -74,6 +76,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 LlmLookup = Callable[[Sequence[str]], Awaitable[Mapping[str, Mapping[str, Any]]]]
+ScopeLookup = Callable[[Sequence[str]], Awaitable[Mapping[str, str]]]
 
 
 class ResultsService:
@@ -87,8 +90,10 @@ class ResultsService:
         evidence_repository: SQLAlchemyEvidenceRepository,
         evidence_store: LocalEvidenceStore,
         llm_lookup: LlmLookup | None = None,
+        scope_lookup: ScopeLookup | None = None,
     ) -> None:
         self._llm_lookup = llm_lookup
+        self._scope_lookup = scope_lookup
         self._executions = execution_repository
         self._findings = finding_repository
         self._evidence = evidence_repository
@@ -197,6 +202,13 @@ class ResultsService:
         )
         any_simulated = any(label is ExecutionClass.SIMULATION for label, _ in labels.values())
 
+        bases = (
+            dict(await self._scope_lookup([e.id for e in executions]))
+            if self._scope_lookup and executions
+            else {}
+        )
+        attested = any(b == HostnameScopeBasis.ATTESTED_DEDICATED_IP.value for b in bases.values())
+
         by_severity: dict[str, list[dict[str, Any]]] = {s: [] for s in _SEVERITY_ORDER}
         for finding in findings:
             by_severity[finding.severity.value].append(self._finding_entry(finding))
@@ -247,17 +259,37 @@ class ResultsService:
                 for tid, ver in sorted({(e.tool_id, e.tool_version) for e in executions})
             ],
             "llm": await self._llm_section(executions),
-            "executions": [self._execution_entry(e, *labels[e.id]) for e in executions],
+            "executions": [
+                {**self._execution_entry(e, *labels[e.id]), **self._scope_fields(bases.get(e.id))}
+                for e in executions
+            ],
             "findings_by_severity": by_severity,
             "severity_counts": {s: counts.get(s, 0) for s in _SEVERITY_ORDER},
             "evidence": [self._evidence_entry(r) for r in evidence],
-            "notice": (
-                "Simulated executions come from the deterministic mock scanner and do not "
-                "describe real vulnerabilities."
-                if any_simulated or any(f.is_simulated for f in findings)
-                else None
+            "notice": self._notice(
+                simulated=any_simulated or any(f.is_simulated for f in findings),
+                attested=attested,
             ),
         }
+
+    @staticmethod
+    def _notice(*, simulated: bool, attested: bool) -> str | None:
+        parts: list[str] = []
+        if simulated:
+            parts.append(
+                "Simulated executions come from the deterministic mock scanner and do not "
+                "describe real vulnerabilities."
+            )
+        if attested:  # ADR-020 §7.7: the owner's attestation, never described as enforcement
+            parts.append(HOSTNAME_ATTESTATION_NOTICE)
+        return " ".join(parts) or None
+
+    @staticmethod
+    def _scope_fields(basis: str | None) -> dict[str, Any]:
+        out: dict[str, Any] = {"hostname_scope_basis": basis}
+        if basis == HostnameScopeBasis.ATTESTED_DEDICATED_IP.value:
+            out["hostname_scope_notice"] = HOSTNAME_ATTESTATION_NOTICE
+        return out
 
     async def _llm_section(self, executions: Sequence[AssessmentExecutionRecord]) -> list[Any]:
         """Provider and model per execution: names and kinds only, never URLs or credentials."""

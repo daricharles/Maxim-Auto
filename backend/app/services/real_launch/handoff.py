@@ -40,6 +40,7 @@ from app.domain.execution_classification import ExecutionClass
 from app.domain.executions import AssessmentExecutionRecord
 from app.domain.launch_decision import FenceFacts, HostnameScopeBasis, LaunchOutcome, LaunchStage
 from app.domain.runtime import RuntimeKind
+from app.repositories.hostname_attestation_repository import read_attestation
 from app.services.authority import AuthorityClock
 from app.services.execution_eligibility import load_engagement_permitted_classes
 from app.services.execution_worker import AuthorizedLaunch
@@ -79,6 +80,8 @@ class RealPlan:
     pinned_target_set_hash: str | None = None
     egress: EgressPins | None = None  # ``internal_only``: the one destination the proxy may dial
     llm: LlmGrant | None = None  # an adapter that declares ``requires_llm_broker``: its grant
+    https: bool = False  # the target is reached over HTTPS
+    hostnames: tuple[str, ...] = ()  # the hostnames it is reached by (ADR-020 §7.7)
 
 
 class RealLaunchPlanner(Protocol):
@@ -280,6 +283,12 @@ class RealLaunchHandoff:
                 run_binding_ok=await run_binding_ok(session, row),
                 authority_valid_until_boot_ns=authority_ns,
             )
+            attestation = None
+            if (
+                plan.hostname_scope_basis is HostnameScopeBasis.ATTESTED_DEDICATED_IP
+                and plan.egress is not None
+            ):  # read now, from the database; the plan cannot carry one
+                attestation = await read_attestation(session, row.engagement_id, plan.egress.ip)
             ctx = RealLaunchContext(
                 execution_id=row.id,
                 assessment_id=row.assessment_id,
@@ -303,6 +312,10 @@ class RealLaunchHandoff:
                 runtime_kind=row.runtime_kind,
                 egress=plan.egress,
                 llm=plan.llm,
+                https=plan.https,
+                hostnames=plan.hostnames,
+                attestation=attestation,
+                now_wall=self._now().astimezone(UTC),
             )
         decision = authorized.decision
         if decision.decision_id is None or decision.request_hash is None:

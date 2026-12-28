@@ -20,11 +20,13 @@ request path yet (a boundary test keeps it so).
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import stat
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -37,10 +39,12 @@ from app.creation_broker.acl_apply import resolve_subjects
 from app.creation_broker.host_class import HostClassFile, HostClassPort, NoHostClass
 from app.creation_broker.signing import DOMAIN, RecordSigner, RecordVerifier, SignedRecord
 from app.domain.controls_manifest import controls_manifest_hash, real_controls_satisfied
-from app.domain.launch_decision import FenceFacts
+from app.domain.hostname_attestation import AttestationExpectation, AttestationFact
+from app.domain.launch_decision import FenceFacts, HostnameScopeBasis
 from app.keytool.pins import PinError, load_pin
 from app.reaper.models import SIGNING_DOMAIN
 from app.reaper_service.wire import UdsRpc
+from app.repositories.hostname_attestation_repository import read_attestation
 from app.services.real_launch.attestation_fetch import CleanupAttester, sql_projector
 from app.services.real_launch.broker_client import BrokerBackendClient, parse_broker_reply
 from app.services.real_launch.builder import EGRESS_AUTH, LLM_AUTH, RealRequestBundle
@@ -192,6 +196,22 @@ def _provisioner(
     return provisioner
 
 
+log = logging.getLogger(__name__)
+AttestationReader = Callable[[str, str], Awaitable[AttestationFact | None]]
+
+
+async def _read_attestation(
+    session_factory: async_sessionmaker[AsyncSession], engagement_id: str, pinned_ip: str
+) -> AttestationFact | None:
+    """A fresh read for the fence: a failed read is None, which denies."""
+    try:
+        async with session_factory() as session:
+            return await read_attestation(session, engagement_id, pinned_ip)
+    except Exception:
+        log.exception("real_attestation_read_failed")
+        return None
+
+
 def _need(ok: bool, why: str) -> None:
     if not ok:
         raise RealLaunchConfigError(why)
@@ -272,9 +292,12 @@ class FencedLaunchService:
         llm: LlmBrokerLifecycle | None = None,
         attester: CleanupAttester | None = None,
         checkpoints: SqlCheckpointStore | None = None,
+        attestations: AttestationReader | None = None,
+        wall: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._egress, self._attester, self._checkpoints = egress, attester, checkpoints
         self._llm = llm
+        self._attestations, self._wall = attestations, wall
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
         self._entries = entries
@@ -328,6 +351,25 @@ class FencedLaunchService:
             base = base_facts(bundle)
             if inspect.isawaitable(base):
                 base = await base
+            attested = (
+                inputs.ctx.hostname_scope_basis is HostnameScopeBasis.ATTESTED_DEDICATED_IP
+                and inputs.ctx.egress is not None
+            )
+            fact = None
+            expect = None
+            if attested and inputs.ctx.egress is not None:
+                if self._attestations is not None:  # re-read now: revoked, expired, replaced
+                    fact = await self._attestations(engagement_id, inputs.ctx.egress.ip)
+                expect = AttestationExpectation(
+                    engagement_id,
+                    (inputs.ctx.egress.ip,),
+                    inputs.ctx.hostnames,
+                    bound_hash=(
+                        None
+                        if inputs.ctx.attestation is None
+                        else inputs.ctx.attestation.content_hash
+                    ),
+                )
             return RealFenceFacts(
                 base=base,
                 bundle=bundle,
@@ -337,6 +379,9 @@ class FencedLaunchService:
                 now_ms=self._clock.now_ms(),
                 host=host,
                 engagement_lab_flag=lab_flag,
+                attestation=fact,
+                attestation_expect=expect,
+                now_wall=self._wall().astimezone(UTC),
             )
 
         return await self._pipeline(fence_facts).run(inputs)
@@ -447,6 +492,7 @@ def build_real_launch_service(
         entries=_provisioner(cfg.entry_grants, egress, llm),
         egress=egress,
         llm=llm,
+        attestations=lambda eid, ip: _read_attestation(session_factory, eid, ip),
         attester=attester,
         checkpoints=checkpoints,
         recorder=SqlFenceRecorder(session_factory),

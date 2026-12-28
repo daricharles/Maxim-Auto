@@ -34,7 +34,7 @@ from app.schemas.executions import ExecutionRead, FindingListResponse, FindingRe
 from app.services.assessment_service import AssessmentService
 from app.services.engagement_service import EngagementService
 from app.services.evidence_store import LocalEvidenceStore
-from app.services.report_export_service import lookup_llm_providers
+from app.services.report_export_service import lookup_hostname_scope_basis, lookup_llm_providers
 from app.services.results_service import ResultsService
 from app.services.target_service import TargetService
 
@@ -54,6 +54,7 @@ def get_results_service(
         evidence_repository=evidence_repo,
         evidence_store=LocalEvidenceStore(settings.work_dir / "evidence"),
         llm_lookup=lambda ids: lookup_llm_providers(session, ids),
+        scope_lookup=lambda ids: lookup_hostname_scope_basis(session, ids),
     )
 
 

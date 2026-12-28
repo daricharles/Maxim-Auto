@@ -13,7 +13,8 @@ use crate::backend::engagements::{
     deserialize_double_option, BackendAuthorizationCreatePayload, BackendAuthorizationPayload,
     BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload, BackendEngagementPayload,
     BackendEngagementPolicySettingsPayload, BackendEngagementPolicySettingsUpdatePayload,
-    BackendEngagementUpdatePayload, BackendPolicyDecisionPayload,
+    BackendEngagementUpdatePayload, BackendHostnameAttestationCreatePayload,
+    BackendHostnameAttestationPayload, BackendPolicyDecisionPayload,
     BackendPolicyEvaluationRequestPayload, BackendScopeExclusionListPayload,
     BackendScopeExclusionPayload, BackendTargetCreatePayload, BackendTargetPayload,
     BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery, PaginationQuery,
@@ -265,6 +266,81 @@ pub struct AuthorizationListResponse {
     pub offset: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateHostnameAttestationRequest {
+    pub engagement_id: String,
+    pub pinned_ip: String,
+    pub hostnames: Vec<String>,
+    pub evidence: String,
+    pub attested_by: String,
+    #[serde(default)]
+    pub valid_from: Option<String>,
+    pub valid_until: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListHostnameAttestationsRequest {
+    pub engagement_id: String,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevokeHostnameAttestationRequest {
+    pub engagement_id: String,
+    pub attestation_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostnameAttestationDto {
+    pub id: String,
+    pub engagement_id: String,
+    pub pinned_ip: String,
+    pub hostnames: Vec<String>,
+    pub evidence: String,
+    pub attested_by: String,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub content_hash: String,
+    pub revoked_at: Option<String>,
+    pub created_at: String,
+    pub notice: String,
+}
+
+impl From<BackendHostnameAttestationPayload> for HostnameAttestationDto {
+    fn from(value: BackendHostnameAttestationPayload) -> Self {
+        Self {
+            id: value.id,
+            engagement_id: value.engagement_id,
+            pinned_ip: value.pinned_ip,
+            hostnames: value.hostnames,
+            evidence: value.evidence,
+            attested_by: value.attested_by,
+            valid_from: value.valid_from,
+            valid_until: value.valid_until,
+            content_hash: value.content_hash,
+            revoked_at: value.revoked_at,
+            created_at: value.created_at,
+            notice: value.notice,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostnameAttestationListResponse {
+    pub items: Vec<HostnameAttestationDto>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
 // ---------------------------------------------------------------------------
 // Shared Testable IPC Service Functions
 // ---------------------------------------------------------------------------
@@ -431,6 +507,58 @@ pub async fn resolve_list_authorizations(
     })
 }
 
+pub async fn resolve_create_hostname_attestation(
+    client: &BackendApiClient,
+    request: CreateHostnameAttestationRequest,
+) -> Result<HostnameAttestationDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let payload = BackendHostnameAttestationCreatePayload::validate(
+        request.pinned_ip,
+        request.hostnames,
+        request.evidence,
+        request.attested_by,
+        request.valid_from,
+        request.valid_until,
+    )
+    .map_err(IpcError::from)?;
+    let resp = client
+        .create_hostname_attestation(engagement_id, &payload)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_list_hostname_attestations(
+    client: &BackendApiClient,
+    request: ListHostnameAttestationsRequest,
+) -> Result<HostnameAttestationListResponse, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let query = PaginationQuery::validate(request.limit, request.offset).map_err(IpcError::from)?;
+    let resp = client
+        .list_hostname_attestations(engagement_id, query)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(HostnameAttestationListResponse {
+        items: resp.items.into_iter().map(Into::into).collect(),
+        total: resp.total,
+        limit: resp.limit,
+        offset: resp.offset,
+    })
+}
+
+pub async fn resolve_revoke_hostname_attestation(
+    client: &BackendApiClient,
+    request: RevokeHostnameAttestationRequest,
+) -> Result<HostnameAttestationDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let attestation_id = ValidatedUuid::parse(&request.attestation_id).map_err(IpcError::from)?;
+    let resp = client
+        .revoke_hostname_attestation(engagement_id, attestation_id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
 pub async fn resolve_update_authorization(
     client: &BackendApiClient,
     request: UpdateAuthorizationRequest,
@@ -535,6 +663,30 @@ pub async fn list_authorizations(
     client: State<'_, BackendApiClient>,
 ) -> Result<AuthorizationListResponse, IpcError> {
     resolve_list_authorizations(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn create_hostname_attestation(
+    request: CreateHostnameAttestationRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<HostnameAttestationDto, IpcError> {
+    resolve_create_hostname_attestation(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn list_hostname_attestations(
+    request: ListHostnameAttestationsRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<HostnameAttestationListResponse, IpcError> {
+    resolve_list_hostname_attestations(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn revoke_hostname_attestation(
+    request: RevokeHostnameAttestationRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<HostnameAttestationDto, IpcError> {
+    resolve_revoke_hostname_attestation(client.inner(), request).await
 }
 
 #[tauri::command]

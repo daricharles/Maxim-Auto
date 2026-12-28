@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, Query, status
 from app.api.deps import (
     get_authorization_service,
     get_engagement_service,
+    get_hostname_attestation_service,
     get_target_service,
     require_api_token,
 )
@@ -32,8 +33,14 @@ from app.schemas.engagements import (
     TargetRead,
     TargetUpdate,
 )
+from app.schemas.hostname_attestation import (
+    HostnameAttestationCreate,
+    HostnameAttestationListResponse,
+    HostnameAttestationRead,
+)
 from app.services.authorization_service import AuthorizationService
 from app.services.engagement_service import MAX_LIST_LIMIT, EngagementService
+from app.services.hostname_attestation_service import HostnameAttestationService
 from app.services.target_service import TargetService
 
 router = APIRouter(
@@ -291,3 +298,65 @@ async def update_authorization(
         notes_provided="notes" in fields,
     )
     return AuthorizationRead.from_domain(record)
+
+
+# ---------------------------------------------------------------------------
+# HTTPS hostname-scope attestations (ADR-020 §7.7 Model B). An attested residual risk.
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/{engagement_id}/hostname-attestations",
+    response_model=HostnameAttestationRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Attest that a pinned IP serves only the listed hostnames (not technically enforced)",
+)
+async def create_hostname_attestation(
+    engagement_id: UUID,
+    payload: HostnameAttestationCreate,
+    service: HostnameAttestationService = Depends(get_hostname_attestation_service),
+) -> HostnameAttestationRead:
+    row = await service.create(
+        engagement_id=str(engagement_id),
+        pinned_ip=payload.pinned_ip,
+        hostnames=payload.hostnames,
+        evidence=payload.evidence,
+        attested_by=payload.attested_by,
+        valid_from=payload.valid_from,
+        valid_until=payload.valid_until,
+    )
+    return HostnameAttestationRead.from_model(row)
+
+
+@router.get(
+    "/{engagement_id}/hostname-attestations",
+    response_model=HostnameAttestationListResponse,
+    summary="List hostname-scope attestations for an engagement",
+)
+async def list_hostname_attestations(
+    engagement_id: UUID,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    service: HostnameAttestationService = Depends(get_hostname_attestation_service),
+) -> HostnameAttestationListResponse:
+    rows, total = await service.list(str(engagement_id), limit=limit, offset=offset)
+    return HostnameAttestationListResponse(
+        items=[HostnameAttestationRead.from_model(r) for r in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/{engagement_id}/hostname-attestations/{attestation_id}/revoke",
+    response_model=HostnameAttestationRead,
+    summary="Revoke a hostname-scope attestation (final)",
+)
+async def revoke_hostname_attestation(
+    engagement_id: UUID,
+    attestation_id: UUID,
+    service: HostnameAttestationService = Depends(get_hostname_attestation_service),
+) -> HostnameAttestationRead:
+    row = await service.revoke(str(engagement_id), str(attestation_id))
+    return HostnameAttestationRead.from_model(row)

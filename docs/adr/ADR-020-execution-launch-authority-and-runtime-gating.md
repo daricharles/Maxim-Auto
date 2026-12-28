@@ -1891,3 +1891,15 @@ The owner chose §24.3 option (b): sidecar adapters stay unsupported as `real`, 
 **What this does not do.** It does not make sidecar adapters launchable, and it is not evidence for any other control. Supporting a sidecar later (Shannon) reverses this flag in the change that adds the lifecycle, the network shape and the reaper witnesses for it.
 
 **Effect.** `C-SIDECAR` is `True`; the other 22 flags are `False`, so `real` stays denied. The controls-manifest hash changed; any deployed configuration that pins it must be regenerated in the lab session.
+
+## 26. Amendment (2026-12-28, HTTPS Model B hostname attestation; repo only, `real` still denied)
+
+Implements §7.7 Model B as owner-approved in §23 (decision 4). HTTPS to a hostname stays refused unless a valid attestation holds; Model A (TLS interception) is **not** built and stays refused (`tls_intercept_unavailable`).
+
+**Migration.** One new migration, `20261224_0028` (`20261224_0027` untouched). No existing column can hold a structured, expirable, revocable, per-engagement attestation, so one table is strictly needed: `hostname_scope_attestations` (pinned IPv4, hostname list, evidence, attested-by, validity window, content hash, revocation). Triggers freeze every claim column, make the single revocation final, and forbid delete; downgrade is refused while rows exist.
+
+**Evaluator.** `app.domain.hostname_attestation.attestation_reasons` is pure and deny-by-default. It checks engagement, evidence, revocation, window (end exclusive), pinned IP coverage, every requested hostname, and (at the fence) that the content hash equals the one bound at prelaunch (`attestation_changed`). It runs in `build_real_request` (prelaunch) and again in `assess_real_fence`, each time against a fresh database read; a failed read is a denial. Only the newest attestation for an engagement and IP is considered, so a revoked newest row is never bypassed by an older one.
+
+**Surface.** `POST/GET /engagements/{id}/hostname-attestations` and `POST .../{attestation_id}/revoke`; audit events record ids and hashes, never the evidence text. Reports carry `hostname_scope_basis` per execution and, for the attested basis, the standing wording "HTTPS hostname scope is not technically enforced; IP scope only".
+
+**Open owner decision.** `C-HTTPS-SCOPE` stays `False`. Whether Model B with Model A refused satisfies it (as §25 did for `C-SIDECAR`), or Model A must be built first, is for the owner at the flag-flip step.

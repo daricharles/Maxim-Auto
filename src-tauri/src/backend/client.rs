@@ -22,16 +22,19 @@ use crate::backend::control::{BackendStopStatus, SessionCredentials, SharedSessi
 use crate::backend::engagements::{
     validate_authorization_list_payload, validate_authorization_payload,
     validate_engagement_list_payload, validate_engagement_payload,
+    validate_hostname_attestation_list_payload, validate_hostname_attestation_payload,
     validate_policy_decision_payload, validate_policy_settings_payload,
     validate_scope_exclusion_list_payload, validate_target_list_payload, validate_target_payload,
     BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
     BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
     BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementPolicySettingsPayload,
     BackendEngagementPolicySettingsUpdatePayload, BackendEngagementUpdatePayload,
-    BackendPolicyDecisionPayload, BackendPolicyEvaluationRequestPayload,
-    BackendScopeExclusionListPayload, BackendTargetCreatePayload, BackendTargetListPayload,
-    BackendTargetPayload, BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery,
-    ValidatedUuid, MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+    BackendHostnameAttestationCreatePayload, BackendHostnameAttestationListPayload,
+    BackendHostnameAttestationPayload, BackendPolicyDecisionPayload,
+    BackendPolicyEvaluationRequestPayload, BackendScopeExclusionListPayload,
+    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
+    BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery, ValidatedUuid,
+    MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
 };
 use crate::backend::environments::{
     BackendLLMHealthCheckPayload, BackendLLMProviderCreatePayload, BackendLLMProviderListPayload,
@@ -148,6 +151,13 @@ enum BackendEndpoint {
     EngagementAuthorizationById {
         engagement_id: ValidatedUuid,
         authorization_id: ValidatedUuid,
+    },
+    EngagementHostnameAttestations {
+        engagement_id: ValidatedUuid,
+    },
+    EngagementHostnameAttestationRevoke {
+        engagement_id: ValidatedUuid,
+        attestation_id: ValidatedUuid,
     },
     EngagementAssessments {
         engagement_id: ValidatedUuid,
@@ -297,6 +307,15 @@ impl BackendEndpoint {
             } => Cow::Owned(format!(
                 "/api/v1/engagements/{engagement_id}/authorizations/{authorization_id}"
             )),
+            Self::EngagementHostnameAttestations { engagement_id } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/hostname-attestations"
+            )),
+            Self::EngagementHostnameAttestationRevoke {
+                engagement_id,
+                attestation_id,
+            } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/hostname-attestations/{attestation_id}/revoke"
+            )),
             Self::EngagementAssessments { engagement_id } => {
                 Cow::Owned(format!("/api/v1/engagements/{engagement_id}/assessments"))
             }
@@ -419,6 +438,12 @@ impl BackendEndpoint {
             Self::EngagementAuthorizationById { .. } => {
                 "/api/v1/engagements/{engagement_id}/authorizations/{authorization_id}"
             }
+            Self::EngagementHostnameAttestations { .. } => {
+                "/api/v1/engagements/{engagement_id}/hostname-attestations"
+            }
+            Self::EngagementHostnameAttestationRevoke { .. } => {
+                "/api/v1/engagements/{engagement_id}/hostname-attestations/{attestation_id}/revoke"
+            }
             Self::EngagementAssessments { .. } => "/api/v1/engagements/{engagement_id}/assessments",
             Self::AssessmentById { .. } => "/api/v1/assessments/{assessment_id}",
             Self::AssessmentCancel { .. } => "/api/v1/assessments/{assessment_id}/cancel",
@@ -476,6 +501,8 @@ impl BackendEndpoint {
             | Self::EngagementTargetById { .. }
             | Self::EngagementAuthorizations { .. }
             | Self::EngagementAuthorizationById { .. }
+            | Self::EngagementHostnameAttestations { .. }
+            | Self::EngagementHostnameAttestationRevoke { .. }
             | Self::EngagementAssessments { .. }
             | Self::AssessmentCancel { .. }
             | Self::AssessmentExecutions { .. }
@@ -527,6 +554,7 @@ impl BackendEndpoint {
             Self::Engagements
             | Self::EngagementTargets { .. }
             | Self::EngagementAuthorizations { .. }
+            | Self::EngagementHostnameAttestations { .. }
             | Self::EngagementAssessments { .. }
             | Self::ExecutionFindings { .. }
             | Self::ExecutionEvidence { .. }
@@ -1238,6 +1266,54 @@ impl BackendApiClient {
             .execute_json_mutation(Method::PATCH, &endpoint, payload, 200)
             .await?;
         validate_authorization_payload(resp, &expected_eng)
+    }
+
+    /// Record an HTTPS hostname-scope attestation via `POST .../hostname-attestations` (ADR-020 section 26).
+    pub async fn create_hostname_attestation(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendHostnameAttestationCreatePayload,
+    ) -> Result<BackendHostnameAttestationPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementHostnameAttestations { engagement_id };
+        let resp: BackendHostnameAttestationPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, payload, 201)
+            .await?;
+        validate_hostname_attestation_payload(resp, &expected_eng)
+    }
+
+    /// List hostname-scope attestations via `GET .../hostname-attestations`.
+    pub async fn list_hostname_attestations(
+        &self,
+        engagement_id: ValidatedUuid,
+        query: PaginationQuery,
+    ) -> Result<BackendHostnameAttestationListPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let query_pairs = [
+            ("limit", query.limit.to_string()),
+            ("offset", query.offset.to_string()),
+        ];
+        let endpoint = BackendEndpoint::EngagementHostnameAttestations { engagement_id };
+        let resp: BackendHostnameAttestationListPayload =
+            self.execute_get_with_query(&endpoint, &query_pairs).await?;
+        validate_hostname_attestation_list_payload(resp, &expected_eng)
+    }
+
+    /// Revoke (finally) a hostname-scope attestation via `POST .../{attestation_id}/revoke`.
+    pub async fn revoke_hostname_attestation(
+        &self,
+        engagement_id: ValidatedUuid,
+        attestation_id: ValidatedUuid,
+    ) -> Result<BackendHostnameAttestationPayload, BackendClientError> {
+        let expected_eng = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementHostnameAttestationRevoke {
+            engagement_id,
+            attestation_id,
+        };
+        let resp: BackendHostnameAttestationPayload = self
+            .execute_json_mutation(Method::POST, &endpoint, &serde_json::json!({}), 200)
+            .await?;
+        validate_hostname_attestation_payload(resp, &expected_eng)
     }
 
     /// Retrieve engagement policy settings via authenticated `GET /api/v1/engagements/{engagement_id}/policy-settings`.

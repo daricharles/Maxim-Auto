@@ -428,7 +428,8 @@ def test_launch_reads_the_lab_flag_and_host_class_for_each_pass() -> None:
 
     for flag in (True, False, None):
         svc, flags, host = make(flag)
-        assert run(svc.launch(None, engagement_id="eng-1", base_facts=lambda b: "base")) == "ran"  # type: ignore[arg-type,arg-type,return-value]
+        plain = SimpleNamespace(ctx=SimpleNamespace(hostname_scope_basis=None, egress=None))
+        assert run(svc.launch(plain, engagement_id="eng-1", base_facts=lambda b: "base")) == "ran"  # type: ignore[arg-type,arg-type,return-value]
         facts = run(captured[-1]("bundle", "receipt", ("ev",)))
         assert flags.asked == ["eng-1"] and host.n == 1
         assert facts.engagement_lab_flag is flag and facts.host.digest == "d" * 64

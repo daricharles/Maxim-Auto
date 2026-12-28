@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -37,6 +38,11 @@ from app.creation_broker.records import ProvisionRequest as BrokerRequest
 from app.creation_broker.signing import RecordSigner, SignedRecord
 from app.domain.execution_adapters import AdapterCapabilities
 from app.domain.execution_classification import ExecutionClass, RecordedNetworkMode
+from app.domain.hostname_attestation import (
+    AttestationExpectation,
+    AttestationFact,
+    attestation_reasons,
+)
 from app.domain.launch_decision import (
     MIN_REAL_RUNTIME_NS,
     HostnameScopeBasis,
@@ -138,6 +144,11 @@ class RealLaunchContext:
         None  # ``internal_only`` only: reach the pinned target via the proxy
     )
     llm: LlmGrant | None = None  # an adapter that declares ``requires_llm_broker`` needs one
+    # HTTPS to a hostname target (ADR-020 §7.7): refused unless Model B's attestation holds.
+    https: bool = False
+    hostnames: tuple[str, ...] = ()  # the hostnames the target is reached by
+    attestation: AttestationFact | None = None  # read now by the caller, never by a tool
+    now_wall: datetime | None = None  # UTC wall clock for the attestation window
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,10 +194,35 @@ def _check_inputs(ctx: RealLaunchContext) -> None:
         raise RealRequestDenied("no_time")
 
 
+def _check_hostname_scope(ctx: RealLaunchContext) -> None:
+    """HTTPS to a hostname needs Model B's attestation; Model A (TLS interception) is not built."""
+    basis = ctx.hostname_scope_basis
+    if basis is HostnameScopeBasis.TLS_INTERCEPT:
+        raise RealRequestDenied("tls_intercept_unavailable")
+    if basis is not HostnameScopeBasis.ATTESTED_DEDICATED_IP:
+        if ctx.https and ctx.hostnames:
+            raise RealRequestDenied("https_hostname_enforcement_unavailable")
+        if ctx.attestation is not None:
+            raise RealRequestDenied("attestation_not_required")
+        return
+    if not (ctx.https and ctx.hostnames) or ctx.egress is None:
+        raise RealRequestDenied("attestation_not_applicable")
+    if ctx.now_wall is None:
+        raise RealRequestDenied("attestation_clock_missing")
+    reasons = attestation_reasons(
+        ctx.attestation,
+        AttestationExpectation(ctx.engagement_id, (ctx.egress.ip,), ctx.hostnames),
+        now=ctx.now_wall,
+    )
+    if reasons:
+        raise RealRequestDenied(reasons[0])
+
+
 def build_real_request(adapter: AdapterCapabilities, ctx: RealLaunchContext) -> RealRequestBundle:
     """Builds both views, or raises ``RealRequestDenied``. Never touches Docker or the host."""
     _check_capabilities(adapter, ctx)
     _check_inputs(ctx)
+    _check_hostname_scope(ctx)
 
     limits = adapter.resource_limits
     network_mode = adapter.network_mode.value

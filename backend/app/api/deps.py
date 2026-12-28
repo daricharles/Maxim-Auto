@@ -24,6 +24,9 @@ from app.repositories.finding_repository import (
     SQLAlchemyEvidenceRepository,
     SQLAlchemyFindingRepository,
 )
+from app.repositories.hostname_attestation_repository import (
+    SQLAlchemyHostnameAttestationRepository,
+)
 from app.repositories.policy_snapshot_repository import SQLAlchemyPolicySnapshotRepository
 from app.repositories.preferences_repository import SQLAlchemyPreferencesRepository
 from app.repositories.run_repository import SQLAlchemyAssessmentRunRepository
@@ -43,6 +46,7 @@ from app.services.engagement_policy.service import EngagementPolicyService
 from app.services.engagement_service import EngagementService
 from app.services.environment_manager.service import EnvironmentPreparationService
 from app.services.execution_service import ExecutionService
+from app.services.hostname_attestation_service import HostnameAttestationService
 from app.services.llm_manager.provider_service import LLMProviderService
 from app.services.llm_manager.secret_store import OSKeyringSecretStore, SecretStore
 from app.services.llm_manager.tool_broker import ToolLLMBroker
@@ -125,6 +129,17 @@ def get_authorization_service(
     engagement_repo = SQLAlchemyEngagementRepository(session)
     audit_service = AuditService(SQLAlchemyAuditRepository(session))
     return AuthorizationService(auth_repo, engagement_repo, audit_service=audit_service)
+
+
+def get_hostname_attestation_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> HostnameAttestationService:
+    """Provide a HostnameAttestationService bound to the current request session."""
+    return HostnameAttestationService(
+        SQLAlchemyHostnameAttestationRepository(session),
+        SQLAlchemyEngagementRepository(session),
+        AuditService(SQLAlchemyAuditRepository(session)),
+    )
 
 
 def get_scope_exclusion_service(

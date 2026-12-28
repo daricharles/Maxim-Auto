@@ -22,6 +22,7 @@ from app.db.models.environment import (
 )
 from app.db.models.execution import AssessmentExecutionModel
 from app.db.models.finding import ExecutionEvidenceModel, ExecutionFindingModel
+from app.db.models.hostname_attestation import HostnameScopeAttestationModel
 from app.db.models.launch_decision import (
     ExecutionLaunchArtifactModel,
     ExecutionLaunchDecisionModel,
@@ -48,6 +49,7 @@ __all__ = [
     "ExecutionFindingModel",
     "ExecutionLaunchArtifactModel",
     "ExecutionLaunchDecisionModel",
+    "HostnameScopeAttestationModel",
     "LLMProviderModel",
     "PolicySnapshotModel",
     "ReaperAttestationProjectionModel",

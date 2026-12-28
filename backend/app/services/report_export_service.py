@@ -58,6 +58,22 @@ async def lookup_llm_providers(
     }
 
 
+async def lookup_hostname_scope_basis(
+    session: AsyncSession, execution_ids: Sequence[str]
+) -> dict[str, str]:
+    """The recorded hostname-scope basis of each execution that has a launch decision."""
+    from app.db.models.launch_decision import ExecutionLaunchDecisionModel as Decision
+
+    if not execution_ids:
+        return {}
+    rows = await session.execute(
+        select(Decision.execution_id, Decision.hostname_scope_basis).where(
+            Decision.execution_id.in_(list(execution_ids))
+        )
+    )
+    return {execution_id: basis for execution_id, basis in rows}
+
+
 class ReportWriteError(AppError):
     status_code = 500
     code = "report_write_failed"

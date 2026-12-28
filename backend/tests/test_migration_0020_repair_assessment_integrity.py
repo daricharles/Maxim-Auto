@@ -20,7 +20,7 @@ from tests.test_scanning_engine import BASE_NOW, _alembic_config, _FakeDNSClient
 REV_0018 = "20261220_0018"
 REV_0019 = "20261223_0019"
 REV_0020 = "20261224_0020"
-REV_0021 = "20261224_0027"  # current head (name kept from Stage 1)
+REV_0021 = "20261224_0028"  # current head (name kept from Stage 1)
 
 EXPECTED_TRIGGERS = {
     "trg_assessments_no_deleted_insert",
@@ -127,6 +127,7 @@ def _revert_to_0019_state(db_path: Path) -> None:
             "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_launch_%'"
         ).fetchall():
             conn.execute(f"DROP TRIGGER {name}")
+        conn.execute("DROP TABLE IF EXISTS hostname_scope_attestations")  # 0028 (triggers go too)
         conn.execute("DROP TABLE IF EXISTS reaper_attestation_projections")
         conn.execute("DROP TABLE IF EXISTS reaper_ledger_checkpoints")  # 0027 (its triggers go too)
         conn.execute("DROP TABLE IF EXISTS report_settings")

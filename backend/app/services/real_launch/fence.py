@@ -17,12 +17,19 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from app.creation_broker.host_class import HostClass, lab_gate
 from app.creation_broker.receipt import ReceiptError, verify_receipt
 from app.creation_broker.signing import RecordVerifier, SignedRecord
+from app.domain.hostname_attestation import (
+    AttestationExpectation,
+    AttestationFact,
+    attestation_reasons,
+)
 from app.domain.launch_decision import (
     FenceFacts,
+    HostnameScopeBasis,
     evaluate_fence,
     narrow_authority,
 )
@@ -49,6 +56,10 @@ class RealFenceFacts:
     now_ms: int | None = None
     host: HostClass | None = None
     engagement_lab_flag: bool | None = None  # owner-set; None (unset/unreadable) denies
+    # Model B (ADR-020 §7.7): re-read at the fence; the prelaunch hash lives in the expectation.
+    attestation: AttestationFact | None = None
+    attestation_expect: AttestationExpectation | None = None
+    now_wall: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +105,19 @@ def assess_real_fence(facts: RealFenceFacts, *, readiness: Verdict) -> RealFence
         real_reasons.extend(gate.reasons)
         if gate.allowed:
             host_binding = HostBinding(facts.host.boundary, facts.host.digest, True)
+    if (
+        facts.bundle is not None
+        and facts.bundle.backend_request.hostname_scope_basis
+        is HostnameScopeBasis.ATTESTED_DEDICATED_IP
+    ):
+        if facts.attestation_expect is None or facts.now_wall is None:
+            real_reasons.append("attestation_facts_missing")
+        elif facts.attestation_expect.bound_hash is None:
+            real_reasons.append("attestation_not_bound_at_prelaunch")
+        else:
+            real_reasons.extend(
+                attestation_reasons(facts.attestation, facts.attestation_expect, now=facts.now_wall)
+            )
     prior = facts.base.prelaunch
     required = (
         facts.bundle,

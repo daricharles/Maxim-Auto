@@ -233,6 +233,55 @@ export interface UpdateAuthorizationRequest {
 }
 
 // ---------------------------------------------------------------------------
+// HTTPS hostname-scope attestations (ADR-020 section 26, Model B)
+// ---------------------------------------------------------------------------
+
+/** The owner's attestation that a pinned IPv4 serves only the listed hostnames. */
+export interface HostnameAttestationDto {
+  id: string;
+  engagementId: string;
+  pinnedIp: string;
+  hostnames: string[];
+  evidence: string;
+  attestedBy: string;
+  validFrom: string;
+  validUntil: string;
+  contentHash: string;
+  revokedAt: string | null;
+  createdAt: string;
+  /** Standing wording; shown wherever the attestation is shown. */
+  notice: string;
+}
+
+export interface HostnameAttestationListResponse {
+  items: HostnameAttestationDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface CreateHostnameAttestationRequest {
+  engagementId: string;
+  pinnedIp: string;
+  hostnames: string[];
+  evidence: string;
+  attestedBy: string;
+  validFrom?: string | null;
+  validUntil: string;
+}
+
+export interface ListHostnameAttestationsRequest {
+  engagementId: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface RevokeHostnameAttestationRequest {
+  engagementId: string;
+  attestationId: string;
+}
+
+// ---------------------------------------------------------------------------
 // Assessments (Phase 3C.3)
 // ---------------------------------------------------------------------------
 

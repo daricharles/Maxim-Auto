@@ -11,6 +11,7 @@ import {
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AuthorizationsSection } from '../components/engagements/AuthorizationsSection';
+import { HostnameAttestationsSection } from '../components/engagements/HostnameAttestationsSection';
 import {
   CreateEngagementDialog,
   EditEngagementDialog,
@@ -604,6 +605,8 @@ function EngagementDetailView({ engagementId, client, nowMs }: EngagementDetailV
             onCreateAuthorization={createAuthorization}
             onUpdateAuthorization={updateAuthorization}
           />
+
+          <HostnameAttestationsSection engagementId={engagement.id} nowMs={nowMs} />
 
           {editOpen ? (
             <EditEngagementDialog

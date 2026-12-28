@@ -524,6 +524,145 @@ pub struct BackendAuthorizationListPayload {
     pub offset: u32,
 }
 
+pub const MAX_ATTESTATION_EVIDENCE_LEN: usize = 4000;
+pub const MAX_ATTESTATION_HOSTNAMES: usize = 16;
+
+/// Request to attest that a pinned IPv4 serves only the listed hostnames (ADR-020 section 26).
+/// The backend re-validates every field; this is the first, cheap bound.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendHostnameAttestationCreatePayload {
+    pub pinned_ip: String,
+    pub hostnames: Vec<String>,
+    pub evidence: String,
+    pub attested_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<String>,
+    pub valid_until: String,
+}
+
+impl BackendHostnameAttestationCreatePayload {
+    pub fn validate(
+        pinned_ip: String,
+        hostnames: Vec<String>,
+        evidence: String,
+        attested_by: String,
+        valid_from: Option<String>,
+        valid_until: String,
+    ) -> Result<Self, BackendClientError> {
+        let ip = pinned_ip.trim();
+        if ip.is_empty() || ip.len() > 15 {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        if hostnames.is_empty() || hostnames.len() > MAX_ATTESTATION_HOSTNAMES {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        let mut cleaned = Vec::with_capacity(hostnames.len());
+        for name in &hostnames {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || trimmed.len() > 253 {
+                return Err(BackendClientError::InvalidRequest);
+            }
+            cleaned.push(trimmed.to_string());
+        }
+        let evidence = evidence.trim();
+        if evidence.is_empty() || evidence.chars().count() > MAX_ATTESTATION_EVIDENCE_LEN {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        let by = attested_by.trim();
+        if by.is_empty() || by.chars().count() > 256 {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        validate_opt_timestamp(valid_from.as_deref())?;
+        validate_opt_timestamp(Some(valid_until.as_str()))?;
+        Ok(Self {
+            pinned_ip: ip.to_string(),
+            hostnames: cleaned,
+            evidence: evidence.to_string(),
+            attested_by: by.to_string(),
+            valid_from,
+            valid_until,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendHostnameAttestationPayload {
+    pub id: String,
+    pub engagement_id: String,
+    pub pinned_ip: String,
+    pub hostnames: Vec<String>,
+    pub evidence: String,
+    pub attested_by: String,
+    pub valid_from: String,
+    pub valid_until: String,
+    pub content_hash: String,
+    pub revoked_at: Option<String>,
+    pub created_at: String,
+    pub notice: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendHostnameAttestationListPayload {
+    pub items: Vec<BackendHostnameAttestationPayload>,
+    pub total: u64,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+fn check_hostname_attestation(
+    item: &BackendHostnameAttestationPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<(), BackendClientError> {
+    validate_uuid_field(&item.id, "id")?;
+    validate_uuid_field(&item.engagement_id, "engagement_id")?;
+    if !item
+        .engagement_id
+        .eq_ignore_ascii_case(expected_engagement_id.as_str())
+    {
+        return Err(BackendClientError::InvalidResponse(
+            "attestation engagement_id did not match requested engagement".to_string(),
+        ));
+    }
+    validate_non_empty(&item.pinned_ip, "pinned_ip")?;
+    validate_non_empty(&item.content_hash, "content_hash")?;
+    validate_non_empty(&item.valid_from, "valid_from")?;
+    validate_non_empty(&item.valid_until, "valid_until")?;
+    validate_non_empty(&item.created_at, "created_at")?;
+    if item.hostnames.is_empty() {
+        return Err(BackendClientError::InvalidResponse(
+            "attestation without hostnames".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_hostname_attestation_payload(
+    payload: BackendHostnameAttestationPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendHostnameAttestationPayload, BackendClientError> {
+    check_hostname_attestation(&payload, expected_engagement_id)?;
+    Ok(payload)
+}
+
+pub fn validate_hostname_attestation_list_payload(
+    payload: BackendHostnameAttestationListPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendHostnameAttestationListPayload, BackendClientError> {
+    validate_list_bounds(
+        payload.items.len(),
+        payload.total,
+        payload.limit,
+        payload.offset,
+        "hostname attestations",
+    )?;
+    for item in &payload.items {
+        check_hostname_attestation(item, expected_engagement_id)?;
+    }
+    Ok(payload)
+}
+
 // ---------------------------------------------------------------------------
 // Response Invariant Validation
 // ---------------------------------------------------------------------------
@@ -932,4 +1071,76 @@ pub fn validate_policy_decision_payload(
     validate_non_empty(&payload.evaluated_at, "evaluated_at")?;
     validate_non_empty(&payload.policy_version, "policy_version")?;
     Ok(payload)
+}
+
+#[cfg(test)]
+mod hostname_attestation_tests {
+    use super::*;
+
+    const ENG: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn payload(engagement_id: &str) -> BackendHostnameAttestationPayload {
+        BackendHostnameAttestationPayload {
+            id: "33333333-4444-4555-8666-777777777777".to_string(),
+            engagement_id: engagement_id.to_string(),
+            pinned_ip: "10.0.0.5".to_string(),
+            hostnames: vec!["app.lab.test".to_string()],
+            evidence: "ticket".to_string(),
+            attested_by: "owner".to_string(),
+            valid_from: "2026-12-28T00:00:00Z".to_string(),
+            valid_until: "2026-12-29T00:00:00Z".to_string(),
+            content_hash: "c".repeat(64),
+            revoked_at: None,
+            created_at: "2026-12-28T00:00:00Z".to_string(),
+            notice: "HTTPS hostname scope is not technically enforced; IP scope only".to_string(),
+        }
+    }
+
+    fn create(
+        ip: &str,
+        names: &[&str],
+        evidence: &str,
+        by: &str,
+    ) -> Result<BackendHostnameAttestationCreatePayload, BackendClientError> {
+        BackendHostnameAttestationCreatePayload::validate(
+            ip.to_string(),
+            names.iter().map(|n| (*n).to_string()).collect(),
+            evidence.to_string(),
+            by.to_string(),
+            None,
+            "2026-12-30T00:00:00Z".to_string(),
+        )
+    }
+
+    #[test]
+    fn a_complete_request_is_accepted_and_trimmed() {
+        let ok = create(" 10.0.0.5 ", &[" app.lab.test "], " ticket ", " owner ").expect("valid");
+        assert_eq!(ok.pinned_ip, "10.0.0.5");
+        assert_eq!(ok.hostnames, vec!["app.lab.test".to_string()]);
+        assert_eq!(ok.evidence, "ticket");
+    }
+
+    #[test]
+    fn incomplete_or_oversized_requests_are_refused_before_sending() {
+        assert!(create("", &["a.test"], "e", "o").is_err());
+        assert!(create("10.0.0.5", &[], "e", "o").is_err());
+        assert!(create("10.0.0.5", &["  "], "e", "o").is_err());
+        assert!(create("10.0.0.5", &["a.test"], "   ", "o").is_err());
+        assert!(create("10.0.0.5", &["a.test"], "e", "  ").is_err());
+        let evidence = "x".repeat(MAX_ATTESTATION_EVIDENCE_LEN + 1);
+        assert!(create("10.0.0.5", &["a.test"], &evidence, "o").is_err());
+        let many: Vec<&str> = vec!["a.test"; MAX_ATTESTATION_HOSTNAMES + 1];
+        assert!(create("10.0.0.5", &many, "e", "o").is_err());
+    }
+
+    #[test]
+    fn a_response_for_another_engagement_is_rejected() {
+        let expected = ValidatedUuid::parse(ENG).expect("uuid");
+        assert!(validate_hostname_attestation_payload(payload(ENG), &expected).is_ok());
+        let other = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        assert!(validate_hostname_attestation_payload(payload(other), &expected).is_err());
+        let mut empty = payload(ENG);
+        empty.hostnames.clear();
+        assert!(validate_hostname_attestation_payload(empty, &expected).is_err());
+    }
 }
