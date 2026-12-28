@@ -102,6 +102,8 @@ _WIRING_ALLOWED = {
     "app.services.real_launch.config_file",
     "app.services.real_launch.factory",
     "app.services.real_launch.gateway",
+    "app.services.real_launch.handoff",
+    "app.services.real_launch.heartbeat",
     "app.services.real_launch.stop_port",
 }
 

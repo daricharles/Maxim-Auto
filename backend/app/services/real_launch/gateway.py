@@ -1,28 +1,33 @@
-"""The request-path gateway to the fenced real-launch service (ADR-020 §6).
+"""The request-path gateway to the fenced real-launch hand-off (ADR-020 §6).
 
-It is deliberately an *assessment-first, fail-closed* gateway and **not** a launch path. It
-returns a typed denial for everything it cannot prove, and never claims, fences or starts an
-execution:
+Everything this gateway can refuse *before* touching state it refuses, with a stable reason:
 
-* no configuration → ``real_launch_not_configured``;
-* an execution that is not a ``real`` row, or is not ``queued`` → ``execution_not_launchable``;
-* no adapter planner registered → ``real_adapter_planner_missing`` (the planner is the seam where
-  a reviewed tool adapter, e.g. the first Nuclei adapter, will build the launch context);
-* a plan that was produced → ``launch_handoff_not_built``: the claim → decision → fence →
-  ``pipeline.run`` hand-off is not built, so nothing is changed.
+* no configuration -> ``real_launch_not_configured``;
+* the reaper heartbeat is not healthy -> ``reaper_heartbeat_unhealthy``;
+* no execution, or not a ``queued`` ``real`` row -> ``execution_not_found`` /
+  ``execution_not_launchable``;
+* no worker to claim with -> ``real_launcher_unavailable``;
+* a runtime that is not rootless -> ``runtime_kind_unsupported``;
+* no adapter planner -> ``real_adapter_planner_missing`` (the seam where a reviewed tool adapter
+  names its image and entrypoint);
+* no run supervisor -> ``real_supervisor_missing`` (nothing is provisioned that nobody watches).
 
-Scope, authorization and the ``real`` controls are not decided here: ``accepted_classes`` stays
-empty in the reaper and every ``REAL_REQUIRED_CONTROLS`` flag stays ``False``.
+Only then does ``RealLaunchHandoff.run`` claim the execution. From there every denial is recorded
+and the execution ends ``failed``: while any ``REAL_REQUIRED_CONTROLS`` flag is ``False`` the
+recorded prelaunch decision denies ``real`` (``real_not_supported``, ``controls_unmet``) before any
+peer is contacted. Scope, authorization and the controls are never decided here, and
+``accepted_classes`` stays empty in the reaper.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
 from app.domain.execution_classification import ExecutionClass
 from app.domain.executions import ExecutionStatus
-from app.services.real_launch.factory import FencedLaunchService
+from app.services.real_launch.handoff import HandoffOutcome, RealLaunchHandoff
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,45 +41,43 @@ class ExecutionLookup(Protocol):
     async def __call__(self, execution_id: str) -> GatewayRecord | None: ...
 
 
-class RealLaunchPlanner(Protocol):
-    """Turns a launchable execution into a reviewed plan, or ``None`` when it has none."""
-
-    async def plan(self, record: GatewayRecord) -> object | None: ...
-
-
-class NoPlanner:
-    async def plan(self, record: GatewayRecord) -> object | None:
-        return None
-
-
 @dataclass(frozen=True, slots=True)
 class GatewayOutcome:
     execution_id: str
     launched: bool
     reason: str
+    reasons: tuple[str, ...] = ()
+    status: str | None = None  # set once the execution was claimed (it is then no longer queued)
+
+    @property
+    def touched(self) -> bool:
+        return self.status is not None
 
 
 class RealLaunchGateway:
     def __init__(
         self,
-        service: FencedLaunchService | None,
+        configured: bool,
         lookup: ExecutionLookup,
-        planner: RealLaunchPlanner | None = None,
+        *,
+        handoff: Callable[[], RealLaunchHandoff | None] = lambda: None,
+        heartbeat_healthy: Callable[[], bool] = lambda: False,
     ) -> None:
-        self._service = service
-        self._lookup = lookup
-        self._planner: RealLaunchPlanner = planner or NoPlanner()
+        self._configured, self._lookup = configured, lookup
+        self._handoff, self._healthy = handoff, heartbeat_healthy
 
     @property
     def configured(self) -> bool:
-        return self._service is not None
+        return self._configured
 
     async def launch(self, execution_id: str) -> GatewayOutcome:
         def deny(why: str) -> GatewayOutcome:
             return GatewayOutcome(execution_id, False, why)
 
-        if self._service is None:
+        if not self._configured:
             return deny("real_launch_not_configured")
+        if not self._healthy():
+            return deny("reaper_heartbeat_unhealthy")
         record = await self._lookup(execution_id)
         if record is None:
             return deny("execution_not_found")
@@ -82,6 +85,13 @@ class RealLaunchGateway:
             record.status is not ExecutionStatus.QUEUED
         ):
             return deny("execution_not_launchable")
-        if await self._planner.plan(record) is None:
-            return deny("real_adapter_planner_missing")
-        return deny("launch_handoff_not_built")
+        handoff = self._handoff()
+        if handoff is None:
+            return deny("real_launcher_unavailable")
+        plan, reason = await handoff.precheck(execution_id)
+        if plan is None:
+            return deny(reason)
+        outcome: HandoffOutcome = await handoff.run(execution_id, plan)
+        return GatewayOutcome(
+            execution_id, outcome.launched, outcome.reason, outcome.reasons, outcome.status
+        )

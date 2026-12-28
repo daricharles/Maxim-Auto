@@ -19,6 +19,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -78,15 +79,32 @@ from app.services.evidence_normalizer import (
 from app.services.evidence_store import LocalEvidenceStore
 from app.services.execution_service import ExecutionService
 from app.services.launch_fence import FenceResult, LaunchFenceService
-from app.services.launch_permission import LaunchPermissionService, deployment_fingerprint
+from app.services.launch_permission import (
+    LaunchDecisionResult,
+    LaunchPermissionService,
+    deployment_fingerprint,
+)
 from app.services.launch_permit import PermitError, process_permit_authority
 from app.services.llm_manager.tool_broker import ToolLLMBroker
-from app.services.prelaunch_authorization import PrelaunchAuthorizationGate
+from app.services.prelaunch_authorization import (
+    PrelaunchAuthorizationGate,
+    PrelaunchAuthorizationResult,
+)
 from app.services.run_service import AssessmentRunService
 
 logger = logging.getLogger(__name__)
 
 LEGACY_CANCELLATION_REASON = "legacy_unclassified_execution"
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizedLaunch:
+    """What the shared prelaunch steps established for one execution."""
+
+    prelaunch: PrelaunchAuthorizationResult
+    target_value: str  # the authorized target (never None here)
+    deadline: float  # suspend-aware authority deadline (boot seconds)
+    decision: LaunchDecisionResult
 
 
 class LocalExecutionWorker:
@@ -572,8 +590,16 @@ class LocalExecutionWorker:
                 except TimeoutError:
                     continue
 
-    def _queued_for_this_runtime(self) -> Select[str]:
-        """Oldest-first queued work frozen to the selected kind; NULL (legacy) is rootful."""
+    def _queued_for_this_runtime(
+        self,
+        classes: frozenset[ExecutionClass] = ELIGIBLE_EXECUTION_CLASSES,
+        only_id: str | None = None,
+    ) -> Select[str]:
+        """Oldest-first queued work frozen to the selected kind; NULL (legacy) is rootful.
+
+        ``classes`` and ``only_id`` narrow the selection for a launch that names one execution
+        (the real hand-off); the default is the worker loop's own selection, unchanged.
+        """
         kind = AssessmentExecutionModel.runtime_kind == self._runtime_kind.value
         if self._runtime_kind is RuntimeKind.ROOTFUL:
             kind = or_(kind, AssessmentExecutionModel.runtime_kind.is_(None))
@@ -591,9 +617,8 @@ class LocalExecutionWorker:
                 AssessmentExecutionModel.status == ExecutionStatus.QUEUED.value,
                 # ADR-020 stage 3: only an eligible recorded class is ever claimed. Legacy
                 # `unclassified` and `real` rows stay QUEUED (the class is immutable).
-                AssessmentExecutionModel.execution_class.in_(
-                    sorted(c.value for c in ELIGIBLE_EXECUTION_CLASSES)
-                ),
+                AssessmentExecutionModel.execution_class.in_(sorted(c.value for c in classes)),
+                *([AssessmentExecutionModel.id == only_id] if only_id is not None else []),
                 AssessmentModel.deleted_at.is_(None),
                 or_(
                     AssessmentExecutionModel.run_id.is_(None),
@@ -612,14 +637,18 @@ class LocalExecutionWorker:
             .limit(1)
         )
 
-    async def _claimable_daemon(self) -> str | None:
+    async def _claimable_daemon(
+        self,
+        classes: frozenset[ExecutionClass] = ELIGIBLE_EXECUTION_CLASSES,
+        only_id: str | None = None,
+    ) -> str | None:
         """Engine ID to claim with, when matching work is queued and the daemon answers.
 
         Otherwise the work stays QUEUED: it is never failed for a daemon outage and
         never sent to another daemon. The daemon is only probed when work is waiting.
         """
         async with self._db_manager.session_factory() as session:
-            queued = await session.scalar(self._queued_for_this_runtime())
+            queued = await session.scalar(self._queued_for_this_runtime(classes, only_id))
         if queued is None:
             return None
         try:
@@ -636,9 +665,14 @@ class LocalExecutionWorker:
         self._daemon_down = False
         return daemon_id
 
-    async def claim_next_queued(self) -> AssessmentExecutionRecord | None:
+    async def claim_next_queued(
+        self,
+        *,
+        classes: frozenset[ExecutionClass] = ELIGIBLE_EXECUTION_CLASSES,
+        only_id: str | None = None,
+    ) -> AssessmentExecutionRecord | None:
         """Atomically claim the oldest QUEUED execution (`QUEUED -> PREPARING`)."""
-        daemon_id = await self._claimable_daemon()
+        daemon_id = await self._claimable_daemon(classes, only_id)
         if daemon_id is None:
             return None
         async with self._db_manager.session_factory() as session:
@@ -649,7 +683,7 @@ class LocalExecutionWorker:
                     await session.rollback()
                     return None
                 # NULL identity means the row predates it; nothing exists for it yet.
-                stmt = self._queued_for_this_runtime().where(
+                stmt = self._queued_for_this_runtime(classes, only_id).where(
                     or_(
                         AssessmentExecutionModel.daemon_id.is_(None),
                         AssessmentExecutionModel.daemon_id == daemon_id,
@@ -785,77 +819,12 @@ class LocalExecutionWorker:
                 event_type="execution.failed",
             )
 
-        # Step 2: Mandatory fresh prelaunch authorization gate (never trusts cached checkpoints)
-        async with self._db_manager.session_factory() as session:
-            cp_svc = self._build_checkpoint_service(session)
-            gate = PrelaunchAuthorizationGate(
-                execution_repository=SQLAlchemyExecutionRepository(session),
-                assessment_repository=SQLAlchemyAssessmentRepository(session),
-                target_repository=SQLAlchemyTargetRepository(session),
-                checkpoint_service=cp_svc,
-                now_fn=self._now_fn,
-            )
-            prelaunch = await gate.verify_before_launch(
-                execution_id,
-                actor=self._worker_id,
-                source="execution_worker",
-            )
-
-        if not prelaunch.authorized or prelaunch.target_value is None:
-            return await self._fail_execution(
-                execution_id=execution_id,
-                expected_status=ExecutionStatus.PREPARING,
-                reason=prelaunch.explanation,
-                cleanup_status=CleanupStatus.NOT_STARTED,
-                event_type="execution.prelaunch_denied",
-                reason_codes=[c.value for c in prelaunch.reason_codes],
-            )
-
-        # Authority is converted to a suspend-aware deadline once, here, at launch.
-        async with self._db_manager.session_factory() as session:
-            authority = await self._authority.for_engagement(
-                session, execution.engagement_id, wall=self._now_fn().astimezone(UTC)
-            )
-        if authority.deadline is None:
-            return await self._fail_execution(
-                execution_id=execution_id,
-                expected_status=ExecutionStatus.PREPARING,
-                reason=f"Launch refused: {authority.reason}.",
-                cleanup_status=CleanupStatus.NOT_STARTED,
-                event_type="execution.prelaunch_denied",
-            )
-        deadline = authority.deadline
-
-        # ADR-020 stage 4 (prelaunch): one append-only decision, recorded before anything
-        # starts. A denial, or any failure to record, fails the execution. This verdict is
-        # not permission to start by itself; the fence stage adds that later.
-        async with self._db_manager.session_factory() as session:
-            decision = await LaunchPermissionService(
-                session,
-                adapter_registry=self._adapter_registry,
-                now_boot_fn=self._authority.now,
-                now_fn=self._now_fn,
-            ).decide_prelaunch(
-                execution_id=execution.id,
-                policy_snapshot_id=(
-                    prelaunch.checkpoint_result.snapshot_id
-                    if prelaunch.checkpoint_result is not None
-                    else None
-                ),
-                checkpoint_allowed=prelaunch.authorized,
-                authority_deadline_boot_s=deadline,
-                actor=self._worker_id,
-                source="execution_worker",
-            )
-        if not decision.allowed:
-            return await self._fail_execution(
-                execution_id=execution_id,
-                expected_status=ExecutionStatus.PREPARING,
-                reason="Launch denied: " + ", ".join(decision.evaluation.reason_codes),
-                cleanup_status=CleanupStatus.NOT_STARTED,
-                event_type="execution.failed",
-                reason_codes=list(decision.evaluation.reason_codes),
-            )
+        # Steps 2-3: fresh prelaunch gate, authority deadline and the recorded prelaunch decision
+        # (shared with the real hand-off; any denial has already failed the execution).
+        authorized = await self.authorize_launch(execution)
+        if isinstance(authorized, AssessmentExecutionRecord):
+            return authorized
+        deadline, target_value = authorized.deadline, authorized.target_value
         revoked_authority: list[str] = []
 
         # Step 3: the final launch fence (ADR-020): live authorization is repeated in full and
@@ -883,7 +852,7 @@ class LocalExecutionWorker:
         # Step 4: Execute inside isolated Docker container (NO open SQLite transaction!)
         env_vars = adapter.build_container_env(
             validated_config=validated_config,
-            target_value=prelaunch.target_value,
+            target_value=target_value,
             execution_id=execution.id,
         )
         try:
@@ -1012,7 +981,7 @@ class LocalExecutionWorker:
             parsed: ParsedScannerOutput = adapter.parse_output(
                 stdout=run_result.stdout,
                 stderr=run_result.stderr,
-                target_value=prelaunch.target_value,
+                target_value=target_value,
             )
         except Exception as exc:
             return await self._fail_execution(
@@ -1031,6 +1000,161 @@ class LocalExecutionWorker:
             stdout=run_result.stdout,
             stderr=run_result.stderr,
         )
+
+    async def authorize_launch(
+        self, execution: AssessmentExecutionRecord
+    ) -> AuthorizedLaunch | AssessmentExecutionRecord:
+        """Prelaunch gate, authority deadline and the recorded prelaunch decision.
+
+        Returns the authorization, or the execution after it was failed (denied or not
+        authorized). This is the one implementation both the simulation worker and the real
+        hand-off use; it decides nothing new and widens nothing.
+        """
+        execution_id = execution.id
+        # Step 2: Mandatory fresh prelaunch authorization gate (never trusts cached checkpoints)
+        async with self._db_manager.session_factory() as session:
+            cp_svc = self._build_checkpoint_service(session)
+            gate = PrelaunchAuthorizationGate(
+                execution_repository=SQLAlchemyExecutionRepository(session),
+                assessment_repository=SQLAlchemyAssessmentRepository(session),
+                target_repository=SQLAlchemyTargetRepository(session),
+                checkpoint_service=cp_svc,
+                now_fn=self._now_fn,
+            )
+            prelaunch = await gate.verify_before_launch(
+                execution_id,
+                actor=self._worker_id,
+                source="execution_worker",
+            )
+
+        if not prelaunch.authorized or prelaunch.target_value is None:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason=prelaunch.explanation,
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.prelaunch_denied",
+                reason_codes=[c.value for c in prelaunch.reason_codes],
+            )
+
+        # Authority is converted to a suspend-aware deadline once, here, at launch.
+        async with self._db_manager.session_factory() as session:
+            authority = await self._authority.for_engagement(
+                session, execution.engagement_id, wall=self._now_fn().astimezone(UTC)
+            )
+        if authority.deadline is None:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason=f"Launch refused: {authority.reason}.",
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.prelaunch_denied",
+            )
+        deadline = authority.deadline
+
+        # ADR-020 stage 4 (prelaunch): one append-only decision, recorded before anything
+        # starts. A denial, or any failure to record, fails the execution. This verdict is
+        # not permission to start by itself; the fence stage adds that later.
+        async with self._db_manager.session_factory() as session:
+            decision = await LaunchPermissionService(
+                session,
+                adapter_registry=self._adapter_registry,
+                now_boot_fn=self._authority.now,
+                now_fn=self._now_fn,
+            ).decide_prelaunch(
+                execution_id=execution.id,
+                policy_snapshot_id=(
+                    prelaunch.checkpoint_result.snapshot_id
+                    if prelaunch.checkpoint_result is not None
+                    else None
+                ),
+                checkpoint_allowed=prelaunch.authorized,
+                authority_deadline_boot_s=deadline,
+                actor=self._worker_id,
+                source="execution_worker",
+            )
+        if not decision.allowed:
+            return await self._fail_execution(
+                execution_id=execution_id,
+                expected_status=ExecutionStatus.PREPARING,
+                reason="Launch denied: " + ", ".join(decision.evaluation.reason_codes),
+                cleanup_status=CleanupStatus.NOT_STARTED,
+                event_type="execution.failed",
+                reason_codes=list(decision.evaluation.reason_codes),
+            )
+        assert prelaunch.target_value is not None  # noqa: S101 (checked above)
+        return AuthorizedLaunch(
+            prelaunch=prelaunch,
+            target_value=prelaunch.target_value,
+            deadline=deadline,
+            decision=decision,
+        )
+
+    # -- the real hand-off's view of the worker (no logic of its own) -----------------------------
+
+    @property
+    def runtime_kind(self) -> RuntimeKind:
+        return self._runtime_kind
+
+    async def claim_real(self, execution_id: str) -> AssessmentExecutionRecord | None:
+        """Claim exactly this QUEUED ``real`` execution (``QUEUED -> PREPARING``), or ``None``."""
+        return await self.claim_next_queued(
+            classes=frozenset({ExecutionClass.REAL}), only_id=execution_id
+        )
+
+    async def fail_launch(
+        self, execution_id: str, *, reason: str, reason_codes: list[str], provisioned: bool
+    ) -> AssessmentExecutionRecord:
+        """Fail a ``PREPARING`` execution. With ``provisioned`` objects may exist: the cleanup stays
+        ``pending`` (the reaper owns it) instead of being recorded as verified."""
+        return await self._fail_execution(
+            execution_id=execution_id,
+            expected_status=ExecutionStatus.PREPARING,
+            reason=reason,
+            cleanup_status=CleanupStatus.PENDING if provisioned else CleanupStatus.NOT_STARTED,
+            event_type="execution.failed",
+            reason_codes=reason_codes,
+        )
+
+    async def mark_real_started(
+        self, execution_id: str, *, decision_id: str, container_ids: tuple[str, ...]
+    ) -> AssessmentExecutionRecord | None:
+        """``PREPARING -> RUNNING`` after the broker started the containers, bound to the recorded
+        fence decision. ``None`` when the row is no longer PREPARING (cancelled meanwhile)."""
+        async with self._db_manager.session_factory() as session:
+            try:
+                if session.get_bind().dialect.name == "sqlite":
+                    await session.execute(text("BEGIN IMMEDIATE"))
+                now = self._now_fn().astimezone(UTC)
+                running = await SQLAlchemyExecutionRepository(session).transition_status(
+                    execution_id,
+                    expected_status=ExecutionStatus.PREPARING,
+                    target_status=ExecutionStatus.RUNNING,
+                    updated_at=now,
+                    started_at=now,
+                    container_id=container_ids[0] if container_ids else None,
+                    cleanup_status=CleanupStatus.PENDING,
+                    launch_decision_id=decision_id,
+                    commit=False,
+                )
+                if running is None:
+                    await session.rollback()
+                    return None
+                await AuditService(SQLAlchemyAuditRepository(session)).record_event(
+                    event_type="execution.started",
+                    actor=self._worker_id,
+                    source="real_launch",
+                    outcome=AuditOutcome.SUCCESS,
+                    resource_type="assessment_execution",
+                    resource_id=execution_id,
+                    metadata={"decision_id": decision_id, "container_ids": list(container_ids)},
+                    commit=False,
+                )
+                await session.commit()
+                return running
+            except Exception:
+                await session.rollback()
+                raise
 
     def _build_checkpoint_service(self, session: AsyncSession) -> PolicyCheckpointService:
         audit_svc = AuditService(SQLAlchemyAuditRepository(session))

@@ -1520,3 +1520,30 @@ The reply to `stop` was `stop_failed` although the stop had worked. The state wa
   refused unless owned by the backend, `0600`, single-link and at most 4096 bytes. Without it, file
   entries stay refused. Approved tool entrypoints should set `umask 022` (no default ACLs); the
   fail-closed `0600` harvest limit is the backstop.
+
+### 22.9 Amendment (launch hand-off and reaper heartbeat; repo only, `real` still denied)
+
+* **Hand-off** (`real_launch/handoff.py`). `RealLaunchHandoff` runs claim (`QUEUED -> PREPARING`,
+  real rows only), then the worker's own `authorize_launch` (prelaunch gate, authority deadline,
+  recorded `decide_prelaunch` decision, failure on denial), then builds `RealLaunchContext` and
+  `RealLaunchFacts` from the database, then `FencedLaunchService.launch`. Fence facts are read
+  after provisioning (`gather_for`). A refused or failed launch ends the execution `failed` with
+  cleanup `pending` if anything was provisioned, else `not_started`. A started run is bound to its
+  FENCE `LAUNCH_PERMITTED` decision (`PREPARING -> RUNNING`); if that cannot be recorded the run is
+  finished and failed (`start_not_recorded`).
+* **Seams.** Nothing is claimed unless a reviewed `RealLaunchPlanner` (image digest, entrypoint,
+  args) and a `RunSupervisor` exist and the runtime is rootless. Both default to "missing", so the
+  gateway refuses with `real_adapter_planner_missing` / `real_supervisor_missing` before touching
+  state. While any `REAL_REQUIRED_CONTROLS` flag is `False`, a row that is claimed anyway is denied
+  by the recorded prelaunch decision before any peer is contacted.
+* **Heartbeat** (`real_launch/heartbeat.py`). One generation per process (`GenerationSource`),
+  shared with `ReaperStopPort`. `hello` once, then `liveness` with a counter that starts at 1 and
+  only grows, every 5 s (reaper lapse: 15 s). Any refusal or outage forces a new `hello`;
+  `stale_generation` bumps the generation. `rollback_suspected` is fatal. The gateway refuses with
+  `reaper_heartbeat_unhealthy` while the heartbeat is down. No goodbye on shutdown, so the lapse
+  cleans up.
+* **Unchanged.** The reaper still refuses `register_intent` with `class_not_accepted` unless
+  `"real"` is in `accepted_classes` (`engine.py`); it ships empty.
+* **Open.** No planner or supervisor exists; the ledger checkpoint is not persisted (`hello`
+  carries none; storing it needs a migration or a backend-writable location); the started path is
+  tested with fakes only, not against a live broker.

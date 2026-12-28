@@ -256,7 +256,7 @@ def _gateway(record: GatewayRecord | None, *, configured: bool = True) -> RealLa
     async def lookup(_id: str) -> GatewayRecord | None:
         return record
 
-    return RealLaunchGateway(object() if configured else None, lookup)  # type: ignore[arg-type]
+    return RealLaunchGateway(configured, lookup, heartbeat_healthy=lambda: True)
 
 
 @pytest.mark.parametrize(
@@ -274,25 +274,21 @@ def _gateway(record: GatewayRecord | None, *, configured: bool = True) -> RealLa
         ),
         (
             _gateway(_record(ExecutionClass.REAL, ExecutionStatus.QUEUED)),
-            "real_adapter_planner_missing",
+            "real_launcher_unavailable",
         ),
     ],
 )
 async def test_the_gateway_never_launches(gateway: RealLaunchGateway, reason: str) -> None:
     outcome = await gateway.launch(EID)
-    assert not outcome.launched and outcome.reason == reason
+    assert not outcome.launched and outcome.reason == reason and not outcome.touched
 
 
-async def test_a_plan_still_does_not_launch() -> None:
-    class Planner:
-        async def plan(self, record: GatewayRecord) -> object | None:
-            return object()
-
+async def test_an_unhealthy_heartbeat_refuses_before_any_lookup() -> None:
     async def lookup(_id: str) -> GatewayRecord | None:
-        return _record(ExecutionClass.REAL, ExecutionStatus.QUEUED)
+        raise AssertionError("must not look anything up")
 
-    gateway = RealLaunchGateway(object(), lookup, Planner())  # type: ignore[arg-type]
-    assert (await gateway.launch(EID)).reason == "launch_handoff_not_built"
+    gateway = RealLaunchGateway(True, lookup)  # default heartbeat_healthy is False
+    assert (await gateway.launch(EID)).reason == "reaper_heartbeat_unhealthy"
 
 
 async def test_the_route_is_authenticated_and_fails_closed(
@@ -312,11 +308,15 @@ async def test_the_route_is_authenticated_and_fails_closed(
             app.state.real_launch_gateway = _gateway(None)
             assert (await client.post(url, headers=auth)).status_code == 404
             app.state.real_launch_gateway = _gateway(
-                _record(ExecutionClass.REAL, ExecutionStatus.QUEUED)
+                _record(ExecutionClass.SIMULATION, ExecutionStatus.QUEUED)
             )
             denied = await client.post(url, headers=auth)
             assert denied.status_code == 409
-            assert denied.json()["error"]["code"] == "real_adapter_planner_missing"
+            assert denied.json()["error"]["code"] == "execution_not_launchable"
+            app.state.real_launch_gateway = _gateway(
+                _record(ExecutionClass.REAL, ExecutionStatus.QUEUED)
+            )
+            assert (await client.post(url, headers=auth)).status_code == 503
 
 
 # ---- configuration ----------------------------------------------------------------------------

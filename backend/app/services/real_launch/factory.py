@@ -19,10 +19,11 @@ request path yet (a boundary test keeps it so).
 
 from __future__ import annotations
 
+import inspect
 import os
 import stat
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -50,6 +51,7 @@ from app.services.real_launch.fence_recorder import SqlFenceRecorder, SqlLabFlag
 from app.services.real_launch.final_spec import EntryEvidence
 from app.services.real_launch.pipeline import (
     EntryProvisioner,
+    FenceFactsFor,
     FinishOutcome,
     NoEntryProvisioner,
     PipelineClock,
@@ -61,7 +63,7 @@ from app.services.real_launch.readiness import LiveReadiness, StartupClamp, Star
 from app.services.real_launch.reaper_client import ReaperBackendClient
 from app.services.real_launch.runtime import CreationBrokerRuntime
 
-BaseFenceFacts = Callable[[RealRequestBundle], FenceFacts]
+BaseFenceFacts = Callable[[RealRequestBundle], FenceFacts | Awaitable[FenceFacts]]
 
 
 class RealLaunchConfigError(Exception):
@@ -203,7 +205,7 @@ class FencedLaunchService:
     def reaper(self) -> ReaperBackendClient:
         return self._reaper
 
-    def _pipeline(self, fence_facts: Callable[..., RealFenceFacts]) -> RealLaunchPipeline:
+    def _pipeline(self, fence_facts: FenceFactsFor) -> RealLaunchPipeline:
         return RealLaunchPipeline(
             assess_prelaunch=self._c.assess_prelaunch,
             runtime=self._runtime,
@@ -223,11 +225,14 @@ class FencedLaunchService:
         lab_flag = await self._flags.read(engagement_id)  # None (unreadable/unset) denies
         host = self._host.current()
 
-        def fence_facts(
+        async def fence_facts(
             bundle: RealRequestBundle, _receipt: SignedRecord, evidence: tuple[EntryEvidence, ...]
         ) -> RealFenceFacts:
+            base = base_facts(bundle)
+            if inspect.isawaitable(base):
+                base = await base
             return RealFenceFacts(
-                base=base_facts(bundle),
+                base=base,
                 bundle=bundle,
                 signed_receipt=_receipt,
                 receipt_verifier=self._receipts,

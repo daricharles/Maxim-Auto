@@ -139,6 +139,14 @@ class LaunchFenceService:
 
     # --- facts -------------------------------------------------------------------------
 
+    async def gather_for(self, execution_id: str) -> FenceFacts:
+        """The live fence facts for one execution, read now (the real pipeline's base facts)."""
+        execution = await self._session.get(AssessmentExecutionModel, execution_id)
+        if execution is None:
+            raise NotFoundError("execution not found")
+        facts, _prior = await self._gather(execution)
+        return facts
+
     async def _gather(
         self, execution: AssessmentExecutionModel
     ) -> tuple[FenceFacts, ExecutionLaunchDecisionModel | None]:

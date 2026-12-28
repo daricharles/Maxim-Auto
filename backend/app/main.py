@@ -28,6 +28,7 @@ from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.transport import TransportConfigError, TransportMode, validate_tcp_mode
 from app.db.session import DatabaseManager
+from app.domain.execution_adapters import ExecutionAdapterRegistry
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
 from app.services.control_service import ControlPlane
 from app.services.engagement_policy.dns_resolver import DnspythonResolver, DNSResolverConfig
@@ -37,6 +38,8 @@ from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.real_launch.config_file import load_real_launch_config
 from app.services.real_launch.factory import FencedLaunchService, build_real_launch_service
 from app.services.real_launch.gateway import GatewayRecord, RealLaunchGateway
+from app.services.real_launch.handoff import NoPlanner, NoSupervisor, RealLaunchHandoff
+from app.services.real_launch.heartbeat import GenerationSource, ReaperHeartbeat
 from app.services.real_launch.stop_port import ReaperStopPort
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.runtime_factory import ContainerRuntimeFactory
@@ -124,8 +127,14 @@ def create_app(
             return None
         return GatewayRecord(execution_id, record.execution_class, record.status)
 
+    generation = GenerationSource()
+    heartbeat = None if real_service is None else ReaperHeartbeat(real_service.reaper, generation)
     control = ControlPlane(
-        real_stop=None if real_service is None else ReaperStopPort(real_service.reaper),
+        real_stop=(
+            None
+            if real_service is None
+            else ReaperStopPort(real_service.reaper, generation=generation)
+        ),
         db_manager=resolved_db_manager,
         registry=WorkRegistry(),
         coordinator=ToolImportCoordinator(),
@@ -203,8 +212,19 @@ def create_app(
             application.state.execution_worker = worker
             logger.info("Local execution worker started (concurrency=1)")
 
+        heartbeat_stop = asyncio.Event()
+        heartbeat_task: asyncio.Task[None] | None = None
+        if heartbeat is not None:
+            heartbeat_task = asyncio.create_task(
+                heartbeat.run(heartbeat_stop), name="cybersentinel-reaper-heartbeat"
+            )
+
         yield
 
+        # No goodbye is sent: a reaper that stops hearing from the backend cleans up on its own.
+        heartbeat_stop.set()
+        if heartbeat_task is not None:
+            await heartbeat_task
         control_stop.set()
         if control_task is not None:
             await control_task
@@ -239,7 +259,35 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.db_manager = resolved_db_manager
     app.state.control = control
-    app.state.real_launch_gateway = RealLaunchGateway(real_service, _lookup_execution)
+    handoffs: list[RealLaunchHandoff] = []
+
+    def _handoff() -> RealLaunchHandoff | None:
+        """Built on first use from the running worker; the planner and supervisor are seams that
+        reviewed adapter code sets on ``app.state`` (default: none, so nothing is launched)."""
+        worker = getattr(app.state, "execution_worker", None)
+        if real_service is None or worker is None:
+            return None
+        if not handoffs:
+            handoffs.append(
+                RealLaunchHandoff(
+                    steps=worker,
+                    service=real_service,
+                    planner=getattr(app.state, "real_launch_planner", NoPlanner()),
+                    supervisor=getattr(app.state, "real_run_supervisor", NoSupervisor()),
+                    session_factory=resolved_db_manager.session_factory,
+                    adapter_registry=ExecutionAdapterRegistry.default(),
+                    authority=control.authority,
+                )
+            )
+        return handoffs[0]
+
+    app.state.real_launch_heartbeat = heartbeat
+    app.state.real_launch_gateway = RealLaunchGateway(
+        real_service is not None,
+        _lookup_execution,
+        handoff=_handoff,
+        heartbeat_healthy=lambda: heartbeat is not None and heartbeat.healthy,
+    )
     app.state.work_registry = control.registry
     app.state.tool_import_coordinator = control.coordinator
     app.state.tool_llm_broker = tool_llm_broker

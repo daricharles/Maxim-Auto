@@ -23,9 +23,10 @@ hidden. Nothing here retries, and nothing imports this module until the launch p
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -189,8 +190,10 @@ class PipelineClock:
     now_boot_ns: Callable[[], int]
 
 
+# May be async: the facts must be read when the fence is assessed, after provisioning, not before.
 FenceFactsFor = Callable[
-    [RealRequestBundle, SignedRecord, tuple[EntryEvidence, ...]], RealFenceFacts
+    [RealRequestBundle, SignedRecord, tuple[EntryEvidence, ...]],
+    RealFenceFacts | Awaitable[RealFenceFacts],
 ]
 PrelaunchAssessor = Callable[
     [AdapterCapabilities, RealLaunchContext, RealLaunchFacts], PrelaunchReport
@@ -328,9 +331,10 @@ class RealLaunchPipeline:
 
         try:
             readiness = await self._runtime.readiness()
-            fence = self._assess_fence(
-                self._fence_facts(bundle, signed_receipt, evidence), readiness
-            )
+            facts = self._fence_facts(bundle, signed_receipt, evidence)
+            if inspect.isawaitable(facts):
+                facts = await facts
+            fence = self._assess_fence(facts, readiness)
         except Exception:
             log.exception("real_pipeline_fence_error")
             return await self._abort(

@@ -292,6 +292,7 @@ def test_nothing_in_the_app_imports_the_factory() -> None:
         app / "services" / "real_launch" / "factory.py",
         app / "services" / "real_launch" / "config_file.py",
         app / "services" / "real_launch" / "gateway.py",
+        app / "services" / "real_launch" / "handoff.py",  # types only
         app / "main.py",
     }
     for path in app.rglob("*.py"):
@@ -350,7 +351,7 @@ def test_launch_reads_the_lab_flag_and_host_class_for_each_pass() -> None:
     for flag in (True, False, None):
         svc, flags, host = make(flag)
         assert run(svc.launch(None, engagement_id="eng-1", base_facts=lambda b: "base")) == "ran"  # type: ignore[arg-type,arg-type,return-value]
-        facts = captured[-1]("bundle", "receipt", ("ev",))
+        facts = run(captured[-1]("bundle", "receipt", ("ev",)))
         assert flags.asked == ["eng-1"] and host.n == 1
         assert facts.engagement_lab_flag is flag and facts.host.digest == "d" * 64
         assert facts.base == "base" and facts.now_ms == 5 and facts.entry_evidence == ("ev",)

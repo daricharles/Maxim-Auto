@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -68,14 +69,19 @@ def _from(reply: ReaperReply, *, via: str) -> RealStopState:
 
 
 class ReaperStopPort:
-    def __init__(self, reaper: ReaperOps, *, generation: int | None = None) -> None:
+    def __init__(
+        self, reaper: ReaperOps, *, generation: int | Callable[[], int] | None = None
+    ) -> None:
         self._reaper = reaper
-        # Chosen once per backend process; a reaper that has seen a higher one refuses (stale).
-        self._generation = int(time.time() * 1000) if generation is None else generation
+        # One per backend process (shared with the heartbeat, which may raise it after an outage);
+        # a reaper that has seen a higher one refuses a lower (stale).
+        if generation is None:
+            generation = int(time.time() * 1000)
+        self._generation = generation if callable(generation) else (lambda: generation)
 
     async def request_stop(self, reason: str) -> RealStopState:
         try:
-            reply = await asyncio.to_thread(self._reaper.stop, self._generation, reason)
+            reply = await asyncio.to_thread(self._reaper.stop, self._generation(), reason)
         except (ClientUnavailable, OSError):
             return RealStopState("stop_unconfirmed", detail="the reaper cannot be reached")
         return _from(reply, via="stop")

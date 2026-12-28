@@ -252,19 +252,26 @@ async def cancel_execution(
 
 @router.post(
     "/executions/{execution_id}/real-launch",
-    summary="Ask the fenced real-launch gateway about an execution (always denied for now)",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Hand a queued real execution to the fenced launch path",
     dependencies=[Depends(require_work_allowed)],
 )
 async def request_real_launch(
     execution_id: UUID,
     gateway: RealLaunchGateway = Depends(get_real_launch_gateway),
-) -> None:
-    """Fail-closed: no execution is claimed, fenced or started by this route today."""
+) -> dict[str, str]:
+    """Fail-closed: while any real control is off, the recorded prelaunch decision denies."""
     outcome = await gateway.launch(str(execution_id))
-    if outcome.launched:  # unreachable until the launch hand-off exists
-        return
+    if outcome.launched:
+        return {"execution_id": outcome.execution_id, "status": outcome.status or ""}
     if outcome.reason == "real_launch_not_configured":
         raise ServiceUnavailableError("Real launch is not configured.", code=outcome.reason)
+    if outcome.reason in ("reaper_heartbeat_unhealthy", "real_launcher_unavailable"):
+        raise ServiceUnavailableError("Real launch is not available now.", code=outcome.reason)
     if outcome.reason == "execution_not_found":
         raise NotFoundError("Execution not found.")
-    raise ConflictError("Real launch is not available for this execution.", code=outcome.reason)
+    raise ConflictError(
+        "Real launch was refused.",
+        code=outcome.reason,
+        details={"reasons": list(outcome.reasons), "status": outcome.status},
+    )
