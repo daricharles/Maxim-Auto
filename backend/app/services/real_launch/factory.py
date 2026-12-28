@@ -43,7 +43,7 @@ from app.reaper.models import SIGNING_DOMAIN
 from app.reaper_service.wire import UdsRpc
 from app.services.real_launch.attestation_fetch import CleanupAttester, sql_projector
 from app.services.real_launch.broker_client import BrokerBackendClient, parse_broker_reply
-from app.services.real_launch.builder import EGRESS_AUTH, RealRequestBundle
+from app.services.real_launch.builder import EGRESS_AUTH, LLM_AUTH, RealRequestBundle
 from app.services.real_launch.checkpoint_store import SqlCheckpointStore
 from app.services.real_launch.content_source import ContentUnavailable, FileContentSource
 from app.services.real_launch.coordinator import RealLaunchCoordinator
@@ -53,6 +53,7 @@ from app.services.real_launch.entry_provisioner import RuntimeEntryProvisioner
 from app.services.real_launch.fence import RealFenceFacts
 from app.services.real_launch.fence_recorder import SqlFenceRecorder, SqlLabFlagReader
 from app.services.real_launch.final_spec import EntryEvidence
+from app.services.real_launch.llm_broker import LlmBrokerLifecycle
 from app.services.real_launch.pipeline import (
     EntryProvisioner,
     FenceFactsFor,
@@ -155,7 +156,9 @@ class RealLaunchConfig:
 
 
 def _provisioner(
-    grants: EntryGrantConfig | None, egress: EgressLifecycle | None = None
+    grants: EntryGrantConfig | None,
+    egress: EgressLifecycle | None = None,
+    llm: LlmBrokerLifecycle | None = None,
 ) -> EntryProvisioner:
     if grants is None:
         return NoEntryProvisioner()
@@ -164,6 +167,8 @@ def _provisioner(
     def content(execution_id: str, name: str) -> bytes:
         if egress is not None and name == EGRESS_AUTH:  # the proxy credential, never a file
             return egress.content(execution_id, name)
+        if llm is not None and name == LLM_AUTH:  # the broker lease, never a file
+            return llm.content(execution_id, name)
         if files is None:
             raise ContentUnavailable("content_store_unavailable")
         return files(execution_id, name)
@@ -181,7 +186,9 @@ def _provisioner(
         content=content,
     )
     if egress is not None:
-        egress.attach(take_sockets=provisioner.take_sockets, release=provisioner.close)
+        egress.attach(take_socket=provisioner.take_socket, release=provisioner.close)
+    if llm is not None:
+        llm.attach(take_socket=provisioner.take_socket, release=provisioner.close)
     return provisioner
 
 
@@ -262,10 +269,12 @@ class FencedLaunchService:
         reaper: ReaperBackendClient,
         clock: PipelineClock,
         egress: EgressLifecycle | None = None,
+        llm: LlmBrokerLifecycle | None = None,
         attester: CleanupAttester | None = None,
         checkpoints: SqlCheckpointStore | None = None,
     ) -> None:
         self._egress, self._attester, self._checkpoints = egress, attester, checkpoints
+        self._llm = llm
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
         self._entries = entries
@@ -278,6 +287,10 @@ class FencedLaunchService:
     @property
     def egress(self) -> EgressLifecycle | None:
         return self._egress
+
+    @property
+    def llm(self) -> LlmBrokerLifecycle | None:
+        return self._llm
 
     @property
     def attester(self) -> CleanupAttester | None:
@@ -300,6 +313,7 @@ class FencedLaunchService:
             entries=self._entries,
             harvest_source=self._reaper,
             egress=self._egress,
+            llm=self._llm,
         )
 
     async def launch(
@@ -345,6 +359,7 @@ def build_real_launch_service(
     clock: BootClock | None = None,
     env: Mapping[str, str] | None = None,
     pin_root_uid: int = 0,
+    llm: LlmBrokerLifecycle | None = None,
 ) -> FencedLaunchService:
     """Build the service or raise ``RealLaunchConfigError``. Contacts no peer."""
     _validate(cfg)
@@ -429,8 +444,9 @@ def build_real_launch_service(
         signer=signer,
         receipt_verifier=receipts,
         evidence=ReaperEntryEvidence(reaper.observe_entries),
-        entries=_provisioner(cfg.entry_grants, egress),
+        entries=_provisioner(cfg.entry_grants, egress, llm),
         egress=egress,
+        llm=llm,
         attester=attester,
         checkpoints=checkpoints,
         recorder=SqlFenceRecorder(session_factory),

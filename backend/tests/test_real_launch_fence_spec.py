@@ -51,7 +51,7 @@ def bundle_with_entry() -> RealRequestBundle:
     base = build_real_request(adapter(), ctx())
     entry = EntrySlot(
         slot_id="sock",
-        name="agent.sock",
+        name="egress.sock",
         entry_kind="socket",
         permission_profile_id="sock-0660",
         policy=POLICY,
@@ -94,7 +94,7 @@ def receipt_for(
 
 def evidence(**over: Any) -> EntryEvidence:
     base: dict[str, Any] = {
-        "name": "agent.sock",
+        "name": "egress.sock",
         "entry_kind": "socket",
         "permission_profile_id": "sock-0660",
         "observed_policy": dict(POLICY),
@@ -139,7 +139,7 @@ def test_spec_is_derived_from_request_receipt_and_evidence(env: Env) -> None:
     assert spec.execution_class is ExecutionClass.REAL
     assert spec.network_mode is RecordedNetworkMode.NONE
     assert [b.slot_id for b in spec.slot_bindings] == sorted(b.slot_id for b in receipt.bindings)
-    assert [e.name for e in spec.entry_bindings] == ["agent.sock"]
+    assert [e.name for e in spec.entry_bindings] == ["egress.sock"]
     assert spec.mounts == ("scanner:output:rw",)
     assert spec.final_spec_hash == derive(env, bundle).final_spec_hash  # deterministic
 

@@ -59,6 +59,16 @@ class RuntimeEntryProvisioner:
         """The bound (not yet listening) sockets, handed over once to the transport."""
         return self._sockets.pop(execution_id, {})
 
+    def take_socket(self, execution_id: str, name: str) -> socket.socket | None:
+        """One bound socket by entry name, handed over once; the others stay for their owners."""
+        held = self._sockets.get(execution_id)
+        if held is None:
+            return None
+        sock = held.pop(name, None)
+        if not held:
+            self._sockets.pop(execution_id, None)
+        return sock
+
     def close(self, execution_id: str) -> None:
         for sock in self._sockets.pop(execution_id, {}).values():
             sock.close()

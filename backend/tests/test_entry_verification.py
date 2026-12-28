@@ -42,7 +42,7 @@ pytestmark = pytest.mark.filterwarnings("ignore")
 
 def obs(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
-        "name": "agent.sock", "kind": "socket", "owner": "backend", "mode": 0o660,
+        "name": "egress.sock", "kind": "socket", "owner": "backend", "mode": 0o660,
         "nlink": 1, "size": 0, "has_acl": False, "acl": "",
     }  # fmt: skip
     base.update(over)
@@ -135,8 +135,8 @@ def fs() -> Any:
 def test_the_observer_reports_type_owner_mode_links_and_size(fs: Any) -> None:
     d, path, _ = fs
     sock = socket.socket(socket.AF_UNIX)
-    sock.bind(str(path / "agent.sock"))
-    (path / "agent.sock").chmod(0o660)
+    sock.bind(str(path / "egress.sock"))
+    (path / "egress.sock").chmod(0o660)
     f = path / "secret"
     f.write_bytes(b"abcd")
     f.chmod(0o440)
@@ -146,8 +146,8 @@ def test_the_observer_reports_type_owner_mode_links_and_size(fs: Any) -> None:
         seen = {e.name: e for e in d.observe_entries(EXEC).entries}
     finally:
         sock.close()
-    assert seen["agent.sock"].kind == "socket" and seen["agent.sock"].mode == 0o660
-    assert seen["agent.sock"].owner == "reaper" and seen["agent.sock"].nlink == 1
+    assert seen["egress.sock"].kind == "socket" and seen["egress.sock"].mode == 0o660
+    assert seen["egress.sock"].owner == "reaper" and seen["egress.sock"].nlink == 1
     assert seen["secret"].size == 4 and seen["secret"].nlink == 2 and seen["twin"].nlink == 2
     assert seen["ln"].kind == "symlink"  # never followed
     assert all(not e.has_acl for e in seen.values())
@@ -204,7 +204,7 @@ def test_a_flooded_directory_is_refused(fs: Any) -> None:
 # --- the reaper verb and both clients --------------------------------------------------------
 
 
-def seen(name: str = "agent.sock", **over: Any) -> ObservedEntry:
+def seen(name: str = "egress.sock", **over: Any) -> ObservedEntry:
     base: dict[str, Any] = {
         "name": name, "kind": "socket", "owner": "backend", "mode": 0o660, "nlink": 1,
         "size": 0, "has_acl": False,
@@ -225,7 +225,9 @@ def test_both_peers_can_observe_an_open_execution_and_nothing_else(rig: Rig) -> 
     rig.w.dirs.state[EXEC]["observed"] = [seen()]
     via_broker = rig.client.observe_entries(EXEC)
     via_backend = rig.backend().observe_entries(EXEC)
-    assert via_broker == via_backend and parse_observation(via_broker)[1][0]["name"] == "agent.sock"
+    assert (
+        via_broker == via_backend and parse_observation(via_broker)[1][0]["name"] == "egress.sock"
+    )
     # the verbs are role-bound: the other socket's verb is refused
     assert rig.backend_rpc.call({"verb": "verify_entries", "execution_id": EXEC})["ok"] is False
     assert rig.broker_rpc.call({"verb": "observe_entries", "execution_id": EXEC})["ok"] is False
@@ -385,7 +387,7 @@ def test_forged_or_malformed_bindings_are_refused(env: Env) -> None:
     assert verify(bundle, forged, wire(obs())) == "entry_changed"
     assert verify(bundle, [], wire(obs())) == "entry_binding_mismatch"
     assert verify(bundle, [bound[0], bound[0]], wire(obs())) == "entry_binding_mismatch"
-    assert verify(bundle, [["agent.sock"]], wire(obs())) == "entry_binding_invalid"
+    assert verify(bundle, [["egress.sock"]], wire(obs())) == "entry_binding_invalid"
     assert verify(bundle, [5], wire(obs())) == "entry_binding_invalid"
     other_profile = [[bound[0][0], bound[0][1], "other", *bound[0][3:]]]
     assert verify(bundle, other_profile, wire(obs())) == "entry_changed"
@@ -422,7 +424,7 @@ def test_start_through_the_real_broker_rejects_a_changed_entry(tmp_path: Path) -
     from tests.creation_broker_helpers import container, request
 
     entry = EntrySlot(
-        slot_id="sock", name="agent.sock", entry_kind="socket",
+        slot_id="sock", name="egress.sock", entry_kind="socket",
         permission_profile_id="sock-0660", policy=dict(POLICY),
     )  # fmt: skip
     req = request(mode="none", slots=(entry, container()))

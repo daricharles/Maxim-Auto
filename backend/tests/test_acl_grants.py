@@ -257,7 +257,7 @@ def test_the_backend_creates_a_socket_with_only_the_declared_policy(
     request = bundle_with_policy(SOCKET_POLICY).broker_request
     prov = provisioner(root)
     prov.create(request)
-    path = root / eid / "agent.sock"
+    path = root / eid / "egress.sock"
     st = path.lstat()
     assert stat.S_ISSOCK(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o620 and st.st_nlink == 1
     assert read_acl_text(str(path), SUBJECTS) == RT_SOCKET_ACL_V1
@@ -266,7 +266,7 @@ def test_the_backend_creates_a_socket_with_only_the_declared_policy(
     dfd = os.open(root / eid, os.O_RDONLY | os.O_DIRECTORY)
     try:  # the full path exceeds the socket path limit under pytest's temp directory
         client = socket.socket(socket.AF_UNIX)
-        client.connect(f"/proc/self/fd/{dfd}/agent.sock")
+        client.connect(f"/proc/self/fd/{dfd}/egress.sock")
         client.close()
     finally:
         os.close(dfd)
@@ -278,7 +278,7 @@ def test_a_protected_file_is_written_then_closed_to_read_only(granted: tuple[Pat
     root, eid = granted
     request = bundle_with_policy(FILE_POLICY, kind="file").broker_request
     provisioner(root, content=lambda e, n: b"s3cret").create(request)
-    path = root / eid / "agent.sock"
+    path = root / eid / "egress.sock"
     assert path.read_bytes() == b"s3cret"
     assert stat.S_IMODE(path.lstat().st_mode) == 0o440
     assert read_acl_text(str(path), SUBJECTS) == RT_PROTECTED_FILE_ACL_V1
@@ -291,7 +291,7 @@ def test_a_file_needs_a_content_source_and_is_size_bounded(granted: tuple[Path, 
         provisioner(root).create(request)
     with pytest.raises(EntryProvisioningError, match="entry_content_too_large"):
         provisioner(root, content=lambda e, n: b"x" * 4097).create(request)
-    assert not (root / eid / "agent.sock").exists()
+    assert not (root / eid / "egress.sock").exists()
 
 
 @pytest.mark.parametrize(
@@ -356,7 +356,7 @@ def test_a_failure_removes_what_was_made_and_releases_the_sockets(
 
 def test_an_existing_entry_is_never_reused(granted: tuple[Path, str]) -> None:
     root, eid = granted
-    (root / eid / "agent.sock").write_text("planted")
+    (root / eid / "egress.sock").write_text("planted")
     with pytest.raises(EntryProvisioningError, match="entry_creation_failed"):
         provisioner(root).create(bundle_with_policy(SOCKET_POLICY).broker_request)
 

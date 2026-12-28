@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from app.creation_broker.records import (
     ContainerSlot,
@@ -33,6 +34,16 @@ MAX_ARG = 4096
 MAX_ARGS = 128
 # The runtime directory handle an egress-only run mounts read-only (ADR-020 §7.3, §22.13).
 EGRESS_RUNTIME_HANDLE = "runtime"
+# The only runtime-directory entries a request may declare, and the kind each must be (ADR-020
+# §24.2). Code-owned, never configuration: the AppArmor profile names the same four files.
+RUNTIME_ENTRY_KINDS: Mapping[str, str] = MappingProxyType(
+    {
+        "egress.sock": "socket",
+        "egress.auth": "file",
+        "llm.sock": "socket",
+        "llm.auth": "file",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -129,6 +140,25 @@ def _egress_only_shape(containers: list[ContainerSlot], request: ProvisionReques
     )
 
 
+def _entry_reason(request: ProvisionRequest, containers: list[ContainerSlot]) -> str | None:
+    """Fixed names and kinds; the LLM pair only together and only with the runtime mounted ro."""
+    entries = [s for s in request.slots if isinstance(s, EntrySlot)]
+    names = [e.name for e in entries]
+    if len(set(names)) != len(names):
+        return "entry_name_duplicate"
+    if any(RUNTIME_ENTRY_KINDS.get(e.name) != e.entry_kind for e in entries):
+        return "entry_name_not_allowed"
+    if ("llm.sock" in names) != ("llm.auth" in names):
+        return "llm_entries_incomplete"
+    if "llm.sock" in names and not all(
+        any(m.handle == EGRESS_RUNTIME_HANDLE and m.mode == "ro" for m in c.mounts)
+        for c in containers
+        if c.kind == "scanner_container"
+    ):
+        return "llm_without_runtime_mount"
+    return None
+
+
 def slot_policy_reason(request: ProvisionRequest, policy: BrokerPolicy) -> str | None:
     """First reason a request's slots exceed the broker's policy, or None."""
     networks = [s for s in request.slots if isinstance(s, NetworkSlot)]
@@ -155,6 +185,9 @@ def slot_policy_reason(request: ProvisionRequest, policy: BrokerPolicy) -> str |
         reason = _container_reason(container, policy, network_ids)
         if reason:
             return reason
+    entry_reason = _entry_reason(request, containers)
+    if entry_reason:
+        return entry_reason
     for slot in request.slots:
         if isinstance(slot, EntrySlot):
             expected = policy.permission_profiles.get(slot.permission_profile_id)

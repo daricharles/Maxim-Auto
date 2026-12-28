@@ -1843,3 +1843,37 @@ Design, handshake rules, epoch rotation and rollout order: `docs/design/reaper-c
 **What does not change.** Scope, exclusions, authorization and rate limits stay deterministic; no LLM or tool output widens them; emergency stop wins; unverifiable cleanup is never `verified`. The seccomp profile is not weakened for any tool. A tool that cannot run safely under the available isolation is marked unsupported.
 
 **Status at this amendment.** All 23 flags `False`; shipped `accepted_classes` empty; nothing creatable as `real`.
+
+---
+
+## 24. Design (2026-12-28, wiring `C-LLMBROKER` and `C-SIDECAR` into the real-launch pipeline; repo only, `real` still denied)
+
+Status: **design, no code yet.** It follows decision 3 of §23. It reuses the egress pattern (§22.12): the backend creates the entries, a per-execution server listens on the socket the provisioner bound, and `finish` revokes before cleanup is reported.
+
+### 24.1 Current state (read from the code)
+
+* `ToolLLMBroker` (token issue, binding to `(execution_id, tool_id, provider, model)`, budgets, revocation, ADR-005 consent) and `BrokerRuntimeService` / `ExecutionBrokerUdsServer` (ADR-009) exist and are tested for simulation-era use. The UDS server **binds its own path** (`<dir>/<execution_id>/broker.sock`), not a socket the provisioner pre-bound, and its leases are held in process memory.
+* `builder._check_capabilities` denies `requires_llm_broker` (`llm_broker_unsupported`) and `requires_temporal_sidecar` (`sidecar_unsupported`). No registered `real` adapter declares either (Shannon is refused as unlaunchable).
+* The AppArmor profile `cs-tool-v1` allows exactly one runtime socket and one credential file by name (the egress pair). Another name is denied by the profile today.
+
+### 24.2 LLM broker: design
+
+1. **Entries, not a new transport.** An adapter that declares `requires_llm_broker` gets two more runtime-directory entries beside the egress pair: `llm.sock` (socket, profile `0620` closed ACL) and `llm.auth` (protected file, `0440`, the bearer token). The runtime mount stays one read-only handle. The names and profiles are fixed constants in the builder, never taken from a request, an adapter or a model.
+2. **Lifecycle (`LlmBrokerLifecycle`, mirroring `EgressLifecycle`):** `reserve` after the fence and before provisioning (checks the engagement's ADR-005 data-sharing consent for the provider locality and refuses `external_cloud` without it, then issues one lease with the budget the engagement allows); `content` serves `llm.auth` from the lease; `activate` listens on the provisioner's bound `llm.sock` (a `serve_on(sock)` variant of the UDS server); `teardown` revokes, severs connections, stops and closes a never-listened socket. Idempotent, run on every exit, ordered before the credentials are reported revoked (as for egress).
+3. **No new authority.** The broker serves one execution only (every request is bound to that execution id); the model and provider are chosen by the engagement and the planner, never by the tool; outbound prompts are redacted (existing `redact_secrets`); budgets are enforced by the existing lease; an LLM response is data and never changes scope.
+4. **Live fact for `C-LLMBROKER` ("tokens issuable and revocable"):** at the fence the lifecycle must prove it can issue and revoke a lease for this execution (issue, verify, revoke, verify refused, then issue the real one); failure denies with a closed reason.
+5. **Restart behaviour.** Leases are in memory, so a backend restart invalidates every lease; the reconciler already treats a restarted real run as interrupted (§22.16) and the lease is gone with the process. That is the intended fail-closed direction and gets a test.
+6. **Reaper cleanup.** `llm.sock` and `llm.auth` are runtime-directory entries and fall under the existing `runtime_files` and `credentials` classes; the credential witness must cover the lease revocation (a `credentials_revoked` already precedes cleanup).
+
+### 24.3 Sidecar: design and the open question
+
+The only sidecar in the code is the assessment-scoped Temporal sidecar (`temporal_sidecar.py`), needed by Shannon. It is a **second container on an internal network** that the scanner reaches by name, which the real path does not support: an egress run has deliberately *no* network slot (§22.13), a network slot needs `br_netfilter`, the broker policy accepts a network slot only for specific shapes, and the reaper's `containers` and `networks` classes would have to witness the sidecar and its network. A generic "sidecar lifecycle" without a consumer would be dead code that grows the broker and reaper attack surface.
+
+**Decision for the owner (unresolved):** implement the sidecar lifecycle only together with a real adapter that needs it. Until then `C-SIDECAR` has no honest `True`. Options: (a) keep it `False` and keep `requires_temporal_sidecar` denied (the current behaviour), so `real` stays denied overall; (b) redefine the control as "no sidecar-requiring adapter can be launched as `real`, proved by the denial path" and flip it, accepting that sidecar adapters stay unsupported; (c) build the sidecar path for Shannon, which first needs the Shannon source-mount and isolation questions answered.
+
+### 24.4 Required before code and before any flag flips
+
+* The AppArmor profile change (`llm.sock` / `llm.auth` rules) is a host-qualified change: it needs the profile test updated and a lab-host session, like the egress pair had (§22.14).
+* The creation broker's accepted-shape table and the entry-permission profiles get the two new entries, with tests that drift is refused.
+* Tests named in `test_controls_manifest_flags.py` (the pending entry for `C-LLMBROKER` moves to `EVIDENCE` in the change that lands it).
+* No flag flips in the design change.

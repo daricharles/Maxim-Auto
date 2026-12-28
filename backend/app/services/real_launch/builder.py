@@ -54,6 +54,9 @@ OUTPUT_HANDLE = "output"
 RUNTIME_HANDLE = "runtime"
 EGRESS_SOCKET = "egress.sock"
 EGRESS_AUTH = "egress.auth"
+# The Tool LLM Broker path (ADR-020 §24.2): the same kind of pair and the same closed profiles.
+LLM_SOCKET = "llm.sock"
+LLM_AUTH = "llm.auth"
 SOCKET_PROFILE_ID = "rt-socket-v1"
 FILE_PROFILE_ID = "rt-file-v1"
 # Literal closed policies; the broker compares them with its own table (``permission_profiles``).
@@ -95,6 +98,21 @@ class EgressPins:
 
 
 @dataclass(frozen=True, slots=True)
+class LlmGrant:
+    """What an LLM-using run is granted (ADR-020 §24.2): a provider, a model and a budget.
+
+    Chosen by the engagement and the planner, never by a tool or a model. It carries no credential;
+    the lease is issued by the broker after the fence.
+    """
+
+    provider_id: str
+    model: str
+    max_requests: int = 50
+    max_tokens: int = 100_000
+    ttl_seconds: int = 900
+
+
+@dataclass(frozen=True, slots=True)
 class RealLaunchContext:
     execution_id: str
     assessment_id: str
@@ -119,6 +137,7 @@ class RealLaunchContext:
     egress: EgressPins | None = (
         None  # ``internal_only`` only: reach the pinned target via the proxy
     )
+    llm: LlmGrant | None = None  # an adapter that declares ``requires_llm_broker`` needs one
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,8 +153,10 @@ def _check_capabilities(adapter: AdapterCapabilities, ctx: RealLaunchContext) ->
         raise RealRequestDenied("source_mount_unsupported")
     if adapter.requires_temporal_sidecar:
         raise RealRequestDenied("sidecar_unsupported")
-    if adapter.requires_llm_broker:
-        raise RealRequestDenied("llm_broker_unsupported")
+    if adapter.requires_llm_broker and ctx.llm is None:
+        raise RealRequestDenied("llm_grant_required")
+    if ctx.llm is not None and not adapter.requires_llm_broker:
+        raise RealRequestDenied("llm_not_declared")
     if adapter.network_mode is ExecutionNetworkMode.RESTRICTED_EGRESS:
         raise RealRequestDenied("restricted_egress_unsupported")
     if ctx.runtime_kind != "rootless":
@@ -224,6 +245,25 @@ def build_real_request(adapter: AdapterCapabilities, ctx: RealLaunchContext) -> 
                     policy=dict(FILE_POLICY),
                 ),
             )
+        if ctx.llm is not None:
+            entries = (
+                *entries,
+                EntrySlot(
+                    slot_id="llm",
+                    name=LLM_SOCKET,
+                    entry_kind="socket",
+                    permission_profile_id=SOCKET_PROFILE_ID,
+                    policy=dict(SOCKET_POLICY),
+                ),
+                EntrySlot(
+                    slot_id="llmauth",
+                    name=LLM_AUTH,
+                    entry_kind="file",
+                    permission_profile_id=FILE_PROFILE_ID,
+                    policy=dict(FILE_POLICY),
+                ),
+            )
+        if entries:  # one read-only runtime mount serves every entry
             mounts = (MountRef(handle=RUNTIME_HANDLE, mode="ro"), *mounts)
         container = ContainerSlot(
             kind="scanner_container",

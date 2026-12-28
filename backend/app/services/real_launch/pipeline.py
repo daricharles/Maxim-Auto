@@ -38,6 +38,7 @@ from app.domain.execution_adapters import AdapterCapabilities
 from app.services.real_launch.broker_client import PrepareResult, StartResult
 from app.services.real_launch.builder import (
     EgressPins,
+    LlmGrant,
     RealLaunchContext,
     RealRequestBundle,
     RealRequestDenied,
@@ -93,6 +94,43 @@ class EgressUnavailable(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class LlmUnavailable(Exception):
+    """The LLM broker path cannot be provided; ``reason`` is a stable code (ADR-020 §24.2)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class LlmPath(Protocol):
+    """The per-execution Tool LLM Broker server an LLM-using run reaches its model through."""
+
+    async def reserve(self, execution_id: str, grant: LlmGrant) -> None:
+        """Before provisioning: check consent, prove issue and revoke, issue the lease, or raise."""
+        ...
+
+    async def activate(self, execution_id: str) -> None:
+        """Just before the container starts: begin serving, or raise."""
+        ...
+
+    async def teardown(self, execution_id: str) -> None:
+        """Revoke and stop. Idempotent; never raises."""
+        ...
+
+
+class NoLlmPath:
+    """No broker exists: a request that needs one is refused before anything is created."""
+
+    async def reserve(self, execution_id: str, grant: LlmGrant) -> None:
+        raise LlmUnavailable("llm_not_configured")
+
+    async def activate(self, execution_id: str) -> None:
+        raise LlmUnavailable("llm_not_configured")
+
+    async def teardown(self, execution_id: str) -> None:
+        return None
 
 
 class EgressPath(Protocol):
@@ -261,8 +299,10 @@ class RealLaunchPipeline:
         harvest_source: HarvestSource | None = None,
         harvester: Harvester = harvest_output,
         egress: EgressPath | None = None,
+        llm: LlmPath | None = None,
     ) -> None:
         self._egress = egress or NoEgressPath()
+        self._llm = llm or NoLlmPath()
         self._harvest_source, self._harvester = harvest_source, harvester
         self._prelaunch, self._runtime, self._signer = assess_prelaunch, runtime, signer
         self._receipts = receipt_verifier
@@ -273,6 +313,11 @@ class RealLaunchPipeline:
         self._assess_fence, self._nonce = assess_fence, nonce
 
     # -- helpers -----------------------------------------------------------------------------
+
+    async def _teardown_paths(self, execution_id: str) -> None:
+        """Network access and model access end together; each teardown is idempotent."""
+        await self._egress.teardown(execution_id)
+        await self._llm.teardown(execution_id)
 
     async def _revoke(self, execution_id: str) -> list[str]:
         """The credentials-revoked attestation. No execution credentials are issued to a container
@@ -289,7 +334,7 @@ class RealLaunchPipeline:
         spec_hash: str | None = None,
     ) -> PipelineOutcome:  # fmt: skip
         """Stop; if objects exist, ask the reaper to clean them up and say whether that worked."""
-        await self._egress.teardown(execution_id)  # network access first, then the objects
+        await self._teardown_paths(execution_id)  # network access first, then the objects
         cleanup = False
         extra: list[str] = []
         if provisioned:
@@ -321,10 +366,10 @@ class RealLaunchPipeline:
         try:
             outcome = await self._run(inputs)
         except BaseException:  # includes cancellation: the proxy must not keep listening
-            await self._egress.teardown(execution_id)
+            await self._teardown_paths(execution_id)
             raise
         if not outcome.started:
-            await self._egress.teardown(execution_id)
+            await self._teardown_paths(execution_id)
         return outcome
 
     async def _run(self, inputs: PipelineInputs) -> PipelineOutcome:
@@ -354,6 +399,13 @@ class RealLaunchPipeline:
                 return PipelineOutcome(
                     Stage.PROVISION, False, (f"egress_unavailable:{exc.reason}",)
                 )
+
+        if inputs.ctx.llm is not None:  # reserved after egress: a refusal here releases egress too
+            try:
+                await self._llm.reserve(execution_id, inputs.ctx.llm)
+            except LlmUnavailable as exc:
+                await self._egress.teardown(execution_id)
+                return PipelineOutcome(Stage.PROVISION, False, (f"llm_unavailable:{exc.reason}",))
 
         try:
             prepared = await self._runtime.provision(signed_provision, request)
@@ -439,6 +491,14 @@ class RealLaunchPipeline:
                     Stage.START, (f"egress_{exc.reason}",), execution_id=execution_id,
                     provisioned=True, spec_hash=spec.final_spec_hash,
                 )  # fmt: skip
+        if inputs.ctx.llm is not None:
+            try:
+                await self._llm.activate(execution_id)
+            except LlmUnavailable as exc:
+                return await self._abort(
+                    Stage.START, (f"llm_{exc.reason}",), execution_id=execution_id,
+                    provisioned=True, spec_hash=spec.final_spec_hash,
+                )  # fmt: skip
         try:
             started = await self._runtime.start(built.signed, spec.canonical())
         except (ClientUnavailable, OSError) as exc:
@@ -495,7 +555,7 @@ class RealLaunchPipeline:
                         log.exception("real_pipeline_harvest_error")
                         reasons.append("harvest_error")
         finally:
-            await self._egress.teardown(execution_id)  # the scan stopped: nothing may reach out
+            await self._teardown_paths(execution_id)  # the scan stopped: nothing may reach out
             reasons += await self._revoke(execution_id)
             try:
                 reply = await self._runtime.execution_finished(execution_id)

@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -596,6 +597,7 @@ class ExecutionBrokerUdsServer:
             candidate = runtime_root / execution_id[:16] / "b.sock"
         self._socket_path = candidate
         self._server: asyncio.Server | None = None
+        self._prebound = False
         self._connections = ConnectionTracker()
 
     @property
@@ -613,6 +615,17 @@ class ExecutionBrokerUdsServer:
         os.chmod(self._socket_path, 0o660)
         return self._socket_path
 
+    async def serve_on(self, sock: socket.socket) -> None:
+        """Listen on a socket someone else bound (the runtime-directory entry, ADR-020 §24.2).
+
+        The caller owns the path and its ownership; this server never unlinks it itself, and the
+        reaper removes whatever is left (the event loop may already have removed a closed socket).
+        """
+        if self._server is not None:
+            raise ValidationAppError("Broker UDS server is already serving.")
+        self._prebound = True
+        self._server = await asyncio.start_unix_server(self._handle_client, sock=sock)
+
     def revoke(self) -> None:
         """Revoke leases and abort in-flight requests (including upstream calls)."""
         self._service.revoke_execution(self._execution_id)
@@ -624,6 +637,8 @@ class ExecutionBrokerUdsServer:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        if self._prebound:
+            return
         if self._socket_path.exists():
             self._socket_path.unlink(missing_ok=True)
         parent = self._socket_path.parent

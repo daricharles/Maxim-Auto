@@ -64,17 +64,17 @@ class EgressLifecycle:
     allow_private: AllowPrivate
     proxy_factory: ProxyFactory = _prebound_proxy
     _proxies: dict[str, ExecutionEgressProxy] = field(default_factory=dict)
-    _take: Callable[[str], dict[str, socket.socket]] | None = None
+    _take: Callable[[str, str], socket.socket | None] | None = None
     _release: Callable[[str], None] | None = None
 
     def attach(
         self,
         *,
-        take_sockets: Callable[[str], dict[str, socket.socket]],
+        take_socket: Callable[[str, str], socket.socket | None],
         release: Callable[[str], None],
     ) -> None:
         """Connect the entry provisioner (it creates the sockets this lifecycle serves)."""
-        self._take, self._release = take_sockets, release
+        self._take, self._release = take_socket, release
 
     @property
     def active(self) -> tuple[str, ...]:
@@ -112,7 +112,7 @@ class EgressLifecycle:
         proxy = self._proxies.get(execution_id)
         if proxy is None or self._take is None:
             raise EgressUnavailable("egress_not_reserved")
-        sock = self._take(execution_id).get(EGRESS_SOCKET)
+        sock = self._take(execution_id, EGRESS_SOCKET)
         if sock is None:
             raise EgressUnavailable("egress_socket_missing")
         try:

@@ -136,7 +136,7 @@ def test_container_is_locked_down() -> None:
         ({"is_simulated": True}, {}, "adapter_simulated"),
         ({"requires_source_mount_ro": True}, {}, "source_mount_unsupported"),
         ({"requires_temporal_sidecar": True}, {}, "sidecar_unsupported"),
-        ({"requires_llm_broker": True}, {}, "llm_broker_unsupported"),
+        ({"requires_llm_broker": True}, {}, "llm_grant_required"),
         (
             {"network_mode": ExecutionNetworkMode.RESTRICTED_EGRESS},
             {},

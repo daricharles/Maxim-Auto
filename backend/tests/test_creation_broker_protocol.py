@@ -372,7 +372,7 @@ def test_entries_must_match_the_brokers_literal_permission_table(env: Env) -> No
     base = request().slots
     good = EntrySlot(
         slot_id="sock",
-        name="proxy.sock",
+        name="egress.sock",
         entry_kind="socket",
         permission_profile_id="sock-0660",
         policy={"owner": "backend", "mode": "0660"},
@@ -380,7 +380,7 @@ def test_entries_must_match_the_brokers_literal_permission_table(env: Env) -> No
     assert provision(env, req=request(slots=(*base, good))).accepted
     widened = EntrySlot(
         slot_id="sock",
-        name="proxy.sock",
+        name="egress.sock",
         entry_kind="socket",
         permission_profile_id="sock-0660",
         policy={"owner": "backend", "mode": "0666"},
@@ -391,7 +391,7 @@ def test_entries_must_match_the_brokers_literal_permission_table(env: Env) -> No
     )
     unknown = EntrySlot(
         slot_id="sock",
-        name="proxy.sock",
+        name="egress.sock",
         entry_kind="socket",
         permission_profile_id="mystery",
         policy={},

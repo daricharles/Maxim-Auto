@@ -269,8 +269,12 @@ class Taker:
         self.sockets: dict[str, dict[str, socket.socket]] = {}
         self.released: list[str] = []
 
-    def take(self, execution_id: str) -> dict[str, socket.socket]:
-        return self.sockets.pop(execution_id, {})
+    def take(self, execution_id: str, name: str) -> socket.socket | None:
+        held = self.sockets.get(execution_id, {})
+        sock = held.pop(name, None)
+        if not held:
+            self.sockets.pop(execution_id, None)
+        return sock
 
     def release(self, execution_id: str) -> None:
         self.released.append(execution_id)
@@ -283,7 +287,7 @@ def lifecycle(*, allow: bool = True) -> tuple[EgressLifecycle, Taker]:
         return allow
 
     life, taker = EgressLifecycle(allow_private=allow_private), Taker()
-    life.attach(take_sockets=taker.take, release=taker.release)
+    life.attach(take_socket=taker.take, release=taker.release)
     return life, taker
 
 

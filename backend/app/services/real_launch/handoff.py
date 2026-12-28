@@ -50,7 +50,12 @@ from app.services.launch_permission import (
     read_boot_id,
     run_binding_ok,
 )
-from app.services.real_launch.builder import EgressPins, RealLaunchContext, RealRequestBundle
+from app.services.real_launch.builder import (
+    EgressPins,
+    LlmGrant,
+    RealLaunchContext,
+    RealRequestBundle,
+)
 from app.services.real_launch.coordinator import RealLaunchFacts
 from app.services.real_launch.factory import BaseFenceFacts, FencedLaunchService
 from app.services.real_launch.pipeline import PipelineInputs, PipelineOutcome
@@ -73,6 +78,7 @@ class RealPlan:
     hostname_scope_basis: HostnameScopeBasis = HostnameScopeBasis.NOT_APPLICABLE_NO_NETWORK
     pinned_target_set_hash: str | None = None
     egress: EgressPins | None = None  # ``internal_only``: the one destination the proxy may dial
+    llm: LlmGrant | None = None  # an adapter that declares ``requires_llm_broker``: its grant
 
 
 class RealLaunchPlanner(Protocol):
@@ -296,6 +302,7 @@ class RealLaunchHandoff:
                 request_id=secrets.token_hex(32),
                 runtime_kind=row.runtime_kind,
                 egress=plan.egress,
+                llm=plan.llm,
             )
         decision = authorized.decision
         if decision.decision_id is None or decision.request_hash is None:

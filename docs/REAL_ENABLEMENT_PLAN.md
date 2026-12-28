@@ -1,0 +1,69 @@
+# Plan: `real` execution with `cs-http-probe`, strict path (week of 2026-12-28)
+
+Owner goal: a working application that can run real tests. Owner deadline: end of this week
+(Sat 2026-01-02 is the last build day; Sun 01-03 is buffer). This plan is the scope. Anything not
+listed under "In scope" is out of this week. Decisions behind it: ADR-020 §23 and §24.
+
+## Definition of done (all must hold, each is a test or a recorded host output)
+
+1. A user can create an engagement, a target (IP or http URL on a private lab host they own),
+   scope and exclusions, pick an LLM, press **Run**, and a **real** `cs-http-probe` run executes in
+   the rootless, AppArmor-confined container through the creation broker, reaper and egress proxy.
+2. The timer, live status, **Stop**, JSON report on the Desktop (tool, LLM, target, date) and the
+   stats view all work for that run; **Rerun** with the same or different target and LLM works.
+3. Cleanup is attested `verified` / `all_classes_clean`; the run shows it.
+4. All 23 `REAL_REQUIRED_CONTROLS` flags are `True`, each in the change that lands its control, each
+   named in `test_controls_manifest_flags.py` `EVIDENCE`. Full backend suite, `mypy app`, ruff and
+   frontend checks pass.
+5. One full production-flow rehearsal on `wp0s-lab` against a fixture the owner owns, outputs
+   recorded in `deploy/lab/README.md`.
+
+## In scope
+
+| # | Work | Control(s) | Needs |
+|---|---|---|---|
+| 1 | `LlmBrokerLifecycle` + `llm.sock`/`llm.auth` entries, builder, broker policy, tests (ADR §24.2) | C-LLMBROKER | repo |
+| 2 | AppArmor profile rules for the two entries, profile tests | C-APPARMOR | repo, then lab |
+| 3 | Sidecar: option (b): no sidecar adapter can launch as `real`, proved by the denial path; control flips on that proof | C-SIDECAR | repo |
+| 4 | HTTPS Model B: attestation table (**one migration**), evaluator at prelaunch and fence, API, UI form, report wording; HTTPS stays refused without it | C-HTTPS-SCOPE | repo |
+| 5 | `real` creatable for `cs-http-probe` only (registry, creation path, ADR §23.2) | C-PLAN | repo |
+| 6 | Flip each flag with its evidence, update the pinned controls hash in host configs, ship `accepted_classes` for `real` as the owner approves | all | owner approval at the flip |
+| 7 | UI/API: Run, timer, Stop, report, stats, Rerun for a real run | n/a | repo |
+| 8 | Lab rehearsal of the full flow | C-REAPER, C-EGRESS, C-APPARMOR live facts | host key |
+
+## Out of this week (stated, not dropped)
+
+* **Nuclei** adapter and image (needs the official release download, checksum, `nuclei -h` flags,
+  license, hashed templates and an image build; no pinning from memory). Starts after item 8 if time
+  remains; otherwise next week. `nuclei.py` stays untouched until then.
+* **HTTPS Model A** (TLS interception). Design amendment first; next week at the earliest.
+* **Sidecar-requiring adapters** (Shannon): stay unsupported.
+
+These cuts are about time, not about weakening anything: HTTPS to hostnames stays refused until
+Model B is attested or Model A exists; no seccomp or AppArmor weakening; no docker socket mounts.
+
+## Day plan
+
+| Day | Build | Verify |
+|---|---|---|
+| Mon 12-28 | Plan, ADR §24 committed; item 1 lifecycle and builder entries | unit tests, mypy, ruff |
+| Tue 12-29 | Items 1 (broker policy), 2 (profile), 3 | full suite |
+| Wed 12-30 | Item 4 (migration, evaluator, API, UI) | migration tests, full suite |
+| Thu 12-31 | Items 5 and 7 | full suite, frontend checks |
+| Fri 01-01 | Lab session 1: profile load, entries, LLM/egress live facts (owner provisions a key) | recorded in README |
+| Sat 01-02 | Item 6 flag flips (owner approval), item 8 rehearsal | full suite and rehearsal outputs |
+| Sun 01-03 | Buffer, fixes, final report | |
+
+## Rules while following it
+
+* One item at a time; each ends with its tests passing before the next starts.
+* No flag flips except in the change that lands its control; the owner approves the flip commit.
+* A lab-host step that fails stops and is reported; no check is loosened to pass.
+* If an item cannot meet its day, I say so that day, with the reason and the smallest cut.
+
+## What I need from the owner, and when
+
+* Fri 01-01: a fresh `claude-spike` key and the lab host reachable on `127.0.0.1:2222`.
+* Sat 01-02: approval of the flag-flip commit and of the shipped `accepted_classes` for `real`.
+* Anything blocked on a decision: I will ask once, with a recommended answer, and keep working on
+  other items.
