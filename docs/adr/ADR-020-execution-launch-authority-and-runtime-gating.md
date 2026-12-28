@@ -1823,3 +1823,23 @@ Design, handshake rules, epoch rotation and rollout order: `docs/design/reaper-c
   ownership-unknown tasks on every read path for a restarted (`failed`) real run, the untouched raw row,
   the no-task and simulation cases, an active run, and a source scan that no code outside the repository
   reads the raw column. `RealRunControl.test.tsx` covers a failed run with cleanup pending and verified.
+
+---
+
+## 23. Amendment (2026-12-28, owner decisions: path to enabling `real`; repo only, `real` still denied)
+
+**Owner decisions recorded.**
+
+1. **Enablement.** The owner wants `real` switched on. `real_controls_satisfied()` stays all-or-nothing, so no flag is flipped on a promise: **each flag flips only in the change that lands its control together with a test that names it** (§9). Flags with existing evidence flip first; the rest follow their implementation.
+2. **Creation.** `real` may be made creatable for the `cs-http-probe` adapter only. No other adapter becomes creatable by this decision.
+3. **`C-LLMBROKER` and `C-SIDECAR` are to be implemented, not declared not-applicable.** `ToolLLMBroker`/`BrokerRuntimeService` (ADR-009) and `temporal_sidecar` exist; the work is to wire issue, mount and revoke into the real-launch pipeline (token issued after the fence, revoked in `finish` before cleanup is reported) and the sidecar lifecycle, with live-fact checks (§9) and tests. Adapters that declare `requires_llm_broker` stay denied (`llm_broker_declared`) until that lands.
+4. **`C-HTTPS-SCOPE`: both models approved (§7.7).** *Model B* (engagement attestation) first, *Model A* (TLS interception) after. Until a model lands, HTTPS `CONNECT` to hostname targets stays refused and adapters that need it stay denied `https_hostname_enforcement_unavailable`.
+   * Model B: the engagement carries an explicit attestation with evidence and an expiry that each pinned IP serves only authorized hostnames; required at prelaunch and again, unexpired and unchanged, at the fence; basis `attested_dedicated_ip`; reports and the UI say "HTTPS hostname scope is not technically enforced; IP scope only". It needs a new table, an API and a UI form.
+   * Model A: a per-execution interception authority trusted only by that scanner, with the Host, SNI, ECH and domain-fronting suite. A design amendment precedes code.
+5. **Migration authorized.** One new migration under `backend/migrations` for the Model B attestation table (forward-only triggers where the ADR requires them, `migration_guard` downgrade). No other migration is covered.
+6. **Nuclei is un-parked** (supersedes the earlier "no new scanner adapter" decision). It follows `DRAFT-nuclei-first-adapter.md`: official checksum file, flags from the pinned binary's `nuclei -h`, license read from the tag, a hashed template subset, our own image, no seccomp weakening. This needs a lab-host session (download of the official release) and a fresh key; nothing is pinned from memory.
+7. **Lab rehearsal** of the full production flow on `wp0s-lab` against a fixture the owner owns is authorized once creation is enabled for `cs-http-probe`.
+
+**What does not change.** Scope, exclusions, authorization and rate limits stay deterministic; no LLM or tool output widens them; emergency stop wins; unverifiable cleanup is never `verified`. The seccomp profile is not weakened for any tool. A tool that cannot run safely under the available isolation is marked unsupported.
+
+**Status at this amendment.** All 23 flags `False`; shipped `accepted_classes` empty; nothing creatable as `real`.
