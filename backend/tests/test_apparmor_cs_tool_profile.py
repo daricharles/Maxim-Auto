@@ -105,6 +105,7 @@ def test_no_grant_is_writable_outside_the_output_and_runtime_socket() -> None:
     assert sorted(writable) == [
         "/dev/null rw",
         "/mnt/runtime/*.sock rw",
+        "/run/cybersentinel-reaper/*/*.sock rw",
         "owner /mnt/output/* rwk",
     ]
 
@@ -121,3 +122,12 @@ def test_capabilities_mounts_ptrace_and_raw_sockets_are_denied_and_egress_is_not
         assert required in text
     assert "NOT THE EGRESS BOUNDARY" in text
     assert not re.search(r"^\s*(?:allow\s+)?(?:unconfined|capability\s)", text, re.M)
+
+
+def test_the_socket_rule_names_the_host_path_the_server_binds() -> None:
+    # connect() is mediated by the path the backend bound (under the reaper's runtime root), not by
+    # the container's /mnt/runtime view (Session F). The root comes from the lab reaper config.
+    example = (ROOT / "deploy" / "lab" / "etc" / "reaper.json.example").read_text()
+    assert '"runtime_root": "/run/cybersentinel-reaper"' in example
+    assert "/run/cybersentinel-reaper/*/*.sock rw" in rules()
+    assert not any(r.startswith("/run/cybersentinel-reaper") and "**" in r for r in rules())

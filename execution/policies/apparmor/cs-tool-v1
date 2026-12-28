@@ -67,20 +67,26 @@ profile cs-tool-v1 flags=(attach_disconnected,mediate_deleted) {
   # Runtime mount: the protected file and the backend socket. No directory listing.
   /mnt/runtime/* r,
   /mnt/runtime/*.sock rw,
+  # connect() to a unix socket is mediated by the path the *server bound* (the host path under the
+  # reaper's runtime root), not by the container's /mnt/runtime view. Measured in Session F: with
+  # only the /mnt rule above, connect() from the container was denied for the host path.
+  /run/cybersentinel-reaper/*/*.sock rw,
 
   # Approved template subset (read-only; copied into the image at build time).
   /opt/cs-templates/ r,
   /opt/cs-templates/** r,
-  deny /opt/cs-templates/** w,
+  audit deny /opt/cs-templates/** w,
 
   # Flat output: top-level files only, created and written by their owner. No hard links. Nested
-  # paths: `**` is deliberately absent and cs-runc's seccomp denies mkdir/mkdirat (EPERM), which is
-  # what actually prevents subdirectories; AppArmor only adds the explicit deny below.
+  # paths: `**` is deliberately absent. cs-runc's seccomp denies mkdir/mkdirat (EPERM); measured in
+  # Session F, AppArmor also refuses to create directories and nested files here (the `c` perm is
+  # not granted), and the explicit audited deny below makes the attempt visible.
   owner /mnt/output/* rwk,
   audit deny /mnt/output/*/* rwxl,
 
   # No shells or interpreters, no writes outside the output mount. `audit` makes the kernel log a
-  # record per denial (a plain `deny` is silent), for evidence.
+  # record per denial (a plain `deny` is silent). Every deny below is `audit`: measured in Session F,
+  # a plain `deny /var/** w` silenced the overlapping `audit deny /var/tmp/** w`.
   audit deny /bin/sh x,
   audit deny /bin/bash x,
   audit deny /bin/dash x,
@@ -89,10 +95,10 @@ profile cs-tool-v1 flags=(attach_disconnected,mediate_deleted) {
   audit deny /usr/bin/dash x,
   audit deny /tmp/** w,
   audit deny /var/tmp/** w,
-  deny /root/** rw,
-  deny /home/** rw,
-  deny /etc/** w,
-  deny /usr/** w,
-  deny /var/** w,
-  deny /proc/*/mem rw,
+  audit deny /root/** rw,
+  audit deny /home/** rw,
+  audit deny /etc/** w,
+  audit deny /usr/** w,
+  audit deny /var/** w,
+  audit deny /proc/*/mem rw,
 }
