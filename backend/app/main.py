@@ -131,7 +131,11 @@ def create_app(
         return GatewayRecord(execution_id, record.execution_class, record.status)
 
     generation = GenerationSource()
-    heartbeat = None if real_service is None else ReaperHeartbeat(real_service.reaper, generation)
+    heartbeat = (
+        None
+        if real_service is None
+        else ReaperHeartbeat(real_service.reaper, generation, checkpoints=real_service.checkpoints)
+    )
     control = ControlPlane(
         real_stop=(
             None

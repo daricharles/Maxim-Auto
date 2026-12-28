@@ -27,6 +27,7 @@ from app.db.models.launch_decision import (
     ExecutionLaunchDecisionModel,
 )
 from app.db.models.policy import PolicySnapshotModel, ScopeExclusionModel
+from app.db.models.reaper_checkpoint import ReaperLedgerCheckpointModel
 from app.db.models.reaper_projection import ReaperAttestationProjectionModel
 from app.db.models.report_settings import ReportSettingsModel
 from app.db.models.run import AssessmentRunModel
@@ -50,6 +51,7 @@ __all__ = [
     "LLMProviderModel",
     "PolicySnapshotModel",
     "ReaperAttestationProjectionModel",
+    "ReaperLedgerCheckpointModel",
     "ReportSettingsModel",
     "RequestLedgerModel",
     "ScopeExclusionModel",

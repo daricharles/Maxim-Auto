@@ -332,6 +332,36 @@ def test_the_attester_exists_only_when_a_k3_pin_is_configured_and_usable(tmp_pat
             build(attestation=AttestationConfig(pin, "install-1"))
 
 
+def test_the_checkpoint_store_exists_only_when_configured_and_agrees_with_attestation(
+    tmp_path: Path,
+) -> None:
+    from app.services.real_launch.factory import AttestationConfig, CheckpointConfig
+
+    k2 = write_pin(tmp_path / "K2.pub.json")
+    clock = _boot_clock(tmp_path)
+
+    def build(**over: Any) -> FencedLaunchService:
+        return build_real_launch_service(
+            config(tmp_path, k2_pin=k2, **over),
+            session_factory=SimpleNamespace(),  # type: ignore[arg-type]
+            clock=clock,
+            pin_root_uid=os.getuid(),
+        )
+
+    assert build().checkpoints is None
+    store = build(checkpoint=CheckpointConfig("install-1")).checkpoints
+    assert store is not None and (store.installation_id, store.epoch) == ("install-1", "e" * 32)
+    k3 = _k3_pin(tmp_path / "K3.pub.json")
+    build(attestation=AttestationConfig(k3, "install-1"), checkpoint=CheckpointConfig("install-1"))
+    with pytest.raises(RealLaunchConfigError, match="same installation"):
+        build(
+            attestation=AttestationConfig(k3, "install-1"),
+            checkpoint=CheckpointConfig("install-2"),
+        )
+    with pytest.raises(RealLaunchConfigError, match="installation_id is required"):
+        build(checkpoint=CheckpointConfig(""))
+
+
 def test_nothing_in_the_app_imports_the_factory() -> None:
     app = Path(__file__).resolve().parents[1] / "app"
     # Only the composition root and the real_launch package's own config loader and gateway.

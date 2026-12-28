@@ -32,6 +32,8 @@ class ReaperReply:
     older_failed: tuple[str, ...] = ()  # intents that failed before this stop (need an operator)
     stop_state: str | None = None  # the stop's own progress, when the reaper is latched
     awaiting_credentials: tuple[str, ...] = ()  # open intents without a credentials_revoked
+    checkpoint: Checkpoint | None = None  # the reaper's ledger position (``hello`` only)
+    checkpoint_invalid: bool = False  # a checkpoint was present but not well formed
 
 
 def _ids(data: object, key: str) -> tuple[str, ...]:
@@ -44,6 +46,27 @@ def _ids(data: object, key: str) -> tuple[str, ...]:
     ):
         return tuple(value)
     return ()
+
+
+def _checkpoint(data: object) -> tuple[Checkpoint | None, bool]:
+    """``(checkpoint, invalid)``: absent is ``(None, False)``; present but malformed is invalid."""
+    if not isinstance(data, dict) or "checkpoint" not in data:
+        return None, False
+    raw = data["checkpoint"]
+    if not isinstance(raw, dict) or set(raw) != {"epoch", "seq", "head_hash"}:
+        return None, True
+    epoch, seq, head = raw["epoch"], raw["seq"], raw["head_hash"]
+    if (
+        not isinstance(epoch, str)
+        or not EPOCH_RE.match(epoch)
+        or isinstance(seq, bool)
+        or not isinstance(seq, int)
+        or seq < 0
+        or not isinstance(head, str)
+        or not HEX64.match(head)
+    ):
+        return None, True
+    return Checkpoint(epoch, seq, head), False
 
 
 class ReaperBackendClient:
@@ -75,6 +98,7 @@ class ReaperBackendClient:
         failed = _ids(data, "older_failed")
         awaiting = _ids(data, "awaiting_credentials")
         progress = data.get("stop_state") if isinstance(data, dict) else None
+        checkpoint, invalid = _checkpoint(data)
         return ReaperReply(
             bool(out["ok"]),
             reason,
@@ -83,6 +107,8 @@ class ReaperBackendClient:
             failed,
             progress if isinstance(progress, str) and len(progress) <= 32 else None,
             awaiting,
+            checkpoint,
+            invalid,
         )
 
     # -- readiness ---------------------------------------------------------------------------

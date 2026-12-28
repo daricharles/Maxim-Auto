@@ -1767,3 +1767,22 @@ Until now nothing in the backend asked the reaper for its verdict: a finished ru
   button. A queued real run (never started) and every simulation run cancel as before; the control
   plane's emergency stop calls the service directly and is not affected. No per-run reaper stop verb
   is added.
+
+### 22.18 Persisted reaper ledger checkpoint (owner-approved; `real` still denied)
+
+Design, handshake rules, epoch rotation and rollout order: `docs/design/reaper-checkpoint-persistence.md`.
+
+* **Reaper.** A successful backend `hello` returns `data.checkpoint = {epoch, seq, head_hash}` (read
+  after the generation bump). The reaper also treats an echoed position at the same `seq` with a
+  different head as `rollback_suspected`.
+* **Schema** (migration `20261224_0027`, one new table, nothing else changed): `reaper_ledger_checkpoints`
+  keyed by `(installation_id, ledger_epoch)`; checks on `seq >= 0`, a lowercase-hex 64-character head
+  and a lowercase epoch; triggers allow only a higher `seq` or an identical re-observation, never a
+  key change or a delete. Downgrade is guarded like 0025.
+* **Backend.** `SqlCheckpointStore` (`FIRST`/`ADVANCED`/`UNCHANGED`/`REGRESSION`) and the heartbeat:
+  a lower position, the same position with another head, or another epoch is fatal and sticky; a
+  missing or malformed position, or an unreadable/unwritable store, is unhealthy and retried (the
+  gateway refuses); the first position of a new `(installation, epoch)` is stored (trust on first use).
+  Optional `checkpoint: {installation_id}` config section.
+* **Not done.** No host session has run this against a live reaper; the reaper must be upgraded
+  before the section is enabled (rollout order in the design doc).

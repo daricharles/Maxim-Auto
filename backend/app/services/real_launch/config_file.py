@@ -19,6 +19,7 @@ from typing import Any
 from app.core.transport import TransportMode
 from app.services.real_launch.factory import (
     AttestationConfig,
+    CheckpointConfig,
     EntryGrantConfig,
     HttpProbeConfig,
     KeySource,
@@ -40,6 +41,7 @@ _TOP = {
     "entry_grants",
     "http_probe",
     "attestation",
+    "checkpoint",
 }
 _ATTEST = {"k3_pin", "installation_id"}
 _PROBE = {"image_digest", "harvest_dir", "entrypoint"}
@@ -156,6 +158,10 @@ def load_real_launch_config(
             k3_pin=pin,
             installation_id=_str(a, "installation_id"),  # type: ignore[arg-type]
         )
+    checkpoint: CheckpointConfig | None = None
+    if top.get("checkpoint") is not None:
+        c = _obj(top["checkpoint"], {"installation_id"}, "checkpoint")
+        checkpoint = CheckpointConfig(installation_id=_str(c, "installation_id"))  # type: ignore[arg-type]
     return RealLaunchConfig(
         broker_socket=_path(top, "broker_socket"),  # type: ignore[arg-type]
         reaper_socket=_path(top, "reaper_socket"),  # type: ignore[arg-type]
@@ -169,4 +175,5 @@ def load_real_launch_config(
         entry_grants=grants,
         http_probe=probe,
         attestation=attestation,
+        checkpoint=checkpoint,
     )

@@ -1,7 +1,9 @@
-# Design: persisting the reaper ledger checkpoint (DRAFT, awaiting migration approval)
+# Design: persisting the reaper ledger checkpoint (APPROVED, implemented)
 
-Status: **draft for review. No migration exists and none will be written until the owner approves
-this design.** `backend/migrations/` is untouched. `real` stays denied (all control flags `False`,
+Status: **approved by the owner and implemented** (migration `20261224_0027`, ADR-020 §22.18), with
+four additions to the first draft: the same-position/other-head case is fatal in the handshake (not
+only in the triggers), trust on first use with fail-closed health, the epoch-rotation procedure
+(section 6) and the rollout order (section 7). `real` stays denied (all control flags `False`,
 `accepted_classes` empty).
 
 ## 1. Problem
@@ -113,10 +115,75 @@ Store and heartbeat (`tests/test_real_launch_checkpoint_store.py`, extends the h
 11. `rollback_suspected` from the reaper remains fatal and never advances the store;
 12. concurrent `advance` calls leave the maximum (the triggers, not the application, enforce it).
 
-## 5. Decisions needed from the owner before any migration is written
+## 5. Decisions (all approved)
 
-1. Approve the table shape and the trigger rules in 2.2 (or ask for changes).
-2. Approve the reaper protocol change in 2.1 (a reaper release and the lab host's reaper restart come
-   with it; the reaper and backend must roll out together because a backend that requires the
-   checkpoint cannot talk to a reaper that does not send it).
-3. Approve trust-on-first-use for the first row, or require the operator to seed it.
+1. Table shape and trigger rules (2.2).
+2. The reaper protocol change (2.1). Rollout order: section 7 (reaper first, not "together").
+3. Trust on first use for the first row of an `(installation, epoch)`.
+
+## 6. Handshake rules as implemented
+
+The backend sends the stored position (or `None` when no row exists) in every `hello`. On an `ok`
+reply with a store configured:
+
+| Reply | Result |
+|---|---|
+| no `checkpoint`, or a malformed one | handshake fails, **not** healthy (`checkpoint_missing` / `checkpoint_malformed`), retried; this holds on first use too, so rollback detection is never silently off |
+| another epoch than the pinned `expected_epoch` | **fatal** `rollback_suspected` |
+| `seq` lower than stored | **fatal** `rollback_suspected` |
+| same `seq`, different `head_hash` | **fatal** `rollback_suspected` (the same position with another head is another history) |
+| same `seq` and head | accepted, nothing written |
+| higher `seq` | accepted, the row advances |
+| no row yet | accepted, the position is stored (trust on first use) and `reaper_checkpoint_first_use` is logged |
+
+Fatal is sticky: `tick()` keeps answering unhealthy `rollback_suspected` until the backend restarts
+(and then only a correct reaper is accepted again), so a later good-looking answer cannot clear it.
+The reaper makes the same comparison itself (an echoed position that is ahead, of another epoch, or
+at the same position with another head is `rollback_suspected`), so both sides refuse.
+
+A store that cannot be read (before `hello`) or written (after it) makes the heartbeat unhealthy
+(`checkpoint_store_unavailable`) and the launch gateway refuse; it never degrades to sending no
+checkpoint. The SQLite triggers refuse the same regressions if a writer bypasses the service.
+
+Configuration: an optional `checkpoint: {installation_id}` section in the real-launch file (the
+ledger epoch is `expected_epoch`; if `attestation` is also set the installation ids must match).
+Absent: no persisted checkpoint, no rollback check (today's behaviour).
+
+## 7. Epoch rotation (a deliberately new ledger) and restoring a backup
+
+The reaper creates its ledger and a `reaper.epoch` marker together with a random epoch
+(`token_hex(16)`); a ledger restored from an older copy keeps the **same** epoch with a lower
+position, which is exactly what the backend now refuses. There is no way to clear that refusal from
+the backend (rows are never deleted): if the restore is intended, the ledger is replaced and the
+epoch is rotated.
+
+1. **Stop real work.** Use Emergency Stop; wait until the reaper reports `stopped`. Note every
+   execution whose cleanup is not `verified` (their attestations belong to the old epoch and will not
+   verify under the new one; they need a manual host check).
+2. **Stop the backend, then the reaper** (and the forwarder).
+3. **Archive and replace the ledger.** Move the reaper's database and `reaper.epoch` marker aside
+   together (never delete one without the other: the reaper refuses a half ledger) and start the
+   reaper so it creates a new ledger with a new epoch. Record the old epoch and the archive's hash.
+4. **Pin the new epoch everywhere it is aligned:** the backend real-launch `expected_epoch`, the
+   forwarder's and the phase switch's `accepted_epoch` (they must all equal the reaper's new epoch).
+5. **Start the reaper, then the backend.** The heartbeat stores the first position of the new
+   `(installation, epoch)` row (trust on first use, logged). The old epoch's row stays as history.
+6. **Verify:** the heartbeat is healthy, the log shows `reaper_checkpoint_first_use` for the new
+   epoch, and `hello` now carries a stored position.
+
+A new epoch is a new trust anchor; do it only on purpose and write the reason in the audit trail.
+
+## 8. Rollout and rollback order
+
+The reaper's extra `checkpoint` field in the `hello` reply is ignored by a backend that does not
+read it (the reply parser takes only the keys it knows), so the reaper can ship first.
+
+Rollout: **reaper first, then the migration, then the backend**, then add the `checkpoint` section to
+the backend configuration. A backend with the section cannot talk to a reaper that does not send the
+position (it fails closed with `checkpoint_missing`), so never enable the section before the reaper
+is upgraded.
+
+Rollback, in reverse: remove the `checkpoint` section (or redeploy the previous backend, which
+ignores the table); optionally downgrade the migration (it drops the table and triggers and is
+refused while any cleanup is unverified or any execution has not finished); the reaper change can
+stay, it only adds data. Downgrading turns rollback detection off.

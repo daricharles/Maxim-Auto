@@ -376,6 +376,20 @@ def test_the_attestation_section_is_optional_strict_and_absolute(tmp_path: Path)
             load(attestation=bad)
 
 
+def test_the_checkpoint_section_is_optional_and_strict(tmp_path: Path) -> None:
+    def load(**over: Any) -> Any:
+        return load_real_launch_config(
+            _config(tmp_path, **over), transport=TransportMode.SYSTEM_UNIX, root_uid=os.geteuid()
+        )
+
+    assert load().checkpoint is None
+    cfg = load(checkpoint={"installation_id": "i-1"})
+    assert cfg.checkpoint is not None and cfg.checkpoint.installation_id == "i-1"
+    for bad in ({}, {"installation_id": ""}, {"installation_id": "i-1", "extra": 1}):
+        with pytest.raises(RealLaunchConfigError):
+            load(checkpoint=bad)
+
+
 def test_the_config_must_be_root_owned_and_not_writable(tmp_path: Path) -> None:
     path = _config(tmp_path)
     with pytest.raises(RealLaunchConfigError, match="root-owned"):

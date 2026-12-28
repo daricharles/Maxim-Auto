@@ -44,6 +44,7 @@ from app.reaper_service.wire import UdsRpc
 from app.services.real_launch.attestation_fetch import CleanupAttester, sql_projector
 from app.services.real_launch.broker_client import BrokerBackendClient, parse_broker_reply
 from app.services.real_launch.builder import EGRESS_AUTH, RealRequestBundle
+from app.services.real_launch.checkpoint_store import SqlCheckpointStore
 from app.services.real_launch.content_source import ContentUnavailable, FileContentSource
 from app.services.real_launch.coordinator import RealLaunchCoordinator
 from app.services.real_launch.egress import EgressLifecycle, db_allow_private
@@ -126,6 +127,17 @@ class AttestationConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class CheckpointConfig:
+    """Persist and echo the reaper ledger position (ADR-020 §22.18). Absent: no rollback check.
+
+    The ledger epoch is ``expected_epoch``. When ``attestation`` is also configured its
+    installation id must be the same one.
+    """
+
+    installation_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class RealLaunchConfig:
     broker_socket: Path
     reaper_socket: Path  # the reaper's *backend* socket
@@ -139,6 +151,7 @@ class RealLaunchConfig:
     entry_grants: EntryGrantConfig | None = None  # None: create no entries (real stays refused)
     http_probe: HttpProbeConfig | None = None  # None: the first tool is not wired (fail closed)
     attestation: AttestationConfig | None = None  # None: no attestation fetch (stays pending)
+    checkpoint: CheckpointConfig | None = None  # None: no persisted checkpoint (no rollback check)
 
 
 def _provisioner(
@@ -211,6 +224,13 @@ def _validate(cfg: RealLaunchConfig) -> None:
     _need(cfg.broker_socket != cfg.reaper_socket, "the broker and reaper sockets must differ")
     _need(bool(cfg.daemon_id) and bool(cfg.deployment_fingerprint), "daemon identity is required")
     _need(bool(cfg.expected_epoch), "the pinned ledger epoch is required")
+    if cfg.checkpoint is not None:
+        _need(bool(cfg.checkpoint.installation_id), "checkpoint.installation_id is required")
+        _need(
+            cfg.attestation is None
+            or cfg.attestation.installation_id == cfg.checkpoint.installation_id,
+            "checkpoint and attestation must name the same installation",
+        )
     if cfg.host_class_path is not None:
         _need(cfg.host_class_path.is_absolute(), "host_class_path must be an absolute path")
     g = cfg.entry_grants
@@ -243,8 +263,9 @@ class FencedLaunchService:
         clock: PipelineClock,
         egress: EgressLifecycle | None = None,
         attester: CleanupAttester | None = None,
+        checkpoints: SqlCheckpointStore | None = None,
     ) -> None:
-        self._egress, self._attester = egress, attester
+        self._egress, self._attester, self._checkpoints = egress, attester, checkpoints
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
         self._entries = entries
@@ -261,6 +282,10 @@ class FencedLaunchService:
     @property
     def attester(self) -> CleanupAttester | None:
         return self._attester
+
+    @property
+    def checkpoints(self) -> SqlCheckpointStore | None:
+        return self._checkpoints
 
     def _pipeline(self, fence_facts: FenceFactsFor) -> RealLaunchPipeline:
         return RealLaunchPipeline(
@@ -389,6 +414,15 @@ def build_real_launch_service(
                 ledger_epoch=cfg.expected_epoch,
             ),
         )
+    checkpoints = (
+        None
+        if cfg.checkpoint is None
+        else SqlCheckpointStore(
+            session_factory,
+            installation_id=cfg.checkpoint.installation_id,
+            epoch=cfg.expected_epoch,
+        )
+    )
     return FencedLaunchService(
         coordinator=RealLaunchCoordinator(readiness),
         runtime=runtime,
@@ -398,6 +432,7 @@ def build_real_launch_service(
         entries=_provisioner(cfg.entry_grants, egress),
         egress=egress,
         attester=attester,
+        checkpoints=checkpoints,
         recorder=SqlFenceRecorder(session_factory),
         lab_flags=SqlLabFlagReader(session_factory),
         host=host,

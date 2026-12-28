@@ -500,7 +500,10 @@ class Reaper:
             return denied
         mine = self.ledger.checkpoint()
         if last_checkpoint is not None and (
-            last_checkpoint.epoch != mine.epoch or last_checkpoint.seq > mine.seq
+            last_checkpoint.epoch != mine.epoch
+            or last_checkpoint.seq > mine.seq
+            # The same position with a different head is a different history (ADR-020 §22.18).
+            or (last_checkpoint.seq == mine.seq and last_checkpoint.head_hash != mine.head_hash)
         ):
             return Reply(False, "rollback_suspected")
         current = self.ledger.generation
@@ -520,7 +523,14 @@ class Reaper:
             self._last_seen_ms = None
         elif not self._accepting:
             return Reply(False, "needs_higher_generation")
-        return Reply(True, state=self.status_name())
+        # The ledger position the backend persists to detect a later rollback (backend role only).
+        # Read again: the generation bump above may have appended to the ledger.
+        now = self.ledger.checkpoint()
+        return Reply(
+            True,
+            state=self.status_name(),
+            data={"checkpoint": {"epoch": now.epoch, "seq": now.seq, "head_hash": now.head_hash}},
+        )
 
     def liveness(self, peer: Role, generation: int, counter: int, now_ms: int) -> Reply:
         if (denied := self._denied("liveness", peer)) is not None:
