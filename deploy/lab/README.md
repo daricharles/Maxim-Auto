@@ -559,3 +559,49 @@ loopback by design: a host run needs a fixture on a non-loopback address and an 
 `allow_private_targets` (a private address). Any host session after this one should confirm that a
 container can `connect()` to the socket under `cs-runc`, that the read-only runtime mount works, and
 that teardown leaves nothing listening.
+
+## Session H results (wp0s-lab, 2026-12-28, c0 `operator_attested_lab (unverified)`)
+
+Host: kernel 7.0.0-48-generic, machine-id `42bbfe37fc14456393d7912a9f878488`, rootless Docker 29.10.2 (daemon id `332529fe-6b39-412b-8b42-9b1ebbe41358`). Code at commit `1124557` (egress wiring). Same scratch-only rules as Session G: reaper `accepted_classes: ["real"]` and broker `real_enabled: true` **in the scratch files only**, fresh K1-K4, a fixture on a private address, no external targets. In the repository `real` stayed denied: shipped `accepted_classes` empty, every control flag `False`, `MockExecutionAdapter`, `nuclei.py` and `backend/migrations` untouched. No repository file other than this README changed. No reboot.
+
+**Verdict: the egress path works end to end on the host (success, tool-reported failure, policy refusal, teardown) once `br_netfilter` is loaded. Without it the broker's `--internal`/`icc=false` network cannot be created (finding 1). The revert had one side effect on the rootful Docker bridge (finding 5).**
+
+### 1. Image, configuration, profile
+
+- Builder `gcc@sha256:5a07fd96b737548c7e4a006560bbec0b7b9ee49903d23b25d0241def7d372567` pulled to the identical digest. Two `--no-cache` builds (`--provenance=false --sbom=false`, `rewrite-timestamp=true`, `SOURCE_DATE_EPOCH=0`) gave the identical image id `sha256:2861efaeb939bec9c2cfb877f38a4f52bf0ba458e8b7faf066896a36a3dbf077` (user 65532:65532, 2997080 bytes, created 1970-01-01).
+- Broker and backend configuration agree (`AGREE: True`): the single `approved_images` entry equals the backend `http_probe.image_digest`, and the entrypoint `["/usr/local/bin/cs-umask-exec","/usr/local/bin/cs-http-probe"]` equals the broker's `entrypoints["http-probe-v1"]` and the repository's `BROKER_ENTRYPOINT`. The broker config carried `mount_handles.runtime` (`ro`, `/run/cybersentinel-reaper`), `per_execution_mounts: ["runtime","output"]` and the closed `permission_profiles` `rt-socket-v1` / `rt-file-v1`.
+- `cs-tool-v1` loaded with `apparmor_parser -r`; `aa-status --json` reported `{'cs-tool-v1': 'enforce'}`. Reaper, forwarder, phase switch and creation broker were active; the nft table `inet cybersentinel_egress` existed.
+- `cs-runc` registered in the rootless `daemon.json` (`runtimes: cs-runc, io.containerd.runc.v2, runc`).
+
+### 2. Finding 1: the internal network needs `br_netfilter`
+
+First `prepare` (fixture `10.0.2.15:18080`, `allow_private_targets`): `reserve` passed, the request declared `runtime_dir`, `egress.sock`, `egress.auth`, the network, the scanner and the output staging, and the broker refused with `daemon_status_500`. The rootless daemon's log: `POST /networks/create ... cannot restrict inter-container communication or run without the userland proxy: stat /proc/sys/net/bridge/bridge-nf-call-iptables: no such file or directory`. The module was not loaded (`/proc/sys/net/bridge` absent). No earlier session had created this network (E to G used network `none`). The reaper cleaned the refused execution (attested `all_classes_clean`, `verified`). After the owner approved it, `modprobe br_netfilter` (exit 0) created `/proc/sys/net/bridge/*` with `bridge-nf-call-iptables = 1` and the same request then succeeded. `DOCKER_IGNORE_BR_NETFILTER_ERROR` was not used. ADR-020 §7.3 puts the scanner on network `none` unless a sidecar needs `cs-internal-<id>`; the builder currently adds the internal network for every `internal_only` request although this tool needs none (design question, not changed here).
+
+### 3. Entries, mounts and container (prepared, before start)
+
+- Reaper's independent observation (`ReaperEntryEvidence`, verifier `reaper`): `egress.auth` file `rt-file-v1` `{'owner': 'backend', 'mode': '0440', 'acl': 'user::r--,user:mapped:r--,group::---,mask::r--,other::---'}`; `egress.sock` socket `rt-socket-v1` `{'owner': 'backend', 'mode': '0620', 'acl': 'user::rw-,user:mapped:-w-,group::---,mask::-w-,other::---'}`.
+- On the host (`stat`, `getfacl`): `-r--r-----+ cybersentinel cybersentinel egress.auth` with `user:265531:r--`; `srw--w----+ cybersentinel cybersentinel egress.sock` with `user:265531:-w-`; the execution directory `drwxrwx---+ cybersentinel-reaper` with `user:cybersentinel:rwx`, `user:cybersentinel-runtime:--x`, `user:265531:--x`.
+- Container: runtime `cs-runc`, annotation `io.cybersentinel.apparmor-profile:cs-tool-v1`, user 65532:65532, read-only rootfs, CapDrop ALL, not privileged, entrypoint `[cs-umask-exec cs-http-probe]`, cmd `[--egress http://10.0.2.15:18080]`, network `cs-net-<id>`. Mounts: `/var/lib/cybersentinel-reaper-staging/<id> -> /mnt/output rw=true`, `/run/cybersentinel-reaper/<id> -> /mnt/runtime rw=false`. Network: `internal=true driver=bridge icc=false`.
+- The broker `start` verb was not run (it needs a fence-bound launch record, unavailable while the flags are `False`); containers were started with `docker start` as the runtime user, as in Session G. The pipeline order was driven by hand: `reserve`, broker `prepare`, entry creation, reaper evidence, `activate`, `docker start`, supervisor.
+
+### 4. Runs (fixture: `python3 -m http.server 18080 --bind 10.0.2.15`)
+
+| Run | Result |
+|---|---|
+| Success (fixture up, `allow_private_targets`) | proxy served; fixture log `10.0.2.15 "GET / HTTP/1.0" 200`; row `completed`, exit 0; harvested `results.jsonl` (0600 copy, 140 bytes) `{"schema":"cs-http-probe/1","url":"http://10.0.2.15:18080","status":200,"bytes":739,"server":"SimpleHTTP/0.6 Python/3.14.4","elapsed_ms":6}`; 1 evidence row; finding `HTTP service answered with status 200` (info) on `http://10.0.2.15:18080`; audit `execution.completed`, cleanup `pending`; supervisor finished in 0.2 s |
+| Failure (fixture stopped) | the proxy's dial failed (502 with `X-CS-Egress-Error`); harvested `{"schema":"cs-http-probe/1","url":"http://10.0.2.15:18080","error":"connect_failed"}` (85 bytes); row `failed`, audit `execution.failed` with `reason_codes: ["tool_reported_connect_failed"]`, 0 evidence rows, 0 findings; supervisor 2.7 s |
+| Refused (engagement without `allow_private_targets`) | `reserve REFUSED -> EgressUnavailable egress_scope_refused`; `egress.active: ()`; nothing was provisioned |
+
+After each run: `egress.active` was empty, connecting to the socket path gave `FileNotFoundError`, no container remained, the network `cs-net-<id>` was gone, `/run/cybersentinel-reaper` and `/var/lib/cybersentinel-reaper-staging` held no per-execution directory, `scan_state` was refused (`not_open`) and the reaper attested `all_classes_clean` / `verified`. The kernel log held no `apparmor="DENIED"` record for `cs-tool-v1` during the runs: the container's `connect()` to the socket on the read-only runtime mount, the credential read and the flat output write all worked under `cs-runc` and the global seccomp policy.
+
+### Findings
+
+1. `br_netfilter` is a prerequisite of the broker's internal network on this host (section 2).
+2. First attempt of the success run (my driver started supervision before `docker start`): `scan_state` reports `exited` for a created, never-started container (Session G finding 3), so supervision ended at once, the harvest was empty (`output_files_unexpected`) and cleanup removed the container. The fixture log still showed the probe's proxied request. The supervisor must not begin before the start has been confirmed; today the hand-off calls it only after a successful start, so only this hand-driven order was affected.
+3. Reaper `status` reads `degraded` after a driver exits (backend heartbeat lapse), as in Session G; each run's own heartbeat was healthy.
+4. Reporting bug in my driver (column name), as in Session G; no effect on results.
+5. **Revert side effect on the rootful Docker bridge.** `modprobe -r br_netfilter` also unloads dependencies that become unused, and unloading `bridge` deletes existing bridge devices. The interface `docker0` (172.17.0.1/16) was present at the start of the session and was absent after the revert. The rootful `docker` service is active with 0 containers. `bridge` was reloaded afterwards; `docker0` returns when the rootful daemon starts again. Future sessions should use `rmmod br_netfilter` (no dependency removal) and record `lsmod | grep bridge` before loading.
+
+### Revert (verified, except finding 5)
+
+All containers; images `cs-http-probe:b1`, `:b2` and the pulled `gcc@sha256:5a07...` (BuildKit cache pruned, 552.3 MB); nft table `inet cybersentinel_egress`; the `cs-tool-v1` profile (`aa-status` count 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`, `/etc/apparmor.d/cs-tool-v1`, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, the state, harvest and runtime directories, `/var/lib/systemd/credential.secret` (created this session), `/tmp/h*`; the fixture process was stopped by pid. `daemon.json` is `{"live-restore": true}` again (daemon id unchanged, runtimes `runc` only, socket ACL intact). `python3-pydantic` and its five dependencies were purged (0 remain). `br_netfilter` is unloaded (`/proc/sys/net/bridge` absent). Images remain `python:3-slim`, `busybox`, `hello-world`. Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove; the Session H private key stays only in the local scratchpad.
