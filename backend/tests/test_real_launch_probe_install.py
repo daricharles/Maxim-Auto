@@ -14,6 +14,7 @@ import pytest
 
 from app.core.config import Settings
 from app.core.transport import TransportMode
+from app.creation_broker.canonical import sha256_hex
 from app.db.session import DatabaseManager
 from app.domain.controls_manifest import REAL_REQUIRED_CONTROLS
 from app.domain.execution_adapters import ExecutionAdapterRegistry
@@ -33,13 +34,12 @@ from app.services.real_launch.probe_install import (
     pinned_set_hash,
 )
 from app.services.real_launch.supervisor import HarvestingSupervisor
-from tests.nuclei_fixture import PINNED_SET
 from tests.test_launch_decisions_stage3 import _db_file, _make_env
 from tests.test_real_launch_wiring import _config
 from tests.test_scanning_engine import _seed_and_queue
 
 DIGEST = "sha256:" + "d" * 64
-URL = "http://127.0.0.1:18080"
+URL = "http://10.0.0.5:18080"
 EID = "11111111-1111-4111-8111-111111111111"
 
 
@@ -60,7 +60,7 @@ def _none() -> None:
 
 
 def _service() -> Any:
-    return SimpleNamespace(reaper=SimpleNamespace(scan_state=lambda _e: "running"))
+    return SimpleNamespace(reaper=SimpleNamespace(scan_state=lambda _e: "running"), egress=None)
 
 
 def _handoff(state: Any) -> RealLaunchHandoff:
@@ -127,7 +127,7 @@ async def test_a_planner_without_a_supervisor_still_refuses_with_the_supervisor_
 
 
 async def _target_source(_eid: str) -> PlannedTarget | None:
-    return PlannedTarget(URL, PINNED_SET)
+    return PlannedTarget(URL, sha256_hex(["10.0.0.5:18080"]))
 
 
 # -- configured: both seams, nothing else moves --------------------------------------------------
@@ -154,7 +154,7 @@ async def test_configured_installs_both_seams_and_the_handoff_accepts_the_plan(
     plan, reason = await _handoff(state).precheck(EID)
     assert reason == "" and plan is not None
     assert plan.image_digest == DIGEST and plan.entrypoint_id == hp.ENTRYPOINT_ID
-    assert plan.args == (URL,) and plan.env == {}
+    assert plan.args == ("--egress", URL) and plan.env == {}
     # installing grants nothing: the gates are exactly where they were
     assert dict(REAL_REQUIRED_CONTROLS) == flags and not any(REAL_REQUIRED_CONTROLS.values())
     assert _accepted_default() == default == frozenset()
@@ -257,10 +257,8 @@ def test_the_broker_example_still_loads_and_names_no_probe_entry() -> None:
 
 
 def test_the_pinned_set_is_the_one_named_destination() -> None:
-    from app.creation_broker.canonical import sha256_hex
-
-    assert pinned_set_hash(URL) == sha256_hex(["127.0.0.1:18080"])
-    assert pinned_set_hash(URL) != pinned_set_hash("http://127.0.0.1:18081")
+    assert pinned_set_hash(URL) == sha256_hex(["10.0.0.5:18080"])
+    assert pinned_set_hash(URL) != pinned_set_hash("http://10.0.0.5:18081")
 
 
 async def test_the_target_source_reads_only_a_url_target_of_the_execution(tmp_path: Path) -> None:

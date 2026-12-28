@@ -1589,3 +1589,46 @@ The reply to `stop` was `stop_failed` although the stop had worked. The state wa
   observed digest is the configured one and the broker's approved-image check is the real gate.
   The pinned target set is the adapter's definition (the one `ip:port` destination, hashed with
   the broker's canonical hashing); Session G confirms the network layer pins the same destination.
+
+### 22.12 Amendment (the egress path of an `internal_only` run; repo only, `real` still denied)
+
+Closes the Session G finding that no `internal_only` run could reach its target (§7.3 was design
+only). Nothing here flips a control flag, adds an accepted class or touches the migrations.
+
+* **Request shape.** A plan that carries `egress` (one pinned IPv4 `ip:port`) makes the builder add
+  two backend-created runtime-directory entries and a read-only `runtime` mount (`/mnt/runtime`):
+  `egress.sock` (socket, profile `rt-socket-v1`, mode 0620, `RT_SOCKET_ACL_V1`) and `egress.auth`
+  (protected file, profile `rt-file-v1`, mode 0440, `RT_PROTECTED_FILE_ACL_V1`). The pinned-set hash
+  must equal the hash of that `ip:port` (`egress_pin_mismatch`), and the network mode must be
+  `internal_only` (`egress_requires_internal_only`). Both views of the request still agree, the
+  reaper still verifies the entries independently, and the broker's closed `permission_profiles`
+  and `mount_handles` still decide (config examples in `execution/images/http-probe/README.md`).
+* **Lifecycle** (`real_launch/egress.py`, hooks in the pipeline). `reserve` runs before anything is
+  created: it builds the scope from the pinned destination and the engagement's own
+  `allow_private_targets` (unreadable means no) through the proxy's address policy, which refuses
+  loopback, link-local and metadata addresses always and private ones without the opt-in. `activate`
+  starts serving on the socket the provisioner bound, immediately before `start`. `teardown`
+  (idempotent) revokes, severs connections, stops the server and closes a socket that never
+  listened; it runs on every refused or failed pass, before the cleanup request in an abort, at the
+  start of `finish` (before the credentials-revoked attestation), when supervision ends for any
+  reason (finished, failed, cancelled) and at process shutdown. A live scan keeps its proxy
+  (`finish` does nothing without `scan_stopped`).
+* **Proxy.** It gains a pre-bound mode (`socket_dir=None`, `serve_on`): it creates and unlinks no
+  path (the entry is the reaper's directory's). An IP-only scope (no hostname) reaches exactly its
+  pinned IP and port. Every refusal the proxy itself generates carries `X-CS-Egress-Error: 1`.
+* **Credential.** The per-execution proxy credential reaches the container only through the
+  protected `egress.auth` entry, never in the request, an argument or the environment. The proxy's
+  `Proxy-Authorization` check is unchanged.
+* **Probe.** `cs-http-probe --egress <url>` connects to `/mnt/runtime/egress.sock`, sends an
+  absolute-form request with the credential and reports a proxy-generated refusal as
+  `connect_failed`, never as a finding (a target could forge the header; the only effect is a false
+  `connect_failed`). The planner now accepts a bare `http://<IPv4>:<port>` origin that is not
+  loopback; the loopback fixture is therefore no longer plannable, because the proxy's address
+  policy forbids loopback by design. A host success run needs a non-loopback fixture address and an
+  engagement with `allow_private_targets`.
+* **AppArmor.** `cs-tool-v1` needed no change: it already grants `network unix stream`,
+  `/mnt/runtime/* r`, `/mnt/runtime/*.sock rw` and the host-path `/run/cybersentinel-reaper/*/*.sock rw`
+  (a test pins that nothing else under the runtime mount is writable).
+* **Not verified on a host.** That `connect()` from the container reaches the backend socket under
+  `cs-runc` and the global seccomp policy, that a read-only bind mount of the runtime directory
+  works as designed, and the whole request against a real broker. The next host session checks them.

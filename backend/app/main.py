@@ -227,6 +227,9 @@ def create_app(
         supervisor = getattr(application.state, "real_run_supervisor", None)
         if supervisor is not None:
             supervisor.cancel_all()  # a stopped backend watches nothing; the lapse cleans up
+        egress = None if real_service is None else real_service.egress
+        if egress is not None:
+            await egress.close_all()  # nothing may keep listening for a stopped backend
         heartbeat_stop.set()
         if heartbeat_task is not None:
             await heartbeat_task

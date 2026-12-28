@@ -37,6 +37,7 @@ from app.creation_broker.signing import RecordSigner, RecordVerifier, SignedReco
 from app.domain.execution_adapters import AdapterCapabilities
 from app.services.real_launch.broker_client import PrepareResult, StartResult
 from app.services.real_launch.builder import (
+    EgressPins,
     RealLaunchContext,
     RealRequestBundle,
     RealRequestDenied,
@@ -84,6 +85,43 @@ class EntryProvisioningError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class EgressUnavailable(Exception):
+    """The egress path cannot be provided; ``reason`` is a stable code."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class EgressPath(Protocol):
+    """The proxy that carries an ``internal_only`` run to its one pinned target (§7.3)."""
+
+    async def reserve(self, execution_id: str, pins: EgressPins) -> None:
+        """Before provisioning: validate the destination and prepare the proxy, or raise."""
+        ...
+
+    async def activate(self, execution_id: str) -> None:
+        """Just before the container starts: begin serving, or raise."""
+        ...
+
+    async def teardown(self, execution_id: str) -> None:
+        """Revoke and stop. Idempotent; never raises."""
+        ...
+
+
+class NoEgressPath:
+    """No proxy exists: a request that needs one is refused before anything is created."""
+
+    async def reserve(self, execution_id: str, pins: EgressPins) -> None:
+        raise EgressUnavailable("egress_not_configured")
+
+    async def activate(self, execution_id: str) -> None:
+        raise EgressUnavailable("egress_not_configured")
+
+    async def teardown(self, execution_id: str) -> None:
+        return None
 
 
 class EntryProvisioner(Protocol):
@@ -222,7 +260,9 @@ class RealLaunchPipeline:
         nonce: Callable[[], str] = lambda: secrets.token_hex(32),
         harvest_source: HarvestSource | None = None,
         harvester: Harvester = harvest_output,
+        egress: EgressPath | None = None,
     ) -> None:
+        self._egress = egress or NoEgressPath()
         self._harvest_source, self._harvester = harvest_source, harvester
         self._prelaunch, self._runtime, self._signer = assess_prelaunch, runtime, signer
         self._receipts = receipt_verifier
@@ -249,6 +289,7 @@ class RealLaunchPipeline:
         spec_hash: str | None = None,
     ) -> PipelineOutcome:  # fmt: skip
         """Stop; if objects exist, ask the reaper to clean them up and say whether that worked."""
+        await self._egress.teardown(execution_id)  # network access first, then the objects
         cleanup = False
         extra: list[str] = []
         if provisioned:
@@ -275,6 +316,18 @@ class RealLaunchPipeline:
     # -- the pass ----------------------------------------------------------------------------
 
     async def run(self, inputs: PipelineInputs) -> PipelineOutcome:
+        """One pass. The egress proxy never outlives a pass that did not start the scan."""
+        execution_id = inputs.ctx.execution_id
+        try:
+            outcome = await self._run(inputs)
+        except BaseException:  # includes cancellation: the proxy must not keep listening
+            await self._egress.teardown(execution_id)
+            raise
+        if not outcome.started:
+            await self._egress.teardown(execution_id)
+        return outcome
+
+    async def _run(self, inputs: PipelineInputs) -> PipelineOutcome:
         execution_id = inputs.ctx.execution_id
         report = await asyncio.to_thread(self._prelaunch, inputs.adapter, inputs.ctx, inputs.facts)
         if not report.allowed or report.bundle is None:
@@ -293,6 +346,14 @@ class RealLaunchPipeline:
         except RealRequestDenied as exc:
             return PipelineOutcome(Stage.PROVISION, False, (exc.reason,))
         signed_provision = self._signer.sign(provision_record)
+
+        if inputs.ctx.egress is not None:  # before anything exists: a refusal needs no cleanup
+            try:
+                await self._egress.reserve(execution_id, inputs.ctx.egress)
+            except EgressUnavailable as exc:
+                return PipelineOutcome(
+                    Stage.PROVISION, False, (f"egress_unavailable:{exc.reason}",)
+                )
 
         try:
             prepared = await self._runtime.provision(signed_provision, request)
@@ -370,6 +431,14 @@ class RealLaunchPipeline:
                 provisioned=True, spec_hash=spec.final_spec_hash,
             )  # fmt: skip
 
+        if inputs.ctx.egress is not None:
+            try:
+                await self._egress.activate(execution_id)
+            except EgressUnavailable as exc:
+                return await self._abort(
+                    Stage.START, (f"egress_{exc.reason}",), execution_id=execution_id,
+                    provisioned=True, spec_hash=spec.final_spec_hash,
+                )  # fmt: skip
         try:
             started = await self._runtime.start(built.signed, spec.canonical())
         except (ClientUnavailable, OSError) as exc:
@@ -426,6 +495,7 @@ class RealLaunchPipeline:
                         log.exception("real_pipeline_harvest_error")
                         reasons.append("harvest_error")
         finally:
+            await self._egress.teardown(execution_id)  # the scan stopped: nothing may reach out
             reasons += await self._revoke(execution_id)
             try:
                 reply = await self._runtime.execution_finished(execution_id)

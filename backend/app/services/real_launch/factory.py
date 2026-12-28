@@ -41,9 +41,10 @@ from app.domain.launch_decision import FenceFacts
 from app.keytool.pins import PinError, load_pin
 from app.reaper_service.wire import UdsRpc
 from app.services.real_launch.broker_client import BrokerBackendClient, parse_broker_reply
-from app.services.real_launch.builder import RealRequestBundle
-from app.services.real_launch.content_source import FileContentSource
+from app.services.real_launch.builder import EGRESS_AUTH, RealRequestBundle
+from app.services.real_launch.content_source import ContentUnavailable, FileContentSource
 from app.services.real_launch.coordinator import RealLaunchCoordinator
+from app.services.real_launch.egress import EgressLifecycle, db_allow_private
 from app.services.real_launch.entry_evidence import ReaperEntryEvidence
 from app.services.real_launch.entry_provisioner import RuntimeEntryProvisioner
 from app.services.real_launch.fence import RealFenceFacts
@@ -125,10 +126,21 @@ class RealLaunchConfig:
     http_probe: HttpProbeConfig | None = None  # None: the first tool is not wired (fail closed)
 
 
-def _provisioner(grants: EntryGrantConfig | None) -> EntryProvisioner:
+def _provisioner(
+    grants: EntryGrantConfig | None, egress: EgressLifecycle | None = None
+) -> EntryProvisioner:
     if grants is None:
         return NoEntryProvisioner()
-    return RuntimeEntryProvisioner(
+    files = None if grants.content_dir is None else FileContentSource(grants.content_dir)
+
+    def content(execution_id: str, name: str) -> bytes:
+        if egress is not None and name == EGRESS_AUTH:  # the proxy credential, never a file
+            return egress.content(execution_id, name)
+        if files is None:
+            raise ContentUnavailable("content_store_unavailable")
+        return files(execution_id, name)
+
+    provisioner = RuntimeEntryProvisioner(
         runtime_root=grants.runtime_root,
         reaper_uid=grants.reaper_uid,
         subjects=lambda: resolve_subjects(
@@ -138,8 +150,11 @@ def _provisioner(grants: EntryGrantConfig | None) -> EntryProvisioner:
             container_uid=grants.container_uid,
             subuid_path=grants.subuid_path,
         ),
-        content=None if grants.content_dir is None else FileContentSource(grants.content_dir),
+        content=content,
     )
+    if egress is not None:
+        egress.attach(take_sockets=provisioner.take_sockets, release=provisioner.close)
+    return provisioner
 
 
 def _need(ok: bool, why: str) -> None:
@@ -211,7 +226,9 @@ class FencedLaunchService:
         host: HostClassPort,
         reaper: ReaperBackendClient,
         clock: PipelineClock,
+        egress: EgressLifecycle | None = None,
     ) -> None:
+        self._egress = egress
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
         self._entries = entries
@@ -220,6 +237,10 @@ class FencedLaunchService:
     @property
     def reaper(self) -> ReaperBackendClient:
         return self._reaper
+
+    @property
+    def egress(self) -> EgressLifecycle | None:
+        return self._egress
 
     def _pipeline(self, fence_facts: FenceFactsFor) -> RealLaunchPipeline:
         return RealLaunchPipeline(
@@ -233,6 +254,7 @@ class FencedLaunchService:
             evidence=self._evidence,
             entries=self._entries,
             harvest_source=self._reaper,
+            egress=self._egress,
         )
 
     async def launch(
@@ -323,13 +345,19 @@ def build_real_launch_service(
         if cfg.host_class_path is not None
         else NoHostClass()
     )
+    egress = (
+        None
+        if cfg.entry_grants is None
+        else EgressLifecycle(allow_private=db_allow_private(session_factory))
+    )
     return FencedLaunchService(
         coordinator=RealLaunchCoordinator(readiness),
         runtime=runtime,
         signer=signer,
         receipt_verifier=receipts,
         evidence=ReaperEntryEvidence(reaper.observe_entries),
-        entries=_provisioner(cfg.entry_grants),
+        entries=_provisioner(cfg.entry_grants, egress),
+        egress=egress,
         recorder=SqlFenceRecorder(session_factory),
         lab_flags=SqlLabFlagReader(session_factory),
         host=host,

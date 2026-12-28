@@ -17,14 +17,17 @@ from typing import Any
 
 import pytest
 
+from app.creation_broker.canonical import sha256_hex
 from app.domain.scanners import FindingSeverity
 from app.services.real_launch import http_probe as hp
+from app.services.real_launch.builder import EgressPins
 from app.services.real_launch.harvest import HarvestResult
 from app.services.real_launch.nuclei import PlannedTarget, reaper_readable
-from tests.nuclei_fixture import PINNED_SET, loopback_server
+from tests.nuclei_fixture import loopback_server
 
 DIGEST = "sha256:" + "d" * 64
-URL = "http://127.0.0.1:18080"
+URL = "http://10.0.0.5:8080"
+PINNED_SET = sha256_hex(["10.0.0.5:8080"])
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "execution" / "images" / "http-probe"
 
@@ -77,11 +80,12 @@ async def test_the_shipped_approved_list_is_empty_so_nothing_is_planned() -> Non
 # -- planner -----------------------------------------------------------------------------------
 
 
-async def test_a_reviewed_image_and_a_loopback_target_produce_a_closed_plan() -> None:
+async def test_a_reviewed_image_and_a_private_ip_target_produce_a_closed_plan() -> None:
     p = planner()
     plan = await p.plan("e1")
     assert plan is not None
-    assert plan.args == (URL,) and plan.env == {} and plan.entrypoint_id == "http-probe-v1"
+    assert plan.args == ("--egress", URL) and plan.env == {}
+    assert plan.entrypoint_id == "http-probe-v1" and plan.egress == EgressPins("10.0.0.5", 8080)
     assert plan.image_digest == DIGEST and plan.pinned_target_set_hash == PINNED_SET
     assert plan.adapter.is_simulated is False and plan.adapter.supported_target_types == ("url",)
     assert p.planned_urls == {"e1": URL}
@@ -92,10 +96,15 @@ async def test_a_reviewed_image_and_a_loopback_target_produce_a_closed_plan() ->
     [
         ({"approved": ()}, "no_approved_image"),
         ({"url": None}, "target_unavailable"),
-        ({"url": "https://127.0.0.1:8443"}, "target_scheme_not_http"),
-        ({"url": "http://10.0.0.5:8080"}, "target_not_loopback_fixture"),
-        ({"url": "http://127.0.0.1:80"}, "target_port_invalid"),
-        ({"url": "http://127.0.0.1:8080/x"}, "target_not_a_bare_origin"),
+        ({"url": "https://10.0.0.5:8443"}, "target_scheme_not_http"),
+        ({"url": "http://127.0.0.1:8080"}, "target_loopback_not_proxyable"),
+        ({"url": "http://localhost:8080"}, "target_not_ipv4_literal"),
+        ({"url": "http://10.0.0.5"}, "target_port_invalid"),
+        ({"url": "http://10.0.0.5:0"}, "target_port_invalid"),
+        ({"url": "http://010.0.0.5:8080"}, "target_not_ipv4_literal"),
+        ({"url": "http://u:p@10.0.0.5:8080"}, "target_invalid"),
+        ({"url": "http://10.0.0.5:8080/x"}, "target_not_a_bare_origin"),
+        ({"pinned": sha256_hex(["10.0.0.5:8081"])}, "pinned_target_set_mismatch"),
         ({"pinned": "nothex"}, "pinned_target_set_invalid"),
         ({"observed": None}, "image_digest_mismatch"),
         ({"observed": "sha256:" + "e" * 64}, "image_digest_mismatch"),

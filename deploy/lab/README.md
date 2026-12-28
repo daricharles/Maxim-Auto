@@ -546,3 +546,16 @@ The reaper did not remove that foreign (non-broker) labeled container (ownership
 ### Revert (verified)
 
 All containers; images `cs-http-probe:*` and the pulled `gcc@sha256:5a07...` (BuildKit cache pruned, 567.5 MB); the nft table `inet cybersentinel_egress`; the loaded `cs-tool-v1` profile (`aa-status` count 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`, `/etc/apparmor.d/cs-tool-v1`, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, state, harvest and runtime directories, `/var/lib/systemd/credential.secret` (created during this session by keytool), `/tmp/g*` and `/tmp/lab*`; the fixture process was gone. `daemon.json` is `{"live-restore": true}` again (daemon id unchanged, runtimes `runc` only, socket ACL intact). `python3-pydantic` and its five dependencies were purged (0 remain). Remaining images: `python:3-slim`, `busybox`, `hello-world`. Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove; the Session G private key stays only in the local scratchpad.
+
+### Egress path of an `internal_only` run (repo-only, not yet run on the host)
+
+A plan with a pinned destination makes the request carry the runtime directory entries `egress.sock`
+and `egress.auth` and a read-only `/mnt/runtime` mount (ADR-020 §22.12). The broker configuration must
+therefore also hold: `mount_handles.runtime` (`ro`, path `/run/cybersentinel-reaper`),
+`per_execution_mounts` listing `runtime` next to `output`, and `permission_profiles` `rt-socket-v1`
+and `rt-file-v1` with the literal policies shown in `execution/images/http-probe/README.md`. The
+planner now takes a bare `http://<IPv4>:<port>` origin that is not loopback, because the proxy refuses
+loopback by design: a host run needs a fixture on a non-loopback address and an engagement with
+`allow_private_targets` (a private address). Any host session after this one should confirm that a
+container can `connect()` to the socket under `cs-runc`, that the read-only runtime mount works, and
+that teardown leaves nothing listening.

@@ -22,8 +22,10 @@ from pydantic import ValidationError
 
 from app.creation_broker.canonical import canonical_bytes, sha256_hex
 from app.creation_broker.policy import SECRET_NAME, SECRET_VALUE, network_name
+from app.creation_broker.posix_acl import RT_PROTECTED_FILE_ACL_V1, RT_SOCKET_ACL_V1
 from app.creation_broker.records import (
     ContainerSlot,
+    EntrySlot,
     MountRef,
     NetworkSlot,
     OutputStagingSlot,
@@ -46,6 +48,17 @@ T_PROV_MAX_NS = 60 * 1_000_000_000  # provisional (ADR-020 §6.6)
 NS_PER_MS = 1_000_000
 SCANNER_SECURITY_PROFILE = "scanner-v1"
 OUTPUT_HANDLE = "output"
+# The egress path of an ``internal_only`` run (ADR-020 §7.3, §22.12): a backend-created socket the
+# scanner connects to and a protected file holding the proxy credential, both entries of the
+# reaper-owned runtime directory, which the container sees read-only at ``/mnt/runtime``.
+RUNTIME_HANDLE = "runtime"
+EGRESS_SOCKET = "egress.sock"
+EGRESS_AUTH = "egress.auth"
+SOCKET_PROFILE_ID = "rt-socket-v1"
+FILE_PROFILE_ID = "rt-file-v1"
+# Literal closed policies; the broker compares them with its own table (``permission_profiles``).
+SOCKET_POLICY = {"owner": "backend", "mode": "0620", "acl": RT_SOCKET_ACL_V1}
+FILE_POLICY = {"owner": "backend", "mode": "0440", "acl": RT_PROTECTED_FILE_ACL_V1}
 EMPTY_PINNED_SET_HASH = sha256_hex([])
 MAX_ARGS = 128
 MAX_ARG_LEN = 4096
@@ -71,6 +84,17 @@ class RealRequestDenied(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class EgressPins:
+    """The one destination an egress-proxied run may reach: a pinned IPv4 literal and port."""
+
+    ip: str
+    port: int
+
+    def set_hash(self) -> str:
+        return sha256_hex([f"{self.ip}:{self.port}"])
+
+
+@dataclass(frozen=True, slots=True)
 class RealLaunchContext:
     execution_id: str
     assessment_id: str
@@ -92,6 +116,9 @@ class RealLaunchContext:
     lifetime_deadline_boot_ns: int
     request_id: str  # random 64-hex nonce chosen by the caller
     runtime_kind: str = "rootless"
+    egress: EgressPins | None = (
+        None  # ``internal_only`` only: reach the pinned target via the proxy
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +171,11 @@ def build_real_request(adapter: AdapterCapabilities, ctx: RealLaunchContext) -> 
     network_mode = adapter.network_mode.value
     if network_mode not in ("none", "internal_only"):
         raise RealRequestDenied("network_mode_unsupported")
+    if ctx.egress is not None:
+        if network_mode != "internal_only":
+            raise RealRequestDenied("egress_requires_internal_only")
+        if ctx.pinned_target_set_hash != ctx.egress.set_hash():
+            raise RealRequestDenied("egress_pin_mismatch")
     if network_mode == "none":
         if ctx.hostname_scope_basis is not HostnameScopeBasis.NOT_APPLICABLE_NO_NETWORK:
             raise RealRequestDenied("hostname_basis_invalid")
@@ -171,6 +203,26 @@ def build_real_request(adapter: AdapterCapabilities, ctx: RealLaunchContext) -> 
                     icc=False,
                 ),
             )
+        entries: tuple[EntrySlot, ...] = ()
+        mounts: tuple[MountRef, ...] = (MountRef(handle=OUTPUT_HANDLE, mode="rw"),)
+        if ctx.egress is not None:
+            entries = (
+                EntrySlot(
+                    slot_id="egress",
+                    name=EGRESS_SOCKET,
+                    entry_kind="socket",
+                    permission_profile_id=SOCKET_PROFILE_ID,
+                    policy=dict(SOCKET_POLICY),
+                ),
+                EntrySlot(
+                    slot_id="egressauth",
+                    name=EGRESS_AUTH,
+                    entry_kind="file",
+                    permission_profile_id=FILE_PROFILE_ID,
+                    policy=dict(FILE_POLICY),
+                ),
+            )
+            mounts = (MountRef(handle=RUNTIME_HANDLE, mode="ro"), *mounts)
         container = ContainerSlot(
             kind="scanner_container",
             slot_id="scanner",
@@ -184,11 +236,12 @@ def build_real_request(adapter: AdapterCapabilities, ctx: RealLaunchContext) -> 
             entrypoint_id=ctx.entrypoint_id,
             args=ctx.args,
             env=dict(ctx.env),
-            mounts=(MountRef(handle=OUTPUT_HANDLE, mode="rw"),),
+            mounts=mounts,
             network_slot_ids=tuple(n.slot_id for n in net),
         )
         slots: tuple[Slot, ...] = (
             RuntimeDirSlot(slot_id="rtdir"),
+            *entries,
             *net,
             container,
             OutputStagingSlot(slot_id="output", handle_id=OUTPUT_HANDLE),

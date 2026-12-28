@@ -82,6 +82,9 @@ class HarvestingSupervisor:
     poll_seconds: float = 2.0
     max_wait_seconds: float = 120.0
     max_observer_failures: int = 10
+    # Called when a run's supervision ends for any reason (finished, failed, cancelled): revokes the
+    # run's egress path. Idempotent, and it must not raise.
+    on_end: Callable[[str], Awaitable[None]] | None = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     monotonic: Callable[[], float] = time.monotonic
     _tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -113,6 +116,12 @@ class HarvestingSupervisor:
         except Exception:
             log.exception("real_supervisor_error")
             await self._fail(execution_id, "supervisor_error", ("supervisor_error",))
+        finally:
+            if self.on_end is not None:
+                try:
+                    await self.on_end(execution_id)
+                except Exception:
+                    log.exception("real_supervisor_on_end_error")
 
     async def _supervise(self, execution_id: str) -> None:
         stopped_by = await self._wait_for_exit(execution_id)

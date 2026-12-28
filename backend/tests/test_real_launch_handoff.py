@@ -246,6 +246,26 @@ async def test_a_refused_pipeline_fails_the_execution_and_leaves_cleanup_pending
         await db.dispose()
 
 
+async def test_the_plans_egress_destination_reaches_the_launch_context(tmp_path: Path) -> None:
+    import dataclasses
+
+    from app.services.real_launch.builder import EgressPins
+
+    db, _path, worker, exec_id, tool = await _env(tmp_path, "egress.db")
+    _authorized(worker, exec_id)
+    service = FakeService(PipelineOutcome(Stage.FENCE, False, ("fence_denied",), provisioned=True))
+    pins = EgressPins("10.0.0.5", 8080)
+    planner = Planner(dataclasses.replace(_plan(tool), egress=pins))
+    handoff = _handoff(db, worker, service, planner)
+    try:
+        plan, _ = await handoff.precheck(exec_id)
+        assert plan is not None
+        await handoff.run(exec_id, plan)
+        assert service.inputs.ctx.egress == pins
+    finally:
+        await db.dispose()
+
+
 async def test_a_refusal_before_anything_was_provisioned_records_cleanup_as_not_needed(
     tmp_path: Path,
 ) -> None:

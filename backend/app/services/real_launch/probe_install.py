@@ -132,6 +132,7 @@ def install_http_probe(
         recorder=_LateRecorder(worker),
         interpret=interpret_harvest(planner.planned_urls.get),
         harvest_root=cfg.harvest_dir,
+        on_end=None if service.egress is None else service.egress.teardown,
     )
     log.info("real_http_probe_installed")
     return True

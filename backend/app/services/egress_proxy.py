@@ -28,6 +28,7 @@ import hmac
 import logging
 import os
 import secrets
+import socket
 import tempfile
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -44,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 MAX_EGRESS_HTTP_BODY_BYTES = 1024 * 1024  # 1 MiB per proxied HTTP request
 DEFAULT_ALLOWED_PORTS: frozenset[int] = frozenset({80, 443})
+PROXY_ERROR_HEADER = "X-CS-Egress-Error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,8 +68,8 @@ class TargetEgressScope:
             ) from exc
         if str(parsed) != self.execution_id:
             raise ValidationAppError("TargetEgressScope execution_id must be lowercase UUID.")
-        if not self.allowed_hostnames:
-            raise ValidationAppError("TargetEgressScope requires at least one authorized hostname.")
+        # A scope may name no hostname at all (an IP-literal target): then only the pinned IPs
+        # themselves are reachable and every hostname is outside the scope.
         if not self.pinned_ips:
             raise ValidationAppError("TargetEgressScope requires at least one pinned target IP.")
 
@@ -154,19 +156,25 @@ class ExecutionEgressProxy:
         self,
         *,
         scope: TargetEgressScope,
-        socket_dir: Path,
+        socket_dir: Path | None,
         dialer: UpstreamDialer | None = None,
         connect_timeout: float = 10.0,
     ) -> None:
+        """``socket_dir=None`` is the ``real`` mode: the socket is a runtime-directory entry that
+        the backend already created and the reaper owns (``serve_on``); this class then creates,
+        unlinks and removes no path of its own."""
         self._scope = scope
-        self._socket_dir = socket_dir.resolve()
-        candidate = self._socket_dir / scope.execution_id / "egress.sock"
-        if len(str(candidate).encode("utf-8")) > 96:
-            runtime_root = Path(tempfile.gettempdir()) / f"cs-{os.getuid()}" / "eg"
-            ensure_private_dir(runtime_root.parent)
-            ensure_private_dir(runtime_root)
-            candidate = runtime_root / scope.execution_id[:16] / "e.sock"
-        self._socket_path = candidate
+        self._external = socket_dir is None
+        self._socket_path: Path | None = None
+        if socket_dir is not None:
+            self._socket_dir = socket_dir.resolve()
+            candidate = self._socket_dir / scope.execution_id / "egress.sock"
+            if len(str(candidate).encode("utf-8")) > 96:
+                runtime_root = Path(tempfile.gettempdir()) / f"cs-{os.getuid()}" / "eg"
+                ensure_private_dir(runtime_root.parent)
+                ensure_private_dir(runtime_root)
+                candidate = runtime_root / scope.execution_id[:16] / "e.sock"
+            self._socket_path = candidate
         self._dialer = dialer or _default_pinned_dialer
         self._connect_timeout = connect_timeout
         self._username = f"cs-egress-{scope.execution_id[:8]}"
@@ -180,11 +188,18 @@ class ExecutionEgressProxy:
 
     @property
     def socket_path(self) -> Path:
+        if self._socket_path is None:
+            raise RuntimeError("this proxy serves a pre-bound socket and owns no path")
         return self._socket_path
 
     @property
     def proxy_auth_header_value(self) -> str:
         return f"Basic {self._expected_auth}"
+
+    @property
+    def proxy_auth_token(self) -> str:
+        """The base64 credential alone (what follows ``Basic ``)."""
+        return self._expected_auth
 
     def revoke(self) -> None:
         """Reject new proxy requests and sever established connections and tunnels."""
@@ -192,15 +207,22 @@ class ExecutionEgressProxy:
         self._connections.abort_all()
 
     async def start(self) -> Path:
-        ensure_private_dir(self._socket_path.parent)
-        if self._socket_path.exists():
-            self._socket_path.unlink()
+        path = self.socket_path
+        ensure_private_dir(path.parent)
+        if path.exists():
+            path.unlink()
         self._server = await asyncio.start_unix_server(
             self._handle_client,
-            path=str(self._socket_path),
+            path=str(path),
         )
-        os.chmod(self._socket_path, 0o660)
-        return self._socket_path
+        os.chmod(path, 0o660)
+        return path
+
+    async def serve_on(self, sock: socket.socket) -> None:
+        """Listen on a socket the caller already bound (and secured); ``real`` mode only."""
+        if not self._external or self._server is not None or self._revoked:
+            raise RuntimeError("serve_on is for a fresh pre-bound proxy")
+        self._server = await asyncio.start_unix_server(self._handle_client, sock=sock)
 
     async def stop(self) -> None:
         self.revoke()
@@ -208,6 +230,8 @@ class ExecutionEgressProxy:
             self._server.close()
             await self._server.wait_closed()
             self._server = None
+        if self._socket_path is None:
+            return  # a pre-bound entry belongs to the reaper's directory, which it removes
         if self._socket_path.exists():
             self._socket_path.unlink(missing_ok=True)
         parent = self._socket_path.parent
@@ -257,6 +281,7 @@ class ExecutionEgressProxy:
                 writer.write(
                     b"HTTP/1.1 407 Proxy Authentication Required\r\n"
                     b'Proxy-Authenticate: Basic realm="cybersentinel-egress"\r\n'
+                    b"X-CS-Egress-Error: 1\r\n"
                     b"Content-Length: 0\r\nConnection: close\r\n\r\n"
                 )
                 await writer.drain()
@@ -448,6 +473,8 @@ class ExecutionEgressProxy:
         head = (
             f"HTTP/1.1 {code} {reason}\r\n"
             "Content-Type: text/plain; charset=utf-8\r\n"
+            # Lets a client tell the proxy's own refusal from the target's answer.
+            f"{PROXY_ERROR_HEADER}: 1\r\n"
             f"Content-Length: {len(payload)}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")

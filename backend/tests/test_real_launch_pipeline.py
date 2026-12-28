@@ -349,8 +349,9 @@ def test_nothing_in_the_app_imports_the_pipeline() -> None:
     factory = app / "services" / "real_launch" / "factory.py"  # the (unwired) dependency factory
     handoff = app / "services" / "real_launch" / "handoff.py"  # its outcome type only
     supervisor = app / "services" / "real_launch" / "supervisor.py"  # its outcome types only
+    egress = app / "services" / "real_launch" / "egress.py"  # its error type only
     for path in app.rglob("*.py"):
-        if path not in (me, evidence, provisioner, factory, handoff, supervisor):
+        if path not in (me, evidence, provisioner, factory, handoff, supervisor, egress):
             assert "real_launch.pipeline" not in path.read_text(), path
 
 

@@ -19,12 +19,14 @@ duplicate or mistyped fields, and the planned target must equal the reported ``u
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.domain.execution_adapters import AdapterCapabilities
 from app.domain.launch_decision import HostnameScopeBasis
@@ -35,6 +37,7 @@ from app.domain.scanners import (
     ScannerResourceLimits,
 )
 from app.services.network_policy import ExecutionNetworkMode
+from app.services.real_launch.builder import EgressPins
 from app.services.real_launch.handoff import RealPlan
 from app.services.real_launch.harvest import HarvestResult
 from app.services.real_launch.nuclei import (
@@ -42,7 +45,6 @@ from app.services.real_launch.nuclei import (
     PlannedTarget,
     TargetSource,
     flat_output_violation,
-    loopback_target_violation,
 )
 from app.services.real_launch.supervisor import Interpreted, Interpreter
 
@@ -54,6 +56,10 @@ ENTRYPOINT_ID = "http-probe-v1"
 # The argv the creation broker's closed ``entrypoints`` map must hold for ENTRYPOINT_ID. The backend
 # config repeats it and startup refuses a mismatch (the broker's own policy still decides).
 BROKER_ENTRYPOINT = ("/usr/local/bin/cs-umask-exec", "/usr/local/bin/cs-http-probe")
+# The probe reaches its target only through the egress proxy: the broker mounts the runtime
+# directory at /mnt/runtime and the probe finds the socket and the credential file there (fixed
+# paths in the binary, so no path comes from a request). ``--egress`` selects that mode.
+EGRESS_ARGS = ("--egress",)
 OUTPUT_FILE = "results.jsonl"
 SCHEMA = "cs-http-probe/1"
 MAX_OUTPUT_BYTES = 4096
@@ -103,6 +109,40 @@ class ApprovedProbeImage:
 APPROVED_IMAGES: tuple[ApprovedProbeImage, ...] = ()  # shipped empty: everything is denied
 
 ObservedDigest = Callable[[ApprovedProbeImage], Awaitable[str | None]]
+
+
+def target_violation(url: str) -> tuple[str | None, EgressPins | None]:
+    """Shape of a probe target: a bare ``http://<IPv4 literal>:<port>`` origin, never loopback.
+
+    Returns the pinned destination the egress proxy will be allowed to dial. Shape only: whether
+    the address is reachable by policy (private ranges need the engagement's opt-in; link-local and
+    metadata addresses never) is the egress scope's check, and whether the target is authorized is
+    the engagement policy's decision, taken again at the fence.
+    """
+    if len(url) > 64 or any(ord(c) < 0x21 or ord(c) > 0x7E for c in url):
+        return "target_invalid", None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "target_invalid", None
+    if parts.scheme != "http":
+        return "target_scheme_not_http", None
+    if parts.username is not None or parts.password is not None:
+        return "target_invalid", None
+    try:
+        ip = ipaddress.IPv4Address(parts.hostname or "")
+    except ValueError:
+        return "target_not_ipv4_literal", None
+    if str(ip) != parts.hostname:
+        return "target_invalid", None
+    if ip.is_loopback:
+        return "target_loopback_not_proxyable", None  # the proxy's address policy refuses it
+    if port is None or not 1 <= port <= 65535:
+        return "target_port_invalid", None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return "target_not_a_bare_origin", None
+    return None, EgressPins(str(ip), port)
 
 
 def environment_violations(
@@ -163,10 +203,13 @@ class HttpProbePlanner:
         target: PlannedTarget | None = await self.targets(execution_id)
         if target is None:
             return None, "target_unavailable"
-        if (why := loopback_target_violation(target.url)) is not None:
-            return None, why
+        why, pins = target_violation(target.url)
+        if why is not None or pins is None:
+            return None, why or "target_invalid"
         if not _HEX64.fullmatch(target.pinned_target_set_hash):
             return None, "pinned_target_set_invalid"
+        if target.pinned_target_set_hash != pins.set_hash():
+            return None, "pinned_target_set_mismatch"
         observed = await self.observed_digest(image)
         if violations := environment_violations(CAPABILITIES, image, observed):
             return None, violations[0]
@@ -176,10 +219,11 @@ class HttpProbePlanner:
                 adapter=CAPABILITIES,
                 image_digest=image.image_digest,
                 entrypoint_id=image.entrypoint_id,
-                args=(target.url,),  # the only argument; the broker owns the entrypoint argv
+                args=(*EGRESS_ARGS, target.url),  # the broker owns the entrypoint argv
                 env={},
                 hostname_scope_basis=HostnameScopeBasis.NOT_APPLICABLE_IP_TARGET,
                 pinned_target_set_hash=target.pinned_target_set_hash,
+                egress=pins,
             ),
             "",
         )
