@@ -94,7 +94,7 @@ def test_an_egress_request_declares_the_socket_the_credential_and_a_readonly_run
     assert b.requests_agree(bundle) == ()
     slots = bundle.broker_request.slots
     assert [s.kind for s in slots] == [
-        "runtime_dir", "runtime_dir_entry", "runtime_dir_entry", "network",
+        "runtime_dir", "runtime_dir_entry", "runtime_dir_entry",
         "scanner_container", "output_staging",
     ]  # fmt: skip
     sock, auth = [s for s in slots if isinstance(s, EntrySlot)]
@@ -759,13 +759,29 @@ def test_egress_mode_refuses_a_hostname_target_and_extra_arguments(
         assert done.returncode == 64
 
 
-def test_an_egress_run_keeps_exactly_one_internal_network_until_adr_22_13_is_superseded() -> None:
-    """Pins ADR-020 §22.13: changing the shape must be deliberate, with the broker change."""
+def test_an_egress_run_has_no_network_slot_and_no_attachment_yet_stays_internal_only() -> None:
+    """ADR-020 §22.13: the recorded mode is the policy fact; the container gets no interface."""
     request = build_real_request(internal_adapter(), egress_ctx()).broker_request
+    assert not [s for s in request.slots if s.kind == "network"]
+    (container,) = [s for s in request.slots if isinstance(s, ContainerSlot)]
+    assert container.network_slot_ids == () and request.network_mode == "internal_only"
+    assert not any(s.kind == "sidecar_container" for s in request.slots)
+    assert slot_policy_reason(request, broker_policy()) is None
+
+
+def test_the_broker_still_refuses_that_request_once_any_part_of_the_egress_shape_is_missing() -> (
+    None
+):
+    request = build_real_request(internal_adapter(), egress_ctx()).broker_request
+    without_socket = request.model_copy(
+        update={"slots": tuple(s for s in request.slots if not isinstance(s, EntrySlot))}
+    )
+    assert slot_policy_reason(without_socket, broker_policy()) == "network_mode_mismatch"
+
+
+def test_an_internal_only_run_without_egress_keeps_its_internal_network() -> None:
+    request = build_real_request(internal_adapter(), internal_ctx()).broker_request
     nets = [s for s in request.slots if s.kind == "network"]
     assert len(nets) == 1 and nets[0].mode == "internal_only" and nets[0].icc is False
     (container,) = [s for s in request.slots if isinstance(s, ContainerSlot)]
-    assert (
-        container.network_slot_ids == (nets[0].slot_id,) and request.network_mode == "internal_only"
-    )
-    assert not any(s.kind == "sidecar_container" for s in request.slots)
+    assert container.network_slot_ids == (nets[0].slot_id,)

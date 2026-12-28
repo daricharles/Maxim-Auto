@@ -31,6 +31,8 @@ SECRET_VALUE = re.compile(
 MAX_ENV_VALUE = 1024
 MAX_ARG = 4096
 MAX_ARGS = 128
+# The runtime directory handle an egress-only run mounts read-only (ADR-020 §7.3, §22.13).
+EGRESS_RUNTIME_HANDLE = "runtime"
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,23 @@ def _container_reason(
     return None
 
 
+def _egress_only_shape(containers: list[ContainerSlot], request: ProvisionRequest) -> bool:
+    """True when ``internal_only`` without a network slot is the one accepted shape (§22.13).
+
+    The run reaches its target only through a backend-hosted socket in the runtime directory: the
+    request declares a socket entry, every container is the scanner (no sidecar needs a network),
+    none is attached to a network, and each mounts the runtime directory read-only.
+    """
+    if not any(isinstance(s, EntrySlot) and s.entry_kind == "socket" for s in request.slots):
+        return False
+    return all(
+        c.kind == "scanner_container"
+        and not c.network_slot_ids
+        and any(m.handle == EGRESS_RUNTIME_HANDLE and m.mode == "ro" for m in c.mounts)
+        for c in containers
+    )
+
+
 def slot_policy_reason(request: ProvisionRequest, policy: BrokerPolicy) -> str | None:
     """First reason a request's slots exceed the broker's policy, or None."""
     networks = [s for s in request.slots if isinstance(s, NetworkSlot)]
@@ -125,7 +144,10 @@ def slot_policy_reason(request: ProvisionRequest, policy: BrokerPolicy) -> str |
         if net.icc:
             return "network_icc_denied"
     declared_mode = "internal_only" if any(n.mode == "internal_only" for n in networks) else "none"
-    if request.network_mode != declared_mode:
+    egress_only = request.network_mode == "internal_only" and not networks
+    if request.network_mode != declared_mode and not (
+        egress_only and _egress_only_shape(containers, request)
+    ):
         return "network_mode_mismatch"
     if request.network_mode == "none" and any(c.network_slot_ids for c in containers):
         return "network_attachment_with_mode_none"

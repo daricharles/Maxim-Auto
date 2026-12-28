@@ -194,7 +194,9 @@ def build_real_request(adapter: AdapterCapabilities, ctx: RealLaunchContext) -> 
     )
     try:
         net: tuple[NetworkSlot, ...] = ()
-        if network_mode == "internal_only":
+        # An egress run reaches its one target through the runtime-directory socket, so it needs no
+        # interface at all (ADR-020 §22.13). Any other ``internal_only`` run keeps the internal net.
+        if network_mode == "internal_only" and ctx.egress is None:
             net = (
                 NetworkSlot(
                     slot_id="net",

@@ -1671,3 +1671,24 @@ builder omits the `NetworkSlot` and the scanner's `network_slot_ids` for an egre
 sidecar; (3) `expected_config_digest`, the receipt bindings and the post-create verification agree
 (attachments `["none"]`); (4) tests for each refusal that stays and for the new accepted shape; (5) a
 host session that no longer loads `br_netfilter`, and a check that the probe still connects.
+
+### 22.14 Implementation of 22.13 (repo only; host session still owed, `real` still denied)
+
+The omit change is implemented as the five points of §22.13 require, except point (5):
+
+* **Broker (`creation_broker/policy.py`).** `internal_only` with no network slot is accepted only in
+  the egress-only shape: the request declares a socket entry, every container is the scanner (no
+  sidecar), none is attached to a network, and each mounts the runtime directory read-only. Any other
+  mode/slot mismatch still returns `network_mode_mismatch`; an attachment to an undeclared network is
+  still `network_reference_unknown`; `none` mode with an attachment is still refused.
+* **Builder.** An egress run (`ctx.egress` set) emits no `NetworkSlot` and an empty
+  `network_slot_ids`; an `internal_only` run without egress keeps its internal network. The recorded
+  `network_mode` stays `internal_only`.
+* **Digests and verification.** `expected_config_digest` hashes the empty attachment list, the
+  receipt bindings contain no network binding, and post-create verification already expects
+  attachments `["none"]` and `NetworkMode none` for a container with no network slot.
+* **Tests.** Accepted shape, the five refusals (no socket entry, writable runtime mount, runtime not
+  mounted, a sidecar, an attachment) and the unchanged non-egress shape.
+* **Not done.** Point (5): no host session has run this shape. Until one does, the lab deployment
+  guidance (`br_netfilter` prerequisite) in `deploy/lab/README.md` still applies to any host that
+  still runs the previous shape, and the claim that a host no longer needs the module is unverified.

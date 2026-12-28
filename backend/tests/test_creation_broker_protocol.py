@@ -304,6 +304,68 @@ def test_network_rules(env: Env) -> None:
     assert provision(e3, req=mismatch).reason == "network_mode_mismatch"
 
 
+def _egress_slots(**container_over: Any) -> tuple[Any, ...]:
+    from app.creation_broker.records import EntrySlot
+
+    sock = EntrySlot(
+        slot_id="egress",
+        name="egress.sock",
+        entry_kind="socket",
+        permission_profile_id="sock-0660",
+        policy={"owner": "backend", "mode": "0660"},
+    )
+    return (
+        request().slots[0],
+        sock,
+        container(**container_over),
+        request().slots[-1],
+    )
+
+
+def test_internal_only_without_a_network_slot_is_accepted_only_for_the_egress_shape(
+    env: Env,
+) -> None:
+    """ADR-020 §22.13: no network slot, a socket entry, a lone scanner, runtime read-only."""
+    req = request(mode="internal_only", slots=_egress_slots())
+    assert provision(env, req=req).accepted
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no_socket_entry", "runtime_writable", "runtime_not_mounted", "sidecar", "attached"],
+)
+def test_internal_only_without_a_network_slot_refuses_every_other_shape(
+    env: Env, case: str
+) -> None:
+    from app.creation_broker.records import EntrySlot, MountRef
+
+    runtime_rw = (MountRef(handle="runtime", mode="rw"),)
+    no_runtime = (MountRef(handle="output", mode="rw"),)
+    slots: tuple[Any, ...]
+    if case == "no_socket_entry":
+        slots = request(mode="internal_only", slots=_egress_slots()).slots
+        slots = tuple(s for s in slots if not isinstance(s, EntrySlot))
+    elif case == "runtime_writable":
+        slots = _egress_slots(mounts=runtime_rw)
+    elif case == "runtime_not_mounted":
+        slots = _egress_slots(mounts=no_runtime)
+    elif case == "sidecar":
+        base = _egress_slots()
+        side = container(slot_id="side", kind="sidecar_container", role="sidecar")
+        slots = (*base[:3], side, base[3])
+    else:
+        slots = _egress_slots(network_slot_ids=("ghost",))
+    req = request(mode="internal_only", slots=slots)
+    result = provision(Env(env.directory.parent / case), req=req)
+    assert not result.accepted
+    assert result.reason == "network_mode_mismatch"
+
+
+def test_mode_none_with_a_socket_entry_still_needs_no_network_and_stays_none(env: Env) -> None:
+    req = request(mode="none", slots=_egress_slots())
+    assert provision(env, req=req).accepted
+
+
 def test_entries_must_match_the_brokers_literal_permission_table(env: Env) -> None:
     from app.creation_broker.records import EntrySlot
 
