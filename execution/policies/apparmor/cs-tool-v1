@@ -65,13 +65,18 @@ profile cs-tool-v1 flags=(attach_disconnected,mediate_deleted) {
   /dev/urandom r,
   /dev/random r,
 
-  # Runtime mount: the protected file and the backend socket. No directory listing.
-  /mnt/runtime/* r,
-  /mnt/runtime/*.sock rw,
+  # Runtime mount: exactly the four entries the broker's closed table allows (RUNTIME_ENTRY_KINDS
+  # in creation_broker/policy.py; a test keeps both in step): a protected file (read) and a backend
+  # socket (read/write) each for the egress proxy and the Tool LLM Broker. No wildcard, no listing.
+  /mnt/runtime/egress.auth r,
+  /mnt/runtime/egress.sock rw,
+  /mnt/runtime/llm.auth r,
+  /mnt/runtime/llm.sock rw,
   # connect() to a unix socket is mediated by the path the *server bound* (the host path under the
   # reaper's runtime root), not by the container's /mnt/runtime view. Measured in Session F: with
   # only the /mnt rule above, connect() from the container was denied for the host path.
-  /run/cybersentinel-reaper/*/*.sock rw,
+  /run/cybersentinel-reaper/*/egress.sock rw,
+  /run/cybersentinel-reaper/*/llm.sock rw,
 
   # Approved template subset (read-only; copied into the image at build time).
   /opt/cs-templates/ r,

@@ -147,9 +147,9 @@ def test_the_apparmor_profile_already_allows_exactly_the_runtime_socket_and_cred
     text = (ROOT / "execution" / "policies" / "apparmor" / "cs-tool-v1").read_text()
     for rule in (
         "network unix stream,",
-        "/mnt/runtime/* r,",
-        "/mnt/runtime/*.sock rw,",
-        "/run/cybersentinel-reaper/*/*.sock rw,",
+        "/mnt/runtime/egress.auth r,",
+        "/mnt/runtime/egress.sock rw,",
+        "/run/cybersentinel-reaper/*/egress.sock rw,",
     ):
         assert rule in text.splitlines()[0:0] or any(
             line.strip() == rule for line in text.splitlines()
@@ -160,7 +160,7 @@ def test_the_apparmor_profile_already_allows_exactly_the_runtime_socket_and_cred
         for ln in text.splitlines()
         if ln.strip().startswith("/mnt/runtime") and " rw" in ln
     ]
-    assert runtime_writes == ["/mnt/runtime/*.sock rw,"]
+    assert runtime_writes == ["/mnt/runtime/egress.sock rw,", "/mnt/runtime/llm.sock rw,"]
 
 
 # -- the proxy on a pre-bound socket ------------------------------------------------------------

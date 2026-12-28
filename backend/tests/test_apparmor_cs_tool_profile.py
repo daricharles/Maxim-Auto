@@ -47,14 +47,19 @@ def test_mount_paths_follow_the_brokers_target_format_and_the_output_handle() ->
     assert OUTPUT_HANDLE == "output"
     text = PROFILE.read_text()
     assert f"/mnt/{OUTPUT_HANDLE}/*" in text
-    assert "/mnt/runtime/*.sock rw" in text and "/mnt/runtime/* r," in text
+    assert "/mnt/runtime/egress.sock rw," in text and "/mnt/runtime/egress.auth r," in text
     # Session E measured `/mnt/runtime`; the old guesses must be gone.
     assert not re.search(r"/out\b", text) and "/run/cs-entry" not in text
 
 
 def test_runtime_mount_is_not_listable_and_only_the_socket_is_writable() -> None:
     runtime = [r for r in rules() if "/mnt/runtime" in r]
-    assert sorted(runtime) == ["/mnt/runtime/* r", "/mnt/runtime/*.sock rw"]
+    assert sorted(runtime) == [
+        "/mnt/runtime/egress.auth r",
+        "/mnt/runtime/egress.sock rw",
+        "/mnt/runtime/llm.auth r",
+        "/mnt/runtime/llm.sock rw",
+    ]
 
 
 def test_output_is_flat_owner_only_without_hard_links_or_delete_rules() -> None:
@@ -108,8 +113,10 @@ def test_no_grant_is_writable_outside_the_output_and_runtime_socket() -> None:
     ]
     assert sorted(writable) == [
         "/dev/null rw",
-        "/mnt/runtime/*.sock rw",
-        "/run/cybersentinel-reaper/*/*.sock rw",
+        "/mnt/runtime/egress.sock rw",
+        "/mnt/runtime/llm.sock rw",
+        "/run/cybersentinel-reaper/*/egress.sock rw",
+        "/run/cybersentinel-reaper/*/llm.sock rw",
         "owner /mnt/output/* rwk",
     ]
 
@@ -133,5 +140,65 @@ def test_the_socket_rule_names_the_host_path_the_server_binds() -> None:
     # the container's /mnt/runtime view (Session F). The root comes from the lab reaper config.
     example = (ROOT / "deploy" / "lab" / "etc" / "reaper.json.example").read_text()
     assert '"runtime_root": "/run/cybersentinel-reaper"' in example
-    assert "/run/cybersentinel-reaper/*/*.sock rw" in rules()
+    assert "/run/cybersentinel-reaper/*/egress.sock rw" in rules()
+    assert "/run/cybersentinel-reaper/*/llm.sock rw" in rules()
+    assert "/run/cybersentinel-reaper/*/*.sock rw" not in rules()  # names, not a wildcard
     assert not any(r.startswith("/run/cybersentinel-reaper") and "**" in r for r in rules())
+
+
+# -- the four runtime entries and the broker's closed table (ADR-020 section 24.2) ----------------
+
+RUNTIME = "/mnt/runtime"
+HOST_RUNTIME = "/run/cybersentinel-reaper/*"
+
+
+def _runtime_grants() -> dict[str, str]:
+    """Path -> permission for every allow rule under the runtime mount or the reaper's root."""
+    out: dict[str, str] = {}
+    for rule in granted("runtime") + granted("cybersentinel-reaper"):
+        path, perm = rule.rsplit(" ", 1)
+        assert path not in out, f"duplicate rule for {path}"
+        out[path] = perm
+    return out
+
+
+def test_the_profile_allows_exactly_the_four_entries_with_the_right_permission() -> None:
+    from app.creation_broker.policy import RUNTIME_ENTRY_KINDS
+
+    expected: dict[str, str] = {}
+    for name, kind in RUNTIME_ENTRY_KINDS.items():
+        perm = "rw" if kind == "socket" else "r"  # a socket is connected to; a file is read
+        expected[f"{RUNTIME}/{name}"] = perm
+        if kind == "socket":  # connect() is mediated by the host path the server bound
+            expected[f"{HOST_RUNTIME}/{name}"] = perm
+    assert _runtime_grants() == expected
+
+
+def test_no_other_name_under_the_runtime_mount_is_granted_and_nothing_is_a_wildcard() -> None:
+    from app.creation_broker.policy import RUNTIME_ENTRY_KINDS
+
+    for path in _runtime_grants():
+        name = path.rsplit("/", 1)[1]
+        assert name in RUNTIME_ENTRY_KINDS, path
+        assert not re.search(r"[*?\[\]{}]", name), path  # the only wildcard is the execution id
+    for other in ("token.txt", "egress.sock.bak", "llm.auth.new", "agent.sock", "x.sock"):
+        assert f"{RUNTIME}/{other}" not in _runtime_grants()
+    # nothing under the runtime mount is denied by omission only: no write on a file entry
+    assert all(perm == "r" for path, perm in _runtime_grants().items() if path.endswith(".auth"))
+
+
+def test_llm_entries_mirror_the_egress_entries_rule_for_rule() -> None:
+    grants = _runtime_grants()
+    for suffix in (".sock", ".auth"):
+        for base in (RUNTIME, HOST_RUNTIME):
+            egress = grants.get(f"{base}/egress{suffix}")
+            llm = grants.get(f"{base}/llm{suffix}")
+            assert egress == llm, (base, suffix, egress, llm)
+
+
+def test_the_llm_entries_cannot_be_widened_by_deny_free_rules_elsewhere() -> None:
+    # every rule that mentions an entry name is one of the explicit ones above
+    for rule in rules():
+        if "llm." in rule or "egress." in rule:
+            path = rule.split()[-2] if rule.startswith(("deny", "audit")) else rule.split()[0]
+            assert path.startswith((RUNTIME, HOST_RUNTIME)), rule

@@ -43,8 +43,9 @@ list as data; neither is shipped, so `real` stays denied.
 The broker mounts the reaper-owned runtime directory read-only at `/mnt/runtime` (handle `runtime`).
 It holds exactly two entries the backend created: `egress.sock` (a socket, closed ACL, mode 0620)
 and `egress.auth` (a protected file, mode 0440). `connect()` to a socket on a read-only bind mount
-is allowed; `cs-tool-v1` already grants `/mnt/runtime/*.sock rw`, `/mnt/runtime/* r` and the
-host-path `/run/cybersentinel-reaper/*/*.sock rw` (Session F). Broker configuration it needs:
+is allowed; `cs-tool-v1` grants exactly `/mnt/runtime/egress.sock rw`, `/mnt/runtime/egress.auth r`
+and the host-path `/run/cybersentinel-reaper/*/egress.sock rw` (Session F), plus the same three
+rules for `llm.sock`/`llm.auth` (ADR-020 §24.2; not used by this probe). Broker configuration it needs:
 
 ```json
 "mount_handles": {"runtime": {"mode": "ro", "path": "/run/cybersentinel-reaper"}},
