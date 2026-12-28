@@ -725,3 +725,36 @@ Before: boot id `29279cac-eba8-4cd7-9be0-d2dbee0a89cd`; the tmpfiles file and th
 ### Revert (verified)
 
 Containers (all removed; 0 remain); all `cybersentinel-*` units and sockets (`list-units` empty); the nft table (0); the `cs-tool-v1` profile (unloaded and `/etc/apparmor.d/cs-tool-v1` removed, count 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, the reaper, staging, broker and harvest state directories, `/run/cybersentinel*`, `/var/lib/systemd/credential.secret`, `/tmp/i`, `/var/tmp/i-save`; images `cs-http-probe:b1`/`b2` and the pulled `gcc` builder (BuildKit cache pruned, 552.3 MB). `daemon.json` is `{"live-restore": true}` again (rootless Docker restarted, daemon id unchanged, runtimes `runc` only, `docker run busybox true` works). `python3-pydantic` and its five dependencies were purged (0 remain). `br_netfilter` was never loaded; `bridge` was already loaded; `docker0` is present (`DOWN`, no containers). Remaining images: `python:3-slim`, `busybox`, `hello-world`. Journal entries cannot be reverted. The host was rebooted once (owner-approved). `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove; the Session I/J private key stays only in the local scratchpad.
+
+## Session K results (wp0s-lab, 2026-12-28, code at `b896405`, c0 `operator_attested_lab (unverified)`)
+
+`cs-http-probe` only, scratch configs and databases under `/tmp/i`, fixtures on `10.0.2.15:18080/18081` (no external targets). Real execution stays denied in the repository (all flags `False`, `accepted_classes` empty).
+
+### Step 1: image id (PASS)
+
+Two independent builds (`--no-cache --provenance=false --sbom=false`, `rewrite-timestamp=true`, `SOURCE_DATE_EPOCH=0`, builder `gcc@sha256:5a07fd96…2567`) both produced `sha256:2861efaeb939bec9c2cfb877f38a4f52bf0ba458e8b7faf066896a36a3dbf077`, equal to the pinned value. Config agreement check: `AGREE: True`. `br_netfilter` was not loaded.
+
+### Step 2: created, never started (PASS)
+
+Run `f2fe81e4-d481-47a1-ad85-98ad9e2a4938`, container `e96a86594d54`: state `created running=false`; `scan_state` → `unknown` before start and again after the abort; `credentials_revoked` and `execution_finished` ok. Docker events for the container: `create destroy` only (no `kill`, `die` or `stop`); 0 containers left. The reaper attested `verified` / `all_classes_clean` (seq 9, 4 witnesses) after six `pending forwarder_unavailable` polls (fresh-start hold-off). The backend refused it (`attestation_rejected:execution_not_finished`, task stayed `pending`) only because my abort driver never finished the execution row (harness artifact; fail closed).
+
+### Step 3: paused (PASS)
+
+Run `3b662898-8b67-4396-a478-6fe1276f58b2`, container `e9cb10157275` (`paused running=true paused=true`). The restarted backend (production `create_app`, `RealRunReconciler`) passes 1–4: `scan_state=unknown`, result `scan_unknown`, `mutating_calls=[]`, task `pending` (the reconciler left it alone). After `docker unpause` (16:50:47), pass 5: `scan_state=exited` → `credentials_revoked`, `execution_finished` → attestation seq 7 `verified` / `all_classes_clean`, 4 witnesses → task `verified`; execution row `failed/failed`; 0 containers left.
+
+### Step 4: running → exited (PARTIAL: the `exited` transition PASS, a held `running` state NOT demonstrated)
+
+Observed three times (runs `469bdb67-…`, `817d0dd8-…`, `986a4ae3-…`): container already `exited`; the restarted backend pass 1 read `scan_state=exited`, called `credentials_revoked` then `execution_finished`, the reaper attested seq 3 `verified` / `all_classes_clean` with 4 witnesses, task `verified`, projections `(1, registered)`, `(3, verified)`. The paused → unpaused case (step 3) shows the same transition after a non-final reading.
+
+A genuinely `running` container could **not** be held: `cs-http-probe` runs for about 0.17 s (`start=17:02:01.024`, `end=17:02:01.191`, exit 0). Attempts: freezing the backend (the frozen process kept the SQLite file lock, so a restarted backend could not open the database; the reaper's 15 s lapse backstop also removed the container); `kill -s STOP` immediately after `start` through the API (lost the race: events `create start die`). The `running` → `True` mapping is therefore covered only by the host-free unit tests in `test_reaper_forwarder_port.py`, not by a live host reading.
+
+### Findings
+
+1. A second backend cannot open a database another live process holds (`DatabaseInUseError`), even when that process is SIGSTOPped; a freeze harness must copy the database.
+2. The reaper's lapse backstop reaps a container 15 s after the backend heartbeat stops; a frozen backend does not keep a run alive.
+3. Forwarder fresh-start hold-off again produced `pending forwarder_unavailable` polls (about 20 s).
+4. Harness-only problems (not product defects): scratch logs owned by root blocked reruns, and a `pkill -f` pattern killed my own SSH shell.
+
+### Revert
+
+All scratch work removed: fixtures stopped by pid; containers 0; all `cybersentinel-*` units/sockets 0; nft table 0; `cs-tool-v1` unloaded and removed (aa-status count 0); `/etc/cybersentinel`, `/opt/cybersentinel`, `/var/lib/cybersentinel-*`, `/run/cybersentinel*`, the tmpfiles file, the `user@999.service.d` drop-in, `/usr/local/sbin/cs-runc`, `/var/lib/systemd/credential.secret`, `/tmp/i`, `/tmp/k` removed; rootless `daemon.json` restored to `{"live-restore": true}` and the user docker service restarted (daemon id `332529fe-6b39-412b-8b42-9b1ebbe41358`, unchanged; only the default `runc` runtime); `cs-http-probe:b1/b2`, the pinned `gcc` builder image and the build cache removed; the six apt packages purged; `br_netfilter` not loaded; `docker run busybox true` ok; images left `python:3-slim busybox hello-world`. `docker0` reads `DOWN` with no container running. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` remain for the owner to remove.
