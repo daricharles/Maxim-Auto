@@ -158,7 +158,8 @@ async def test_configured_installs_both_seams_and_the_handoff_accepts_the_plan(
     assert plan.image_digest == DIGEST and plan.entrypoint_id == hp.ENTRYPOINT_ID
     assert plan.args == ("--egress", URL) and plan.env == {}
     # installing grants nothing: the gates are exactly where they were
-    assert dict(REAL_REQUIRED_CONTROLS) == flags and not any(REAL_REQUIRED_CONTROLS.values())
+    assert dict(REAL_REQUIRED_CONTROLS) == flags  # installing a tool moves no flag
+    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if v} == {"C-SIDECAR"}  # ADR-020 §25
     assert _accepted_default() == default == frozenset()
 
 

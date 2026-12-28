@@ -4,7 +4,9 @@ Every flag that a `real` launch requires starts `False` and flips only in the ch
 lands the control together with its tests. Nothing here is read from settings, the
 environment, an engagement or a caller, so no configuration can switch `real` on.
 
-Stage 3 lands C-FENCE-adjacent pieces for **simulation** only. No flag below is True.
+`C-SIDECAR` is True because no sidecar can be launched as `real` at all (ADR-020 §25): the
+builder, the planners and the broker each refuse it, and a test proves every layer. Every other
+flag is still False, so `real` stays denied.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ REAL_REQUIRED_CONTROLS: MappingProxyType[str, bool] = MappingProxyType(
         "C-HTTPS-SCOPE": False,
         "C-UDS": False,
         "C-LLMBROKER": False,
-        "C-SIDECAR": False,
+        "C-SIDECAR": True,
         "C-IMAGE": False,
         "C-REAPER": False,
         "C-AUDIT": False,

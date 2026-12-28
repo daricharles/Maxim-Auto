@@ -182,6 +182,14 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
         ("test_reaper_protocol", "test_without_a_credential_witness_the_row_is_not_verified"),
         ("test_reaper_protocol", "test_verified_is_final_and_nothing_is_deleted"),
     ),
+    "C-SIDECAR": (
+        (
+            "test_real_sidecar_denial",
+            "test_every_registered_adapter_that_needs_a_sidecar_is_refused_by_the_builder",
+        ),
+        ("test_real_sidecar_denial", "test_the_broker_refuses_a_sidecar_container_by_default"),
+        ("test_real_sidecar_denial", "test_no_deployment_file_can_enable_sidecars"),
+    ),
     "C-AUDIT": (
         (
             "test_launch_decisions_stage3",
@@ -197,7 +205,6 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
 PENDING: dict[str, str] = {
     "C-HTTPS-SCOPE": "Model B attestation, then Model A interception (section 23, decision 4)",
     "C-LLMBROKER": "issue, mount and revoke wired into the real-launch pipeline (decision 3)",
-    "C-SIDECAR": "sidecar lifecycle wired into the real-launch pipeline (decision 3)",
 }
 
 

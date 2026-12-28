@@ -124,10 +124,11 @@ def _reasons(facts: PrelaunchFacts) -> tuple[str, ...]:
 # --- controls manifest ------------------------------------------------------------------
 
 
-def test_every_real_control_is_false_and_real_is_never_satisfied() -> None:
-    assert REAL_REQUIRED_CONTROLS and not any(REAL_REQUIRED_CONTROLS.values())
+def test_real_is_never_satisfied_while_any_control_is_false() -> None:
+    # Only a control proven by its own change may be True; today that is C-SIDECAR alone (§25).
+    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if v} == {"C-SIDECAR"}
     assert not real_controls_satisfied()
-    assert set(unmet_real_controls()) == set(REAL_REQUIRED_CONTROLS)
+    assert set(unmet_real_controls()) == set(REAL_REQUIRED_CONTROLS) - {"C-SIDECAR"}
     assert len(controls_manifest_hash()) == 64
     with pytest.raises(TypeError):
         REAL_REQUIRED_CONTROLS["C-FENCE"] = True  # type: ignore[index]

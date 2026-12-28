@@ -276,8 +276,8 @@ def test_the_factory_builds_a_service_that_keeps_real_denied(tmp_path: Path) -> 
         pin_root_uid=os.getuid(),
     )
     assert isinstance(svc, FencedLaunchService)
-    # The clamp comes from the real controls manifest: every flag is False, so real is clamped off.
-    assert not any(REAL_REQUIRED_CONTROLS.values())
+    # The clamp comes from the real controls manifest: most flags are False, so real is clamped off.
+    assert not all(REAL_REQUIRED_CONTROLS.values())
     verdict = run(svc._runtime.readiness())
     assert not verdict.ready and "controls_unmet" in verdict.reasons
     # Building contacted no peer: the sockets were never created.

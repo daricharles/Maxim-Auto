@@ -425,7 +425,7 @@ def test_sidecars_start_before_the_scanner(tmp_path: Path) -> None:
     from app.creation_broker.records import NetworkSlot
     from tests.creation_broker_helpers import container
 
-    s = Service(tmp_path)
+    s = Service(tmp_path, allow_sidecars=True)  # the broker's mechanics, not a launchable shape
     net = NetworkSlot(slot_id="net", mode="internal_only", name=network_name(EXEC), icc=False)
     side = container(kind="sidecar_container", slot_id="side", role="sidecar",
                      network_slot_ids=("net",))  # fmt: skip
@@ -445,7 +445,7 @@ def test_a_failed_start_midway_is_reported_and_removes_nothing(tmp_path: Path) -
     from app.creation_broker.records import NetworkSlot
     from tests.creation_broker_helpers import container
 
-    s = Service(tmp_path)
+    s = Service(tmp_path, allow_sidecars=True)  # the broker's mechanics, not a launchable shape
     net = NetworkSlot(slot_id="net", mode="internal_only", name=network_name(EXEC), icc=False)
     side = container(kind="sidecar_container", slot_id="side", role="sidecar",
                      network_slot_ids=("net",))  # fmt: skip

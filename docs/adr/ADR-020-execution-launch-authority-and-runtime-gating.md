@@ -1877,3 +1877,17 @@ The only sidecar in the code is the assessment-scoped Temporal sidecar (`tempora
 * The creation broker's accepted-shape table and the entry-permission profiles get the two new entries, with tests that drift is refused.
 * Tests named in `test_controls_manifest_flags.py` (the pending entry for `C-LLMBROKER` moves to `EVIDENCE` in the change that lands it).
 * No flag flips in the design change.
+
+---
+
+## 25. Amendment (2026-12-28, `C-SIDECAR` satisfied by denial; owner decision "option (b)")
+
+The owner chose §24.3 option (b): sidecar adapters stay unsupported as `real`, and `C-SIDECAR` is satisfied by proving that no sidecar can be launched. The control's static requirement is therefore read as **"no `real` launch carries a sidecar container"**, enforced in three independent layers, each tested in `backend/tests/test_real_sidecar_denial.py`:
+
+1. **Builder.** `build_real_request` refuses an adapter that declares `requires_temporal_sidecar` (`sidecar_unsupported`) and never emits a `sidecar_container` slot. Every registered adapter that needs a sidecar (Shannon) is refused; the test fails if the registry ever has none, so the proof cannot become vacuous.
+2. **Planner.** The probe's environment policy reports `sidecar_declared`.
+3. **Broker (the independent party).** `BrokerPolicy.allow_sidecars` defaults to `False` and `slot_policy_reason` returns `sidecar_denied` for any `sidecar_container`, whatever the backend sent. The field is code-owned and is **not** a configuration key (the loader rejects unknown keys and a test pins that), so no deployment file can enable it. The broker's start-order mechanics for sidecars remain only for tests that set the field in code.
+
+**What this does not do.** It does not make sidecar adapters launchable, and it is not evidence for any other control. Supporting a sidecar later (Shannon) reverses this flag in the change that adds the lifecycle, the network shape and the reaper witnesses for it.
+
+**Effect.** `C-SIDECAR` is `True`; the other 22 flags are `False`, so `real` stays denied. The controls-manifest hash changed; any deployed configuration that pins it must be regenerated in the lab session.

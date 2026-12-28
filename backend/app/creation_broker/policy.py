@@ -65,6 +65,9 @@ class BrokerPolicy:
     max_cpu_millis: int = 0
     max_memory_bytes: int = 0
     max_pids: int = 0
+    # ADR-020 §25: no `real` run may carry a sidecar container. Code-owned and deliberately not a
+    # configuration key (``config.py`` rejects unknown keys), so no deployment file can enable it.
+    allow_sidecars: bool = False
     provision_validity_ms: int = 60_000
     launch_validity_ms: int = 30_000
     clock_skew_ms: int = 2_000
@@ -181,6 +184,8 @@ def slot_policy_reason(request: ProvisionRequest, policy: BrokerPolicy) -> str |
         return "network_mode_mismatch"
     if request.network_mode == "none" and any(c.network_slot_ids for c in containers):
         return "network_attachment_with_mode_none"
+    if not policy.allow_sidecars and any(c.kind == "sidecar_container" for c in containers):
+        return "sidecar_denied"
     for container in containers:
         reason = _container_reason(container, policy, network_ids)
         if reason:
