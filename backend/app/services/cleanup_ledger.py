@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.cleanup import ExecutionCleanupTaskModel
 from app.db.models.execution import AssessmentExecutionModel
 from app.db.session import DatabaseManager
+from app.domain.execution_classification import ExecutionClass
 from app.domain.executions import (
     TERMINAL_EXECUTION_STATUSES,
     AssessmentExecutionRecord,
@@ -114,6 +115,19 @@ class RoutedCleanupVerifier:
         self, execution: AssessmentExecutionRecord
     ) -> CleanupVerificationReceipt:
         kind = owning_runtime(execution)
+        if execution.execution_class is ExecutionClass.REAL:
+            # The reaper alone settles a ``real`` run's cleanup (ADR-017 §7, ADR-020 §22.16). The
+            # backend has no daemon view in this class, so a Docker answer here would be a second,
+            # conflicting authority: report "not verified" and write nothing.
+            return DockerCleanupVerifier(
+                None,  # type: ignore[arg-type]  # not used: nothing is inspected
+                broker=self._broker,
+                work_dir=self._work_dir,
+                now_fn=self._now_fn,
+            ).receipt(
+                execution.id,
+                CleanupAssessment(CleanupOutcome.PENDING, "Awaiting the reaper's attestation."),
+            )
         runtime = self._runtime_for(kind)
         verifier = DockerCleanupVerifier(
             runtime,  # type: ignore[arg-type]  # not used when None

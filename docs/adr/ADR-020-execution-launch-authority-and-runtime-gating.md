@@ -1720,3 +1720,25 @@ Until now nothing in the backend asked the reaper for its verdict: a finished ru
   (`RealLaunchConfigError`).
 * **Not done.** A restart drops the in-memory wait; attesting runs that were in flight is item 4
   (restart reconciliation). No host session has exercised the fetch against a live reaper.
+
+### 22.16 Restart reconciliation of `real` runs (repo only; `real` still denied)
+
+* **What already happened.** The worker's startup pass (`reconcile_interrupted_on_startup`) fails
+  any `PREPARING`/`RUNNING` execution, whatever its class: never retried, never `COMPLETED`.
+* **What was wrong.** That pass, and the periodic `retry_outstanding_cleanups`, asked the *Docker*
+  verifier about a `real` run's cleanup. In `real` the reaper alone settles cleanup (ADR-017 §7); a
+  second, daemon-based answer would be a conflicting authority. `RoutedCleanupVerifier` now returns
+  a not-verified receipt for `real` rows without consulting a daemon or writing any state.
+* **The pass** (`real_launch/reconcile.py`, `RealRunReconciler`, every 30 s while the heartbeat is
+  healthy): for each finished `real` run on the rootless runtime whose cleanup is not `verified`:
+  (1) fetch the reaper's attestation once and let the verified projection record it; (2) if it is
+  not final, ask `scan_state`; only `exited` lets the backend attest credentials revoked, request
+  the cleanup and wait for the attestation. `running`/`unknown` change nothing (a scan nobody
+  confirmed stopped is not cleaned up on a guess; the reaper's deadline and lapse paths remain the
+  backstop); a reaper with no record of the run is reported (`reaper_has_no_record`) for an
+  operator; `failed`/`ownership_unknown` are reported, never retried into `verified`.
+* **Never** writes a cleanup state itself, never lowers `verified`, never raises (one stable reason
+  per run), and is a no-op without the `attestation` configuration (§22.15).
+* **Not done.** Reconciling against persisted ledger checkpoints needs item 3 (design in
+  `docs/design/reaper-checkpoint-persistence.md`, awaiting approval). No host session has run the
+  pass against a live reaper.

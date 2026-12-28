@@ -41,6 +41,7 @@ from app.services.real_launch.gateway import GatewayRecord, RealLaunchGateway
 from app.services.real_launch.handoff import NoPlanner, NoSupervisor, RealLaunchHandoff
 from app.services.real_launch.heartbeat import GenerationSource, ReaperHeartbeat
 from app.services.real_launch.probe_install import install_http_probe
+from app.services.real_launch.reconcile import RealRunReconciler
 from app.services.real_launch.stop_port import ReaperStopPort
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.runtime_factory import ContainerRuntimeFactory
@@ -221,8 +222,22 @@ def create_app(
                 heartbeat.run(heartbeat_stop), name="cybersentinel-reaper-heartbeat"
             )
 
+        reconcile_stop = asyncio.Event()
+        reconcile_task: asyncio.Task[None] | None = None
+        if real_service is not None and real_service.attester is not None:
+            reconciler = RealRunReconciler(
+                resolved_db_manager.session_factory, real_service.reaper, real_service.attester
+            )
+            reconcile_task = asyncio.create_task(
+                reconciler.run(reconcile_stop, lambda: heartbeat is not None and heartbeat.healthy),
+                name="cybersentinel-real-reconcile",
+            )
+
         yield
 
+        reconcile_stop.set()
+        if reconcile_task is not None:
+            await reconcile_task
         # No goodbye is sent: a reaper that stops hearing from the backend cleans up on its own.
         supervisor = getattr(application.state, "real_run_supervisor", None)
         if supervisor is not None:
