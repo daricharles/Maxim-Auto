@@ -49,3 +49,15 @@ Sources: the project's GitHub releases page, release v3.11.1 pages, and third-pa
 
 - Whether templates may be fetched at build time only (yes, into the image, never at run time).
 - Fixture choice (a tiny local HTTP server with known responses and a known-vulnerable template).
+
+## Skeleton status (2026-12-28, repo only, not wired)
+
+`backend/app/services/real_launch/nuclei.py` now holds the planner, an environment-policy check and
+a strict flat-output JSONL parser. It still pins **nothing**: the approved-image list is empty (the
+planner denies), argument flags come from a closed slot registry supplied as data (to be filled from
+the pinned binary's `nuclei -h`), and the JSONL field allow-list is a *candidate* to be compared
+with real output. Tests use placeholder flags (`-fx-...`) and a synthesized sample, never a real
+Nuclei run. Nothing imports the module; the planner seam stays `NoPlanner`, so a plan could only
+ever launch through `assess_prelaunch`, the controls manifest, the engagement's permitted classes
+and the reaper's `accepted_classes`, all unchanged. The first target is a bare `http://127.0.0.1:<port>`
+origin; target shape is checked, authorization is not decided here.
