@@ -18,6 +18,7 @@ import {
   listExecutionEvidence,
   listExecutionFindings,
   prepareExecution,
+  requestRealLaunch,
   verifyExecutionEvidence,
 } from "../../lib/executionsIpc";
 import { formatUtcTimestamp } from "../../lib/engagementsModel";
@@ -33,6 +34,12 @@ import type {
 } from "../../types/ipc";
 import { IconAlertTriangle, IconInfoCircle, IconRefresh } from "../Icons";
 import { StatusBadge } from "../StatusBadge";
+import {
+  describeLaunchError,
+  isActiveRealRun,
+  isRealExecution,
+  RealRunControl,
+} from "./RealRunControl";
 import { RerunExecutionDialog } from "./RerunExecutionDialog";
 import type { CrystallineTint } from "../../theme/crystallineMuiTheme.js";
 
@@ -51,6 +58,8 @@ const TERMINAL_STATUSES: ReadonlySet<ExecutionStatus> = new Set([
   "timed_out",
   "policy_blocked",
 ]);
+
+const REAL_RUN_POLL_MS = 3000;
 
 const LOG_LABELS: Record<string, string> = {
   structured_output: "Scanner output (captured stdout)",
@@ -145,6 +154,8 @@ export function AssessmentExecutionPanel({
   const [rerunOpen, setRerunOpen] = useState(false);
   const [rerunError, setRerunError] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState(false);
+  const [isLaunching, setIsLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [execution, setExecution] = useState<ExecutionDto | null>(null);
   const [findings, setFindings] = useState<FindingDto[]>([]);
@@ -165,6 +176,7 @@ export function AssessmentExecutionPanel({
   useEffect(() => {
     onActiveExecutionChange?.(isActive);
   }, [isActive, onActiveExecutionChange]);
+
 
   const loadExecutionDetails = useCallback(async (execId: string) => {
     setIsRefreshing(true);
@@ -206,6 +218,35 @@ export function AssessmentExecutionPanel({
       setIsRefreshing(false);
     }
   }, []);
+
+  // A real run is driven by the backend, not by this window: follow the recorded state.
+  const executionId = execution?.id ?? null;
+  const followRealRun =
+    execution !== null && isRealExecution(execution) && isActive;
+  useEffect(() => {
+    if (!followRealRun || executionId === null) return undefined;
+    const timer = window.setInterval(() => {
+      void loadExecutionDetails(executionId);
+    }, REAL_RUN_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [followRealRun, executionId, loadExecutionDetails]);
+
+  async function handleRealLaunch() {
+    if (!execution || isLaunching) return;
+    setIsLaunching(true);
+    setLaunchError(null);
+    try {
+      await requestRealLaunch(execution.id);
+    } catch (err) {
+      setLaunchError(
+        describeLaunchError(err instanceof ExecutionIpcError ? err.code : ""),
+      );
+    } finally {
+      setIsLaunching(false);
+      // Whatever happened, the backend's recorded state is what is shown.
+      await loadExecutionDetails(execution.id);
+    }
+  }
 
   // The backend is the source of truth: restore the latest attempt after reopen/refresh.
   useEffect(() => {
@@ -506,7 +547,7 @@ export function AssessmentExecutionPanel({
                   Rerun
                 </Button>
               ) : null}
-              {isActive && !confirmCancel ? (
+              {isActive && !confirmCancel && !isActiveRealRun(execution) ? (
                 <Button
                   size="small"
                   variant="outlined"
@@ -519,6 +560,15 @@ export function AssessmentExecutionPanel({
               ) : null}
             </Box>
           </Box>
+
+          {isRealExecution(execution) ? (
+            <RealRunControl
+              execution={execution}
+              onLaunch={handleRealLaunch}
+              isLaunching={isLaunching}
+              launchError={launchError}
+            />
+          ) : null}
 
           {confirmCancel && isActive ? (
             <Alert

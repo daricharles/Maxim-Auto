@@ -12,6 +12,7 @@ import type {
   IpcErrorCode,
   PrepareExecutionRequest,
   PrepareExecutionResponse,
+  RealLaunchResult,
 } from '../types/ipc';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,6 +69,28 @@ export async function prepareExecution(
       throw new ExecutionIpcError(
         'invalid_backend_response',
         'Backend response violated allowsRuntimeLaunch=false invariant.',
+      );
+    }
+    return resp;
+  } catch (err) {
+    throw normalizeError(err);
+  }
+}
+
+/**
+ * Asks the backend to launch a queued real execution. The backend decides and fails closed; a
+ * resolved promise means "accepted for launch", never "finished" or "stopped".
+ */
+export async function requestRealLaunch(executionId: string): Promise<RealLaunchResult> {
+  const validId = assertValidUuid(executionId, 'executionId');
+  try {
+    const resp = await invoke<RealLaunchResult>('request_real_launch', {
+      request: { executionId: validId },
+    });
+    if (resp.executionId !== validId || typeof resp.status !== 'string') {
+      throw new ExecutionIpcError(
+        'invalid_backend_response',
+        'Backend answered for a different execution.',
       );
     }
     return resp;

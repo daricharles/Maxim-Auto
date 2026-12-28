@@ -221,6 +221,7 @@ pub fn run() {
             ipc::executions::list_execution_findings,
             ipc::executions::list_execution_evidence,
             ipc::executions::cancel_execution,
+            ipc::executions::request_real_launch,
             ipc::executions::list_execution_adapters,
             ipc::executions::list_assessment_executions,
             ipc::executions::list_assessment_findings,

@@ -1742,3 +1742,28 @@ Until now nothing in the backend asked the reaper for its verdict: a finished ru
 * **Not done.** Reconciling against persisted ledger checkpoints needs item 3 (design in
   `docs/design/reaper-checkpoint-persistence.md`, awaiting approval). No host session has run the
   pass against a live reaper.
+
+### 22.17 Real-run status and launch/stop UI (repo only; `real` still denied)
+
+* **Pass-through.** The IPC `ExecutionDto` now carries the backend's recorded `executionClass` and
+  `networkMode`. A new narrow command `request_real_launch` (Rust `BackendEndpoint::
+  ExecutionRealLaunch`, `POST /api/v1/executions/{id}/real-launch`, expects `202`, closed
+  allow-list, request id and expiry like every mutation) forwards the request and reports the
+  answer. A refusal (`409`) is an error, never a started run; the backend decides, fail closed.
+* **UI.** `RealRunControl` (inside the execution panel, only for `executionClass == real`): the
+  recorded stage in words, live elapsed time, the cleanup state in words (pending = waiting for the
+  reaper's attestation; verified = attested; failed = an operator must check the host), a **Launch
+  run** button for a queued run, a refusal shown as a sentence that never echoes a backend body, and
+  polling every 3 s while the run or its cleanup is open (the backend is the source of truth).
+* **Stop semantics shown honestly.** A queued real run can be cancelled (it never started). A real
+  run in flight is **not** offered a per-run cancel: the panel points to the global Emergency Stop
+  (the reaper latch) and shows `Stopping` until the backend records termination.
+* **Per-run cancel of an active real run: decided (owner), refused.** `ExecutionService.
+  request_cancellation` would move a `PREPARING`/`RUNNING` real execution to `CANCELLING`, but nothing
+  then stops that run's containers (the supervisor only watches `scan_state`; the reaper has no
+  per-execution stop verb, only the global latch) and nothing can finalize `CANCELLING` for `real`.
+  So `POST /executions/{id}/cancel` answers `409` with code `real_run_use_emergency_stop` for a real
+  run that is `PREPARING` or `RUNNING`, before the service is reached, and the panel offers no such
+  button. A queued real run (never started) and every simulation run cancel as before; the control
+  plane's emergency stop calls the service directly and is not affected. No per-run reaper stop verb
+  is added.

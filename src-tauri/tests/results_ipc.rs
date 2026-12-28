@@ -11,8 +11,9 @@ use cybersentinel_desktop_lib::backend::process::{ManagedProcess, ProcessLaunche
 use cybersentinel_desktop_lib::ipc::commands::IpcErrorCode;
 use cybersentinel_desktop_lib::ipc::executions::{
     resolve_get_assessment_report, resolve_get_execution_logs, resolve_list_assessment_executions,
-    resolve_list_assessment_findings, resolve_verify_execution_evidence, AssessmentIdRequest,
-    AssessmentResultsRequest, GetExecutionRequest, VerifyEvidenceRequest,
+    resolve_list_assessment_findings, resolve_request_real_launch,
+    resolve_verify_execution_evidence, AssessmentIdRequest, AssessmentResultsRequest,
+    GetExecutionRequest, RealLaunchRequest, VerifyEvidenceRequest,
 };
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -346,6 +347,136 @@ async fn malformed_backend_payloads_are_rejected() {
     )
     .await
     .is_err());
+    let _ = mgr.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn real_launch_posts_to_the_exact_path_with_the_token_and_reports_the_backend_answer() {
+    let body = serde_json::json!({"execution_id": EXEC, "status": "running"}).to_string();
+    let (port, cap) = spawn_mock_http_server("202 Accepted", "", body, None).await;
+    let (mgr, client, token, dir) = make_running_client(port, BackendApiClientConfig::default());
+    let out = resolve_request_real_launch(
+        &client,
+        RealLaunchRequest {
+            execution_id: EXEC.to_string(),
+        },
+    )
+    .await
+    .expect("launch");
+    assert_eq!(
+        (out.execution_id.as_str(), out.status.as_str()),
+        (EXEC, "running")
+    );
+    let req = cap.lock().unwrap().clone().expect("captured");
+    assert_eq!(
+        (req.method.as_str(), req.target.as_str()),
+        (
+            "POST",
+            format!("/api/v1/executions/{EXEC}/real-launch").as_str()
+        )
+    );
+    assert_eq!(
+        req.authorization.as_deref(),
+        Some(format!("Bearer {token}").as_str())
+    );
+    assert!(!serde_json::to_string(&out).unwrap().contains(&token));
+    let _ = mgr.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_refused_real_launch_is_an_error_never_a_started_run() {
+    let refusal = serde_json::json!({"error": {"code": "real_launch_refused"}}).to_string();
+    let (port, _cap) = spawn_mock_http_server("409 Conflict", "", refusal, None).await;
+    let (mgr, client, _t, dir) = make_running_client(port, BackendApiClientConfig::default());
+    let err = resolve_request_real_launch(
+        &client,
+        RealLaunchRequest {
+            execution_id: EXEC.to_string(),
+        },
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(err.code, IpcErrorCode::Conflict);
+    let _ = mgr.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn an_unexpected_real_launch_success_status_or_extra_field_is_rejected() {
+    // A 200 is not the contract's 202, and unknown fields are refused rather than ignored.
+    for (status, body) in [
+        (
+            "200 OK",
+            serde_json::json!({"execution_id": EXEC, "status": "running"}),
+        ),
+        (
+            "202 Accepted",
+            serde_json::json!({"execution_id": EXEC, "status": "running", "extra": 1}),
+        ),
+    ] {
+        let (port, _cap) = spawn_mock_http_server(status, "", body.to_string(), None).await;
+        let (mgr, client, _t, dir) = make_running_client(port, BackendApiClientConfig::default());
+        assert!(resolve_request_real_launch(
+            &client,
+            RealLaunchRequest {
+                execution_id: EXEC.to_string()
+            },
+        )
+        .await
+        .is_err());
+        let _ = mgr.shutdown();
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[tokio::test]
+async fn real_launch_validates_the_id_before_any_request() {
+    let (mgr, client, _t, dir) = make_running_client(9, BackendApiClientConfig::default());
+    for bad in ["not-a-uuid", "../../etc/passwd", ""] {
+        let err = resolve_request_real_launch(
+            &client,
+            RealLaunchRequest {
+                execution_id: bad.to_string(),
+            },
+        )
+        .await
+        .expect_err("invalid uuid");
+        assert_eq!(err.code, IpcErrorCode::InvalidRequest);
+    }
+    let _ = mgr.shutdown();
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_execution_dto_carries_the_recorded_class_and_network_mode() {
+    let backend = serde_json::json!({
+        "id": EXEC, "assessment_id": ASSESS, "engagement_id": ASSESS, "target_id": ASSESS,
+        "attempt_number": 1, "checkpoint_a_snapshot_id": ASSESS, "checkpoint_b_snapshot_id": ASSESS,
+        "checkpoint_b_outcome": "allow", "checkpoint_b_reason_codes": [], "allows_execution": false,
+        "tool_id": "cs-http-probe", "tool_version": "1.0.0", "tool_image_digest": null,
+        "tool_config": {}, "status": "queued", "worker_id": null, "container_id": null,
+        "exit_code": null, "cleanup_status": "not_started", "timeout_seconds": 60,
+        "cancellation_requested_at": null, "cancellation_reason": null, "started_at": null,
+        "finished_at": null, "created_at": "2026-12-25T00:00:00Z", "updated_at": "2026-12-25T00:00:00Z",
+        "run_id": null, "tool_slot_index": null, "runtime_kind": "rootless", "daemon_id": null,
+        "execution_class": "real", "network_mode": "internal_only", "class_basis": "recorded"
+    })
+    .to_string();
+    let (port, _cap) = spawn_mock_http_server("200 OK", "", backend, None).await;
+    let (mgr, client, _t, dir) = make_running_client(port, BackendApiClientConfig::default());
+    let dto = cybersentinel_desktop_lib::ipc::executions::resolve_get_execution(
+        &client,
+        GetExecutionRequest {
+            execution_id: EXEC.to_string(),
+        },
+    )
+    .await
+    .expect("execution");
+    let json = serde_json::to_value(&dto).unwrap();
+    assert_eq!(json["executionClass"], "real");
+    assert_eq!(json["networkMode"], "internal_only");
     let _ = mgr.shutdown();
     let _ = fs::remove_dir_all(dir);
 }

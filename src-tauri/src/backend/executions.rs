@@ -164,6 +164,14 @@ pub struct BackendExecutionPayload {
     pub class_basis: Option<String>,
 }
 
+/// The backend's `202` answer to a real-launch request.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendRealLaunchPayload {
+    pub execution_id: String,
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendExecutionPreparePayload {

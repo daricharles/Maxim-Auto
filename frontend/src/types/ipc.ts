@@ -357,6 +357,23 @@ export interface ExecutionDto {
   /** Null only for executions recorded before runtime assignment existed. */
   runtimeKind: RuntimeKind | null;
   daemonId: string | null;
+  /** Recorded by the backend (ADR-020); absent from an older backend. */
+  executionClass?: ExecutionClass | null;
+  networkMode?: RecordedNetworkMode | null;
+}
+
+export type ExecutionClass = 'simulation' | 'real' | 'unclassified';
+
+export type RecordedNetworkMode =
+  | 'none'
+  | 'internal_only'
+  | 'restricted_egress'
+  | 'unrecorded';
+
+/** The backend's accepted answer to a real-launch request. Acceptance is not completion. */
+export interface RealLaunchResult {
+  executionId: string;
+  status: string;
 }
 
 export interface PrepareExecutionResponse {

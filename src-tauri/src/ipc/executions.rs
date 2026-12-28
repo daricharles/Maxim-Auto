@@ -65,9 +65,23 @@ pub struct CancelExecutionRequest {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RealLaunchRequest {
+    pub execution_id: String,
+}
+
 // ---------------------------------------------------------------------------
 // Response DTOs
 // ---------------------------------------------------------------------------
+
+/// The execution the backend accepted for launch and the status it reported.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RealLaunchDto {
+    pub execution_id: String,
+    pub status: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +116,9 @@ pub struct ExecutionDto {
     pub tool_slot_index: Option<u32>,
     pub runtime_kind: Option<RuntimeKind>,
     pub daemon_id: Option<String>,
+    /// Recorded, backend-derived class (`simulation` / `real` / `unclassified`), if reported.
+    pub execution_class: Option<String>,
+    pub network_mode: Option<String>,
 }
 
 impl From<BackendExecutionPayload> for ExecutionDto {
@@ -137,6 +154,8 @@ impl From<BackendExecutionPayload> for ExecutionDto {
             tool_slot_index: v.tool_slot_index,
             runtime_kind: v.runtime_kind,
             daemon_id: v.daemon_id,
+            execution_class: v.execution_class,
+            network_mode: v.network_mode,
         }
     }
 }
@@ -357,6 +376,29 @@ pub async fn resolve_cancel_execution(
         .await
         .map_err(IpcError::from)?;
     Ok(ExecutionDto::from(resp))
+}
+
+pub async fn resolve_request_real_launch(
+    client: &BackendApiClient,
+    request: RealLaunchRequest,
+) -> Result<RealLaunchDto, IpcError> {
+    let execution_id = ValidatedUuid::parse(&request.execution_id).map_err(IpcError::from)?;
+    let resp = client
+        .request_real_launch(execution_id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(RealLaunchDto {
+        execution_id: resp.execution_id,
+        status: resp.status,
+    })
+}
+
+#[tauri::command]
+pub async fn request_real_launch(
+    client: State<'_, BackendApiClient>,
+    request: RealLaunchRequest,
+) -> Result<RealLaunchDto, IpcError> {
+    resolve_request_real_launch(client.inner(), request).await
 }
 
 #[tauri::command]

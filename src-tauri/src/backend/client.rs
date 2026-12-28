@@ -49,6 +49,7 @@ use crate::backend::executions::{
     BackendExecutionAdapterListPayload, BackendExecutionCancelPayload,
     BackendExecutionCreatePayload, BackendExecutionListPayload, BackendExecutionLogsPayload,
     BackendExecutionPayload, BackendExecutionPreparePayload, BackendFindingListPayload,
+    BackendRealLaunchPayload,
 };
 use crate::backend::log_lifecycle;
 use crate::backend::manager::{ActiveBackendConnection, BackendManager, BackendState};
@@ -183,6 +184,10 @@ enum BackendEndpoint {
         execution_id: ValidatedUuid,
     },
     ExecutionCancel {
+        execution_id: ValidatedUuid,
+    },
+    /// Hands a queued `real` execution to the backend's fenced launch path (ADR-020).
+    ExecutionRealLaunch {
         execution_id: ValidatedUuid,
     },
     Tools,
@@ -331,6 +336,9 @@ impl BackendEndpoint {
             Self::ExecutionCancel { execution_id } => {
                 Cow::Owned(format!("/api/v1/executions/{execution_id}/cancel"))
             }
+            Self::ExecutionRealLaunch { execution_id } => {
+                Cow::Owned(format!("/api/v1/executions/{execution_id}/real-launch"))
+            }
             Self::Tools => Cow::Borrowed("/api/v1/tools"),
             Self::ToolsImport => Cow::Borrowed("/api/v1/tools/import"),
             Self::ToolById { tool_id } => Cow::Owned(format!("/api/v1/tools/{tool_id}")),
@@ -425,6 +433,7 @@ impl BackendEndpoint {
             Self::ExecutionFindings { .. } => "/api/v1/executions/{execution_id}/findings",
             Self::ExecutionEvidence { .. } => "/api/v1/executions/{execution_id}/evidence",
             Self::ExecutionCancel { .. } => "/api/v1/executions/{execution_id}/cancel",
+            Self::ExecutionRealLaunch { .. } => "/api/v1/executions/{execution_id}/real-launch",
             Self::Tools => "/api/v1/tools",
             Self::ToolsImport => "/api/v1/tools/import",
             Self::ToolById { .. } => "/api/v1/tools/{tool_id}",
@@ -471,6 +480,7 @@ impl BackendEndpoint {
             | Self::AssessmentCancel { .. }
             | Self::AssessmentExecutions { .. }
             | Self::ExecutionCancel { .. }
+            | Self::ExecutionRealLaunch { .. }
             | Self::ToolsImport
             | Self::ToolById { .. }
             | Self::ToolMetadata { .. }
@@ -1439,6 +1449,18 @@ impl BackendApiClient {
             .execute_json_mutation(Method::POST, &endpoint, payload, 200)
             .await?;
         validate_execution_payload(resp)
+    }
+
+    /// Ask the backend to launch a queued `real` execution via authenticated
+    /// `POST /api/v1/executions/{execution_id}/real-launch`. The backend decides (fail closed);
+    /// this only forwards the request and reports the answer.
+    pub async fn request_real_launch(
+        &self,
+        execution_id: ValidatedUuid,
+    ) -> Result<BackendRealLaunchPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ExecutionRealLaunch { execution_id };
+        self.execute_json_mutation(Method::POST, &endpoint, &serde_json::json!({}), 202)
+            .await
     }
 
     /// Import a Git tool repository via authenticated `POST /api/v1/tools/import`.

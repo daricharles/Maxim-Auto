@@ -27,6 +27,8 @@ from app.domain.execution_adapters import (
     MockExecutionAdapter,
     ShannonExecutionAdapter,
 )
+from app.domain.execution_classification import ExecutionClass
+from app.domain.executions import ExecutionStatus
 from app.domain.runtime import RuntimeKind
 from app.domain.scanners import ClosedScannerRegistry
 from app.repositories.execution_repository import SQLAlchemyExecutionRepository
@@ -231,6 +233,14 @@ async def list_execution_evidence(
     )
 
 
+def refuses_per_run_cancel(execution_class: ExecutionClass, status: ExecutionStatus) -> bool:
+    """True for a ``real`` run that is preparing or running (queued ones never started)."""
+    return execution_class is ExecutionClass.REAL and status in (
+        ExecutionStatus.PREPARING,
+        ExecutionStatus.RUNNING,
+    )
+
+
 @router.post(
     "/executions/{execution_id}/cancel",
     response_model=ExecutionRead,
@@ -240,7 +250,16 @@ async def cancel_execution(
     execution_id: UUID,
     payload: ExecutionCancelRequest,
     service: ExecutionService = Depends(get_execution_service),
+    repo: SQLAlchemyExecutionRepository = Depends(get_execution_repository),
 ) -> ExecutionRead:
+    current = await repo.get_visible_by_id(str(execution_id))
+    if current is not None and refuses_per_run_cancel(current.execution_class, current.status):
+        # A real run in flight is stopped by the emergency stop (the reaper latch) only: marking
+        # it CANCELLING would claim a stop that nothing performs (ADR-020 §22.17).
+        raise ConflictError(
+            "A real run in progress cannot be cancelled individually. Use Emergency Stop.",
+            code="real_run_use_emergency_stop",
+        )
     record = await service.request_cancellation(
         execution_id=str(execution_id),
         reason=payload.reason,
