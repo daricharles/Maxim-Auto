@@ -68,6 +68,7 @@ _PERMITTED: dict[str, frozenset[Role]] = {
     "report_created": frozenset({Role.BROKER}),
     "observe_entries": frozenset({Role.BACKEND, Role.BROKER}),
     "harvest_list": frozenset({Role.BACKEND}),
+    "scan_state": frozenset({Role.BACKEND}),
     "harvest_read": frozenset({Role.BACKEND}),
     "attest_no_assessment": frozenset({Role.BROKER}),
     "get_attestation": frozenset({Role.BACKEND}),
@@ -368,6 +369,35 @@ class Reaper:
         if not obs.identity_matches:
             return Reply(False, "staging_identity_changed")
         return None
+
+    def scan_state(self, peer: Role, execution_id: str) -> Reply:
+        """Whether the execution's containers are still running, read from the daemon (read-only).
+
+        ``exited`` is returned only when the daemon lists at least one container and every one of
+        them reports not running; anything else (running, no container, no state, daemon outage)
+        is never a confirmation. The backend has no daemon access, so this is its only evidence
+        that a scan has stopped before it harvests.
+        """
+        if (denied := self._denied("scan_state", peer)) is not None:
+            return denied
+        row = self.ledger.get_intent(execution_id)
+        if row is None:
+            return Reply(False, "unknown_execution")
+        if row["state"] != "registered":
+            return Reply(False, "not_open")
+        try:
+            containers = [
+                r for r in self._daemon.list_by_execution(execution_id) if r.kind == "container"
+            ]
+        except PortUnavailable:
+            return Reply(False, "port_unavailable")
+        if not containers or any(c.running is None for c in containers):
+            state = "unknown"
+        elif any(c.running for c in containers):
+            state = "running"
+        else:
+            state = "exited"
+        return Reply(True, data={"state": state, "containers": len(containers)})
 
     def harvest_list(self, peer: Role, execution_id: str) -> Reply:
         """What the tool left in its staging directory, validated; nothing is copied or trusted.

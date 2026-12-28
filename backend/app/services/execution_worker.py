@@ -1156,6 +1156,39 @@ class LocalExecutionWorker:
                 await session.rollback()
                 raise
 
+    async def complete_real_run(
+        self, execution_id: str, *, parsed: ParsedScannerOutput, raw: bytes
+    ) -> AssessmentExecutionRecord | None:
+        """``RUNNING -> COMPLETED`` with the harvested raw output as evidence and its findings.
+
+        The cleanup stays ``pending``: the reaper owns it and this worker has not seen its
+        attestation. ``None`` when the row is not (or no longer) RUNNING, for example cancelled.
+        """
+        async with self._db_manager.session_factory() as session:
+            rec = await SQLAlchemyExecutionRepository(session).get_by_id(execution_id)
+        if rec is None or rec.status is not ExecutionStatus.RUNNING:
+            return None
+        return await self._persist_results_and_complete(
+            execution=rec,
+            parsed=parsed,
+            stdout=raw,
+            stderr=b"",
+            cleanup_status=CleanupStatus.PENDING,
+        )
+
+    async def fail_real_run(
+        self, execution_id: str, *, reason: str, reason_codes: list[str]
+    ) -> AssessmentExecutionRecord:
+        """``RUNNING -> FAILED`` for a started ``real`` run; the cleanup stays ``pending``."""
+        return await self._fail_execution(
+            execution_id=execution_id,
+            expected_status=ExecutionStatus.RUNNING,
+            reason=reason,
+            cleanup_status=CleanupStatus.PENDING,
+            event_type="execution.failed",
+            reason_codes=reason_codes,
+        )
+
     def _build_checkpoint_service(self, session: AsyncSession) -> PolicyCheckpointService:
         audit_svc = AuditService(SQLAlchemyAuditRepository(session))
         return PolicyCheckpointService(
@@ -1393,6 +1426,7 @@ class LocalExecutionWorker:
         parsed: ParsedScannerOutput,
         stdout: bytes,
         stderr: bytes,
+        cleanup_status: CleanupStatus = CleanupStatus.VERIFIED,
     ) -> AssessmentExecutionRecord:
         stdout_evidence_id = str(uuid4())
         stderr_evidence_id = str(uuid4()) if stderr else None
@@ -1418,7 +1452,7 @@ class LocalExecutionWorker:
                 execution_id=execution.id,
                 expected_status=ExecutionStatus.RUNNING,
                 reason=f"Evidence file persistence failed: {exc}",
-                cleanup_status=CleanupStatus.VERIFIED,
+                cleanup_status=cleanup_status,
                 exit_code=0,
                 event_type="execution.failed",
             )
@@ -1489,7 +1523,7 @@ class LocalExecutionWorker:
                     updated_at=now,
                     finished_at=now,
                     exit_code=0,
-                    cleanup_status=CleanupStatus.VERIFIED,
+                    cleanup_status=cleanup_status,
                     commit=False,
                 )
                 if completed is None:
@@ -1513,7 +1547,7 @@ class LocalExecutionWorker:
                         "is_simulated": parsed.is_simulated,
                         "evidence_id": stdout_evidence_id,
                         "evidence_sha256": stored_stdout.sha256_digest,
-                        "cleanup_status": CleanupStatus.VERIFIED.value,
+                        "cleanup_status": cleanup_status.value,
                         "allows_execution": False,
                     },
                     commit=False,
@@ -1526,7 +1560,7 @@ class LocalExecutionWorker:
                     execution_id=execution.id,
                     expected_status=ExecutionStatus.RUNNING,
                     reason=f"Failed to persist execution evidence/findings: {exc}",
-                    cleanup_status=CleanupStatus.VERIFIED,
+                    cleanup_status=cleanup_status,
                     exit_code=0,
                     event_type="execution.failed",
                 )

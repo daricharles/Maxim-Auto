@@ -1547,3 +1547,30 @@ The reply to `stop` was `stop_failed` although the stop had worked. The state wa
 * **Open.** No planner or supervisor exists; the ledger checkpoint is not persisted (`hello`
   carries none; storing it needs a migration or a backend-writable location); the started path is
   tested with fakes only, not against a live broker.
+
+### 22.10 Amendment (first tool, run supervisor, scan state; repo only, `real` still denied)
+
+* **First tool: `cs-http-probe`** (`execution/images/http-probe`, `real_launch/http_probe.py`).
+  Owner decision: keep the global seccomp `mkdir`/`mkdirat` denial; Nuclei v3.11.1 stays
+  unsupported under flat output. The first real tool is a purpose-built static probe that makes no
+  directory, resolves no name and writes one `cs-http-probe/1` line to `/mnt/output/results.jsonl`
+  (`O_EXCL|O_NOFOLLOW`, `0644` through the baked `cs-umask-exec` wrapper). The AppArmor profile
+  gains one `ixr` rule for it. The Python adapter holds the planner (loopback IP-literal targets
+  only, environment checks, no digest shipped: the approved list is empty) and a strict parser
+  (exact fields, one line, url equal to the planned target, no duplicates). A tool-reported error
+  fails the run; an answer becomes one informational, `unverified` finding.
+* **`scan_state` reaper verb** (backend peer only, read-only). The backend has no daemon access in
+  `real`, so the reaper reads the execution's containers and answers `running`, `exited` or
+  `unknown`. `exited` requires at least one container and every one reporting not running; no
+  container, a missing state or a daemon outage is `unknown`, never a confirmation.
+* **Run supervisor** (`real_launch/supervisor.py`). After the hand-off marks a run RUNNING it
+  polls `scan_state`; only `exited` triggers `finish(scan_stopped=True, destination=<new dir>)`
+  (harvest, credentials revoked, cleanup request, in the pipeline's order). The tool interpreter
+  turns the harvest into findings or reason codes. The worker records `RUNNING -> COMPLETED`
+  (raw evidence, findings) or `RUNNING -> FAILED`; cleanup stays `pending` in both because this
+  process has not seen the reaper's attestation. A scan that is never confirmed stopped fails the
+  run with `cleanup_pending` and leaves reclamation to the reaper's own lapse/stop path.
+* **Still open.** Nothing installs the planner or supervisor (both seams default to missing);
+  startup reconciliation of in-flight `real` runs; fetching the cleanup attestation to move
+  `pending` to `verified`; the reboot test of the start-up ordering templates; a live run (Session
+  G).

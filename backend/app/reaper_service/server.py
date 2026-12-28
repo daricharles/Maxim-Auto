@@ -100,6 +100,7 @@ class Dispatcher:
             "observe_entries": (Role.BACKEND, {"execution_id"}, self._observe_backend),
             "verify_entries": (Role.BROKER, {"execution_id"}, self._observe_broker),
             "harvest_list": (Role.BACKEND, {"execution_id"}, self._harvest_list),
+            "scan_state": (Role.BACKEND, {"execution_id"}, self._scan_state),
             "harvest_read": (
                 Role.BACKEND,
                 {"execution_id", "path", "offset", "length"},
@@ -178,6 +179,9 @@ class Dispatcher:
         ):
             raise ValueError("bad objects")
         return self._r.report_created(Role.BROKER, _eid(a["execution_id"]), objs)
+
+    def _scan_state(self, a: Mapping[str, Any]) -> Reply:
+        return self._r.scan_state(Role.BACKEND, _eid(a["execution_id"]))
 
     def _harvest_list(self, a: Mapping[str, Any]) -> Reply:
         return self._r.harvest_list(Role.BACKEND, _eid(a["execution_id"]))

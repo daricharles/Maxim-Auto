@@ -165,3 +165,41 @@ def test_profile_list_example_is_valid_for_cs_runc(tmp_path: Path, name: str) ->
     shutil.copy(LAB / "etc" / name, f)
     os.chmod(f, 0o644)
     assert "cs-tool-v1" in mod.load_profiles(str(f))
+
+
+def test_the_reaper_runtime_dir_is_created_before_the_rootless_daemon_can_start() -> None:
+    tmpfiles = (LAB / "etc" / "cybersentinel-reaper-runtime.tmpfiles.conf").read_text()
+    (line,) = [ln for ln in tmpfiles.splitlines() if ln and not ln.startswith("#")]
+    assert line.split() == [
+        "d",
+        "/run/cybersentinel-reaper",
+        "0700",
+        "cybersentinel-reaper",
+        "cybersentinel-reaper",
+        "-",
+    ]
+    reaper = (LAB / "units" / "cybersentinel-reaper.service").read_text()
+    assert "RuntimeDirectory=cybersentinel-reaper\n" in reaper
+    assert "RuntimeDirectoryMode=0700" in reaper and "RuntimeDirectoryPreserve=yes" in reaper
+    drop = (LAB / "dropins" / "user@999.service.d" / "10-cybersentinel-reaper-dir.conf").read_text()
+    body = [ln for ln in drop.splitlines() if ln and not ln.startswith("#")]
+    assert body == [
+        "[Unit]", "After=systemd-tmpfiles-setup.service", "Wants=systemd-tmpfiles-setup.service",
+    ]  # fmt: skip
+
+
+def test_install_script_installs_the_profile_and_ordering_files_without_overwriting() -> None:
+    text = (LAB / "install.sh").read_text()
+    for needle in (
+        "/etc/apparmor.d/cs-tool-v1",
+        "/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf",
+        "/etc/systemd/system/user@999.service.d/10-cybersentinel-reaper-dir.conf",
+    ):
+        (line,) = [ln for ln in text.splitlines() if ln.startswith("put ") and needle in ln]
+        assert line.startswith("put 0644 ")  # put() never overwrites
+    assert "apparmor_parser" in text and "run apparmor_parser" not in text  # told, never run
+    source = LAB.parents[1] / "execution" / "policies" / "apparmor" / "cs-tool-v1"
+    assert source.is_file()
+    assert (
+        LAB / ".." / ".." / "execution" / "policies" / "apparmor" / "cs-tool-v1"
+    ).resolve() == source

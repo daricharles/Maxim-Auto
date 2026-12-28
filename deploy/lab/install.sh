@@ -1,6 +1,6 @@
 #!/bin/bash
-# UNTESTED TEMPLATE (L0). Copies the lab unit files, the cs-runc wrapper and example configs into
-# place. Dry run by default: it prints what it would do. It never creates accounts, never enables or
+# UNTESTED TEMPLATE (L0). Copies the lab unit files, the cs-runc wrapper, the cs-tool-v1 AppArmor
+# profile, the start-up ordering files and example configs into place. Dry run by default: it prints what it would do. It never creates accounts, never enables or
 # starts a unit, never edits daemon.json and never overwrites an existing file. Needs root --apply.
 set -eu
 set -o pipefail
@@ -53,6 +53,12 @@ for u in cybersentinel-forwarder.socket cybersentinel-forwarder.service \
   put 0644 "$here/units/$u" "/etc/systemd/system/$u"
 done
 put 0755 "$here/cs-runc/cs-runc" /usr/local/sbin/cs-runc
+# Start-up ordering: the reaper's runtime directory must exist before the rootless daemon starts.
+put 0644 "$here/etc/cybersentinel-reaper-runtime.tmpfiles.conf" /etc/tmpfiles.d/cybersentinel-reaper-runtime.conf
+run install -d -o root -g root -m 0755 /etc/systemd/system/user@999.service.d
+put 0644 "$here/dropins/user@999.service.d/10-cybersentinel-reaper-dir.conf" /etc/systemd/system/user@999.service.d/10-cybersentinel-reaper-dir.conf
+# The reviewed tool profile (copied only; loading it is a separate, deliberate step).
+put 0644 "$here/../../execution/policies/apparmor/cs-tool-v1" /etc/apparmor.d/cs-tool-v1
 put 0644 "$here/etc/forwarder.json.example" /etc/cybersentinel/forwarder.json.example
 put 0644 "$here/etc/phase-switch.json.example" /etc/cybersentinel/phase-switch.json.example
 put 0644 "$here/etc/creation-broker.json.example" /etc/cybersentinel/creation-broker.json.example
@@ -61,6 +67,9 @@ put 0644 "$here/etc/apparmor-profiles.list.example" /etc/cybersentinel/apparmor-
 
 cat <<'MSG'
 Next, by hand (see deploy/lab/README.md): fill in the real configs from the examples, generate and
-pin keys with cybersentinel-keys, register cs-runc in the rootless daemon.json, then
-systemctl daemon-reload and enable the sockets. Nothing was enabled or started by this script.
+pin keys with cybersentinel-keys, register cs-runc in the rootless daemon.json, load the profile
+(apparmor_parser -r /etc/apparmor.d/cs-tool-v1), run systemd-tmpfiles --create
+/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf, then systemctl daemon-reload and enable the
+sockets. If the rootless daemon is already running, restart it after the directory exists. Nothing
+was enabled, loaded or started by this script.
 MSG

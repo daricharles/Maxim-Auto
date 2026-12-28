@@ -73,7 +73,11 @@ def test_only_the_wrapper_and_the_tool_may_execute_and_shells_are_denied_with_au
         for r in rules()
         if re.search(r"\s[a-z]*[ipc]?x[a-z]*$", r) and not r.startswith(("deny", "audit"))
     ]
-    assert sorted(execs) == ["/usr/local/bin/cs-umask-exec ixr", "/usr/local/bin/nuclei ixr"]
+    assert sorted(execs) == [
+        "/usr/local/bin/cs-http-probe ixr",
+        "/usr/local/bin/cs-umask-exec ixr",
+        "/usr/local/bin/nuclei ixr",
+    ]
     for shell in (
         "/bin/sh",
         "/bin/bash",

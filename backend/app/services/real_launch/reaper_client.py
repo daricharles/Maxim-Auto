@@ -129,6 +129,15 @@ class ReaperBackendClient:
             raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
         return data
 
+    def scan_state(self, execution_id: str) -> str:
+        """``running`` | ``exited`` | ``unknown``, as the reaper read it from the daemon."""
+        out = self._raw(verb="scan_state", execution_id=execution_id)
+        data = out.get("data")
+        state = data.get("state") if isinstance(data, dict) else None
+        if not out["ok"] or state not in ("running", "exited", "unknown"):
+            raise ClientUnavailable(f"the reaper refused: {out.get('reason')}")
+        return str(state)
+
     def harvest_list(self, execution_id: str) -> dict[str, Any]:
         """The reaper's validated manifest of the staged output (U-1)."""
         out = self._raw(verb="harvest_list", execution_id=execution_id)

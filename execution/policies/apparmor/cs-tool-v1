@@ -37,6 +37,7 @@ profile cs-tool-v1 flags=(attach_disconnected,mediate_deleted) {
   # Executables: the static umask wrapper (the baked entrypoint: sets umask 022, then execs the
   # tool) and the tool itself. There is no shell entrypoint.
   /usr/local/bin/cs-umask-exec ixr,
+  /usr/local/bin/cs-http-probe ixr,
   /usr/local/bin/nuclei ixr,
 
   # Dynamic linker and runtime reads.

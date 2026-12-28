@@ -190,11 +190,19 @@ class ForwarderDaemonPort:
             name, labels = doc.get("Name", ""), doc.get("Labels")
         if not isinstance(name, str) or not isinstance(labels, dict):
             return None
+        running: bool | None = None
+        if kind == "container":
+            state = doc.get("State")
+            if isinstance(state, dict) and isinstance(state.get("Running"), bool):
+                running = state["Running"]  # inspect form
+            elif isinstance(state, str):
+                running = state == "running"  # list form: "running", "exited", "created", ...
         return Resource(
             id=rid,
             kind="container" if kind == "container" else "network",
             name=name.lstrip("/"),
             labels={k: v for k, v in labels.items() if isinstance(k, str) and isinstance(v, str)},
+            running=running,
         )
 
     def _inspect(self, resource_id: str) -> tuple[Resource, dict[str, Any]] | None:

@@ -446,3 +446,27 @@ Units, sockets, configs, keys, pins, credentials, the host-class record, `/opt/c
 - **`cs-runc`** now refuses a bundle with no seccomp profile (`seccomp_missing`) and removes
   `mkdir`/`mkdirat` from it, so tools that need output subdirectories are unsupported under `real`
   for now. Re-install the wrapper (`/usr/local/sbin/cs-runc`) when updating.
+
+## Start-up ordering (first-tool work; repo-only, not yet run across a reboot)
+
+**Problem (Session F):** the rootless daemon takes a copy-up of `/run` in its own mount namespace
+when it starts. `/run/cybersentinel-reaper` was created only when the socket-activated reaper
+service started, so a daemon that started first could never bind-mount from it: `prepare` failed
+with `daemon_status_400` ("bind source path does not exist") until the daemon was restarted.
+
+**Fix (templates):**
+
+- `etc/cybersentinel-reaper-runtime.tmpfiles.conf` -> `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`
+  creates `/run/cybersentinel-reaper` (`0700`, reaper-owned: the same owner and mode as the reaper
+  unit's `RuntimeDirectory=`/`RuntimeDirectoryPreserve=yes`) at boot.
+- `dropins/user@999.service.d/10-cybersentinel-reaper-dir.conf` orders `user@999.service` (which
+  starts the rootless daemon) after `systemd-tmpfiles-setup.service`. `999` is the lab account's
+  uid; use the runtime account's uid on another host.
+- `install.sh` now also copies `execution/policies/apparmor/cs-tool-v1` to `/etc/apparmor.d/` (never
+  overwriting, dry run by default). It does not load it: run `apparmor_parser -r
+  /etc/apparmor.d/cs-tool-v1` by hand, then confirm with `aa-status`.
+
+**Still to verify on the host (Session G):** a real reboot (lingering starts `user@999` at boot),
+that the per-execution ACLs the reaper applies still work on a tmpfiles-created parent, and that the
+first `prepare` after boot succeeds without restarting the daemon. If the directory exists but the
+daemon predates it, restart the user `docker` service once.

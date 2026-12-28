@@ -146,6 +146,7 @@ class Resource:
     kind: Literal["container", "network"]
     name: str
     labels: dict[str, str] = field(default_factory=dict)
+    running: bool | None = None  # containers only; None means the daemon did not say
 
 
 @dataclass(frozen=True)
