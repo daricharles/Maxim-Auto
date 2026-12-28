@@ -1,0 +1,98 @@
+#include <tunables/global>
+
+# cs-tool-v1: confinement for assessment tool containers (ADR-018). Reviewed template: not generated
+# at runtime, not selectable by a tool, adapter or LLM. Loaded by root; attached through the
+# cs-runc annotation `io.cybersentinel.apparmor-profile`.
+#
+# THIS PROFILE IS NOT THE EGRESS BOUNDARY. The inet rules below only let the Go runtime open TCP
+# sockets (loopback to the UDS shim); which destinations are reachable is enforced outside the tool
+# by the nft/netns policy and the UDS shim (AGENTS.md: restrictions the tool cannot override).
+#
+# Mount targets come from the broker: `/mnt/<handle>` (creation_broker/build.py). Measured in
+# Session E: `/mnt/output` (flat, writable) and `/mnt/runtime` (protected file + backend socket;
+# listing it is denied by its own ACL, so no directory-read rule is granted here).
+#
+# NOT YET RUN against the real tool: whether Nuclei needs scratch space (/tmp), an `/mnt/output`
+# directory read, or more /proc and /sys paths is for a live Session F to show.
+
+profile cs-tool-v1 flags=(attach_disconnected,mediate_deleted) {
+  # No capabilities (uid 65532 in a rootless user namespace).
+  deny capability,
+
+  # No mounts, namespaces changes, ptrace or lethal signals.
+  deny mount,
+  deny remount,
+  deny umount,
+  deny pivot_root,
+  deny ptrace,
+  deny signal (send) set=(kill,term,stop),
+
+  # Sockets for the Go runtime and the loopback shim. Not an egress control (see the header).
+  network inet stream,
+  network inet6 stream,
+  network unix stream,
+  deny network raw,
+  deny network packet,
+
+  # Executables: the static umask wrapper (the baked entrypoint: sets umask 022, then execs the
+  # tool) and the tool itself. There is no shell entrypoint.
+  /usr/local/bin/cs-umask-exec ixr,
+  /usr/local/bin/nuclei ixr,
+
+  # Dynamic linker and runtime reads.
+  /lib/** rm,
+  /lib64/** rm,
+  /usr/lib/** rm,
+  /etc/ld.so.cache r,
+  /etc/ssl/certs/** r,
+  /usr/share/ca-certificates/** r,
+  /etc/passwd r,
+  /etc/group r,
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/nsswitch.conf r,
+
+  # Minimal /proc and /sys reads for the Go runtime.
+  /proc/@{pid}/status r,
+  /proc/@{pid}/stat r,
+  /proc/@{pid}/cmdline r,
+  /proc/@{pid}/limits r,
+  /proc/@{pid}/cgroup r,
+  /sys/kernel/mm/transparent_hugepage/** r,
+  /sys/devices/system/cpu/** r,
+  /dev/null rw,
+  /dev/urandom r,
+  /dev/random r,
+
+  # Runtime mount: the protected file and the backend socket. No directory listing.
+  /mnt/runtime/* r,
+  /mnt/runtime/*.sock rw,
+
+  # Approved template subset (read-only; copied into the image at build time).
+  /opt/cs-templates/ r,
+  /opt/cs-templates/** r,
+  deny /opt/cs-templates/** w,
+
+  # Flat output: top-level files only, created and written by their owner. No hard links. Nested
+  # paths: `**` is deliberately absent and cs-runc's seccomp denies mkdir/mkdirat (EPERM), which is
+  # what actually prevents subdirectories; AppArmor only adds the explicit deny below.
+  owner /mnt/output/* rwk,
+  audit deny /mnt/output/*/* rwxl,
+
+  # No shells or interpreters, no writes outside the output mount. `audit` makes the kernel log a
+  # record per denial (a plain `deny` is silent), for evidence.
+  audit deny /bin/sh x,
+  audit deny /bin/bash x,
+  audit deny /bin/dash x,
+  audit deny /usr/bin/sh x,
+  audit deny /usr/bin/bash x,
+  audit deny /usr/bin/dash x,
+  audit deny /tmp/** w,
+  audit deny /var/tmp/** w,
+  deny /root/** rw,
+  deny /home/** rw,
+  deny /etc/** w,
+  deny /usr/** w,
+  deny /var/** w,
+  deny /proc/*/mem rw,
+}
