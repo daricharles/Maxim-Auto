@@ -340,3 +340,11 @@ async def test_a_rejected_real_run_fails_with_reason_codes_and_pending_cleanup(
         assert _q(path, "SELECT 1 FROM execution_findings") == []
     finally:
         await db.dispose()
+
+
+def test_scan_state_is_unknown_for_a_container_that_never_started(w: World) -> None:
+    """A created-never-started container (running is None) is never a confirmed stop."""
+    assert w.register().ok
+    w.daemon.resources[res(1).id] = replace(res(1), running=None)
+    reply = w.reaper.scan_state(Role.BACKEND, EXEC)
+    assert reply.ok and reply.data == {"state": "unknown", "containers": 1}

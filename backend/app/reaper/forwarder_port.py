@@ -195,8 +195,11 @@ class ForwarderDaemonPort:
             state = doc.get("State")
             if isinstance(state, dict) and isinstance(state.get("Running"), bool):
                 running = state["Running"]  # inspect form
+                if not running and state.get("Status") == "created":
+                    running = None  # never started: that is not a stop (scan_state: unknown)
             elif isinstance(state, str):
-                running = state == "running"  # list form: "running", "exited", "created", ...
+                # list form: "running", "exited", "created", ...; a created container never ran
+                running = None if state == "created" else state == "running"
         return Resource(
             id=rid,
             kind="container" if kind == "container" else "network",

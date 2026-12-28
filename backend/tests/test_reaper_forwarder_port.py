@@ -133,6 +133,33 @@ def test_remove_stopped_container_is_one_request(s: Setup) -> None:
     assert s.acts() == [("DELETE", f"/containers/{CID}?force=1")]
 
 
+def test_a_created_but_never_started_container_is_not_reported_as_stopped(s: Setup) -> None:
+    """``scan_state`` must not read "never started" as "exited" (running is None, not False)."""
+    doc = container_doc()
+    doc["State"] = {"Running": False, "Status": "created"}
+    s.rig.daemon.add(CID, "container", doc)
+    created = s.port.inspect(CID)
+    assert created is not None and created.running is None
+    doc["State"] = {"Running": False, "Status": "exited"}
+    s.rig.daemon.add(CID, "container", doc)
+    exited = s.port.inspect(CID)
+    assert exited is not None and exited.running is False
+    doc["State"] = {"Running": True, "Status": "running"}
+    s.rig.daemon.add(CID, "container", doc)
+    running = s.port.inspect(CID)
+    assert running is not None and running.running is True
+
+
+def test_a_created_container_is_still_removed_without_a_kill(s: Setup) -> None:
+    doc = container_doc()
+    doc["State"] = {"Running": False, "Status": "created"}
+    s.rig.daemon.add(CID, "container", doc)
+    c = s.port.inspect(CID)
+    assert c is not None
+    s.port.remove(c)
+    assert s.acts() == [("DELETE", f"/containers/{CID}?force=1")]
+
+
 def test_remove_network(s: Setup) -> None:
     n = s.port.inspect(NID)
     assert n is not None

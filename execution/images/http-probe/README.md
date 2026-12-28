@@ -13,6 +13,19 @@ scope.
 | File mode | `0644` through the baked `cs-umask-exec` wrapper (`umask 022`) so the reaper can harvest it |
 | Identity | uid/gid 65532, read-only root, no shell, `FROM scratch` |
 
+## Building (reproducible image id)
+
+```sh
+docker build --no-cache --provenance=false --sbom=false \
+  --build-arg BUILDER_IMAGE=<name>@sha256:<64 hex> --build-arg SOURCE_DATE_EPOCH=0 \
+  -o type=image,name=cs-http-probe:local,rewrite-timestamp=true .
+```
+
+All four are required for two builds to produce the same image id: a digest-pinned builder,
+`SOURCE_DATE_EPOCH`, `--provenance=false --sbom=false` and `rewrite-timestamp=true`. Build twice on
+the reviewed builder and compare ids before recording one as approved. The image id observed on the
+lab host is recorded in `deploy/lab/README.md`; nothing here claims a digest.
+
 ## Broker policy entry (root-owned configuration, not shipped enabled)
 
 ```json
