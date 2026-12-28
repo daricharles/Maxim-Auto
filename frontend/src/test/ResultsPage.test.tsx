@@ -243,6 +243,49 @@ describe("ResultsPage", () => {
     });
   });
 
+  it("tells a real run from a simulation and states the HTTPS hostname-scope limit", async () => {
+    const base = report().executions[0];
+    backend({
+      list_assessments: {
+        items: [assessmentDto],
+        total: 1,
+        limit: 100,
+        offset: 0,
+      },
+      get_assessment_report: {
+        report: report({
+          executions: [
+            { ...base, execution_class: "simulation", network_mode: "none" },
+            {
+              ...base,
+              execution_id: "99999999-9999-4999-8999-999999999999",
+              attempt_number: 2,
+              tool_id: "http-probe",
+              execution_class: "real",
+              network_mode: "internal_only",
+              hostname_scope_basis: "attested_dedicated_ip",
+              hostname_scope_notice:
+                "HTTPS hostname scope is not technically enforced; IP scope only",
+            },
+          ],
+        }),
+      },
+    });
+    renderPage("reports", DEEP);
+    await screen.findByTestId("report-body");
+    expect(screen.getByTestId("report-class-simulation")).toHaveTextContent(
+      "SIMULATION",
+    );
+    expect(screen.getByTestId("report-class-real")).toHaveTextContent(
+      "REAL RUN",
+    );
+    expect(
+      screen.getByTestId("report-hostname-scope-notice"),
+    ).toHaveTextContent(
+      "HTTPS hostname scope is not technically enforced; IP scope only",
+    );
+  });
+
   it("exports a new report file and shows where it was written", async () => {
     backend({
       list_assessments: { items: [assessmentDto], total: 1, limit: 100, offset: 0 },

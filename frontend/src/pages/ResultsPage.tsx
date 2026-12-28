@@ -681,7 +681,31 @@ function ReportBody({
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
                   Attempt #{e.attempt_number} · {e.tool_id} {e.tool_version}
                 </Typography>
+                {e.execution_class === "real" ? (
+                  <Chip
+                    size="small"
+                    data-tint="indigo"
+                    data-testid="report-class-real"
+                    label="REAL RUN"
+                  />
+                ) : e.execution_class === "simulation" ? (
+                  <Chip
+                    size="small"
+                    data-tint="amber"
+                    data-testid="report-class-simulation"
+                    label="SIMULATION"
+                  />
+                ) : null}
               </Box>
+              {e.hostname_scope_notice ? (
+                <Typography
+                  variant="caption"
+                  data-testid="report-hostname-scope-notice"
+                  sx={{ fontWeight: 600 }}
+                >
+                  {e.hostname_scope_notice}
+                </Typography>
+              ) : null}
               <Typography
                 variant="caption"
                 color="text.secondary"

@@ -14,11 +14,12 @@ use crate::backend::engagements::{
     BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload, BackendEngagementPayload,
     BackendEngagementPolicySettingsPayload, BackendEngagementPolicySettingsUpdatePayload,
     BackendEngagementUpdatePayload, BackendHostnameAttestationCreatePayload,
-    BackendHostnameAttestationPayload, BackendPolicyDecisionPayload,
-    BackendPolicyEvaluationRequestPayload, BackendScopeExclusionListPayload,
-    BackendScopeExclusionPayload, BackendTargetCreatePayload, BackendTargetPayload,
-    BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery, PaginationQuery,
-    PolicyCheckpointKind, RedirectPolicy, TargetType, ValidatedUuid,
+    BackendHostnameAttestationPayload, BackendLaunchDecisionListPayload,
+    BackendPermittedClassesPayload, BackendPermittedClassesUpdatePayload,
+    BackendPolicyDecisionPayload, BackendPolicyEvaluationRequestPayload,
+    BackendScopeExclusionListPayload, BackendScopeExclusionPayload, BackendTargetCreatePayload,
+    BackendTargetPayload, BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery,
+    PaginationQuery, PolicyCheckpointKind, RedirectPolicy, TargetType, ValidatedUuid,
 };
 use crate::ipc::commands::IpcError;
 use serde::{Deserialize, Serialize};
@@ -341,6 +342,83 @@ pub struct HostnameAttestationListResponse {
     pub offset: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetPermittedClassesRequest {
+    pub engagement_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetPermittedClassesRequest {
+    pub engagement_id: String,
+    pub classes: Vec<String>,
+    #[serde(default)]
+    pub confirm_real_network_actions: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PermittedClassesDto {
+    pub engagement_id: String,
+    pub classes: Vec<String>,
+    pub real_permitted: bool,
+    pub warning: String,
+}
+
+impl From<BackendPermittedClassesPayload> for PermittedClassesDto {
+    fn from(value: BackendPermittedClassesPayload) -> Self {
+        Self {
+            engagement_id: value.engagement_id,
+            classes: value.classes,
+            real_permitted: value.real_permitted,
+            warning: value.warning,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListLaunchDecisionsRequest {
+    pub execution_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchDecisionDto {
+    pub stage: String,
+    pub outcome: String,
+    pub reason_codes: Vec<String>,
+    pub execution_class: String,
+    pub hostname_scope_basis: String,
+    pub decided_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchDecisionListResponse {
+    pub items: Vec<LaunchDecisionDto>,
+}
+
+impl From<BackendLaunchDecisionListPayload> for LaunchDecisionListResponse {
+    fn from(value: BackendLaunchDecisionListPayload) -> Self {
+        Self {
+            items: value
+                .items
+                .into_iter()
+                .map(|d| LaunchDecisionDto {
+                    stage: d.stage,
+                    outcome: d.outcome,
+                    reason_codes: d.reason_codes,
+                    execution_class: d.execution_class,
+                    hostname_scope_basis: d.hostname_scope_basis,
+                    decided_at: d.decided_at,
+                })
+                .collect(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Shared Testable IPC Service Functions
 // ---------------------------------------------------------------------------
@@ -559,6 +637,47 @@ pub async fn resolve_revoke_hostname_attestation(
     Ok(resp.into())
 }
 
+pub async fn resolve_get_permitted_classes(
+    client: &BackendApiClient,
+    request: GetPermittedClassesRequest,
+) -> Result<PermittedClassesDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let resp = client
+        .get_permitted_classes(engagement_id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_set_permitted_classes(
+    client: &BackendApiClient,
+    request: SetPermittedClassesRequest,
+) -> Result<PermittedClassesDto, IpcError> {
+    let engagement_id = ValidatedUuid::parse(&request.engagement_id).map_err(IpcError::from)?;
+    let payload = BackendPermittedClassesUpdatePayload::validate(
+        request.classes,
+        request.confirm_real_network_actions,
+    )
+    .map_err(IpcError::from)?;
+    let resp = client
+        .set_permitted_classes(engagement_id, &payload)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
+pub async fn resolve_list_launch_decisions(
+    client: &BackendApiClient,
+    request: ListLaunchDecisionsRequest,
+) -> Result<LaunchDecisionListResponse, IpcError> {
+    let execution_id = ValidatedUuid::parse(&request.execution_id).map_err(IpcError::from)?;
+    let resp = client
+        .list_launch_decisions(execution_id)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(resp.into())
+}
+
 pub async fn resolve_update_authorization(
     client: &BackendApiClient,
     request: UpdateAuthorizationRequest,
@@ -687,6 +806,30 @@ pub async fn revoke_hostname_attestation(
     client: State<'_, BackendApiClient>,
 ) -> Result<HostnameAttestationDto, IpcError> {
     resolve_revoke_hostname_attestation(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn get_permitted_classes(
+    request: GetPermittedClassesRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<PermittedClassesDto, IpcError> {
+    resolve_get_permitted_classes(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn set_permitted_classes(
+    request: SetPermittedClassesRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<PermittedClassesDto, IpcError> {
+    resolve_set_permitted_classes(client.inner(), request).await
+}
+
+#[tauri::command]
+pub async fn list_launch_decisions(
+    request: ListLaunchDecisionsRequest,
+    client: State<'_, BackendApiClient>,
+) -> Result<LaunchDecisionListResponse, IpcError> {
+    resolve_list_launch_decisions(client.inner(), request).await
 }
 
 #[tauri::command]

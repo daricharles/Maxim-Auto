@@ -5,9 +5,12 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import (
     get_app_settings,
+    get_db_session,
     get_evidence_repository,
     get_execution_repository,
     get_execution_service,
@@ -20,6 +23,7 @@ from app.api.deps import (
 )
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, NotFoundError, ServiceUnavailableError
+from app.db.models.launch_decision import ExecutionLaunchDecisionModel
 from app.domain.environments import BuilderIsolationMode
 from app.domain.execution_adapters import (
     SHANNON_DEFAULT_IMAGE,
@@ -48,6 +52,7 @@ from app.schemas.executions import (
     FindingListResponse,
     FindingRead,
 )
+from app.schemas.launch_decisions import LaunchDecisionListResponse, LaunchDecisionRead
 from app.services.execution_service import ExecutionService
 from app.services.real_launch.gateway import RealLaunchGateway
 from app.services.runtime_factory import ContainerRuntimeFactory
@@ -294,3 +299,29 @@ async def request_real_launch(
         code=outcome.reason,
         details={"reasons": list(outcome.reasons), "status": outcome.status},
     )
+
+
+@router.get(
+    "/executions/{execution_id}/launch-decisions",
+    response_model=LaunchDecisionListResponse,
+    summary="The recorded prelaunch and fence decisions of one execution (reason codes only)",
+)
+async def list_launch_decisions(
+    execution_id: UUID,
+    session: AsyncSession = Depends(get_db_session),
+    repo: SQLAlchemyExecutionRepository = Depends(get_execution_repository),
+) -> LaunchDecisionListResponse:
+    if await repo.get_visible_by_id(str(execution_id)) is None:
+        raise NotFoundError("Execution not found.")
+    rows = (
+        (
+            await session.execute(
+                select(ExecutionLaunchDecisionModel)
+                .where(ExecutionLaunchDecisionModel.execution_id == str(execution_id))
+                .order_by(ExecutionLaunchDecisionModel.decided_at)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return LaunchDecisionListResponse(items=[LaunchDecisionRead.from_model(r) for r in rows])

@@ -44,7 +44,9 @@ pub use engagements::{
     BackendAuthorizationPayload, BackendAuthorizationUpdatePayload, BackendEngagementCreatePayload,
     BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementUpdatePayload,
     BackendHostnameAttestationCreatePayload, BackendHostnameAttestationListPayload,
-    BackendHostnameAttestationPayload, BackendTargetCreatePayload, BackendTargetListPayload,
+    BackendHostnameAttestationPayload, BackendLaunchDecisionListPayload,
+    BackendLaunchDecisionPayload, BackendPermittedClassesPayload,
+    BackendPermittedClassesUpdatePayload, BackendTargetCreatePayload, BackendTargetListPayload,
     BackendTargetPayload, BackendTargetUpdatePayload, EngagementStatus, EngagementsListQuery,
     PaginationQuery, TargetType, ValidatedUuid,
 };

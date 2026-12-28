@@ -11,6 +11,7 @@ import {
 import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AuthorizationsSection } from '../components/engagements/AuthorizationsSection';
+import { PermittedClassesSection } from '../components/engagements/PermittedClassesSection';
 import { HostnameAttestationsSection } from '../components/engagements/HostnameAttestationsSection';
 import {
   CreateEngagementDialog,
@@ -605,6 +606,8 @@ function EngagementDetailView({ engagementId, client, nowMs }: EngagementDetailV
             onCreateAuthorization={createAuthorization}
             onUpdateAuthorization={updateAuthorization}
           />
+
+          <PermittedClassesSection engagementId={engagement.id} />
 
           <HostnameAttestationsSection engagementId={engagement.id} nowMs={nowMs} />
 

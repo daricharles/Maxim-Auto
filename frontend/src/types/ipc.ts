@@ -282,6 +282,45 @@ export interface RevokeHostnameAttestationRequest {
 }
 
 // ---------------------------------------------------------------------------
+// Real runs: engagement opt-in and recorded launch decisions (ADR-020 section 28)
+// ---------------------------------------------------------------------------
+
+/** The only classes an engagement can list. `unclassified` is never permittable. */
+export type PermittableClass = 'simulation' | 'real';
+
+export interface PermittedClassesDto {
+  engagementId: string;
+  classes: PermittableClass[];
+  realPermitted: boolean;
+  /** Standing warning the confirmation dialog shows, sent by the backend. */
+  warning: string;
+}
+
+export interface GetPermittedClassesRequest {
+  engagementId: string;
+}
+
+export interface SetPermittedClassesRequest {
+  engagementId: string;
+  classes: PermittableClass[];
+  /** Required (true) whenever `real` is being permitted; withdrawing needs no confirmation. */
+  confirmRealNetworkActions?: boolean;
+}
+
+export interface LaunchDecisionDto {
+  stage: 'prelaunch' | 'fence';
+  outcome: 'provision_authorized' | 'launch_permitted' | 'denied';
+  reasonCodes: string[];
+  executionClass: string;
+  hostnameScopeBasis: string;
+  decidedAt: string;
+}
+
+export interface LaunchDecisionListResponse {
+  items: LaunchDecisionDto[];
+}
+
+// ---------------------------------------------------------------------------
 // Assessments (Phase 3C.3)
 // ---------------------------------------------------------------------------
 
@@ -546,6 +585,13 @@ export interface ReportExecution {
   started_at: string | null;
   finished_at: string | null;
   cancellation_reason: string | null;
+  /** Recorded by the backend (ADR-020); absent from an older report. */
+  execution_class?: ExecutionClass;
+  class_basis?: string;
+  network_mode?: RecordedNetworkMode;
+  /** Present when the run's hostname scope rests on an attestation (ADR-020 section 26). */
+  hostname_scope_basis?: string | null;
+  hostname_scope_notice?: string;
 }
 
 export interface AssessmentReport {

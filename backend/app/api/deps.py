@@ -36,6 +36,7 @@ from app.services.assessment_service import AssessmentService
 from app.services.audit_service import AuditService
 from app.services.authorization_service import AuthorizationService
 from app.services.control_service import ControlPlane
+from app.services.engagement_class_permission_service import EngagementClassPermissionService
 from app.services.engagement_policy.checkpoint_service import PolicyCheckpointService
 from app.services.engagement_policy.dns_resolver import (
     AsyncDNSClient,
@@ -139,6 +140,15 @@ def get_hostname_attestation_service(
         SQLAlchemyHostnameAttestationRepository(session),
         SQLAlchemyEngagementRepository(session),
         AuditService(SQLAlchemyAuditRepository(session)),
+    )
+
+
+def get_class_permission_service(
+    session: AsyncSession = Depends(get_db_session),
+) -> EngagementClassPermissionService:
+    """Provide the engagement class-permission service bound to the request session."""
+    return EngagementClassPermissionService(
+        session, AuditService(SQLAlchemyAuditRepository(session))
     )
 
 

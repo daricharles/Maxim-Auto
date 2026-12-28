@@ -1918,3 +1918,22 @@ Implements §23 decision 2. **Creatable** means exactly one thing: execution and
 * The adapter has no launch path: readiness is always "not ready", `build_execution_plan` and `parse_output` refuse. A real launch can only go through the real-launch pipeline, the fence and the creation broker.
 * No flag moved (`C-SIDECAR` True, the other 22 False), shipped `accepted_classes` and the approved-image list stay empty, no migration, Nuclei and Shannon stay refused as `real`, the mock adapter stays `simulation` with network mode `none`.
 * **Not a way to permit `real` on an engagement.** No API sets `permitted_execution_classes`; widening an engagement to `real` is a separate owner-controlled change and is **not** part of this item. Until it exists, a default engagement refuses the probe with `execution_class_not_permitted_by_engagement`.
+
+## 28. Amendment (2026-12-28, the owner's opt-in for `real`, recorded launch reasons in the UI; repo only, `real` still denied)
+
+Closes the §27 open decision and makes a real run's state and denial reasons visible. No flag moved (`C-SIDECAR` True, the other 22 False), no migration, shipped `accepted_classes` and the approved-image list stay empty.
+
+**Opt-in.** `permitted_execution_classes` stays the only place an engagement allows `real`, default `["simulation"]`.
+* `GET`/`PUT /engagements/{id}/permitted-execution-classes` (Rust IPC `get_permitted_classes`/`set_permitted_classes`, UI section "Real Runs").
+* Closed set only (`simulation`, `real`); `simulation` is always present; `unclassified`, unknown values, non-strings and duplicates are refused.
+* **Adding `real` needs an explicit confirmation flag** from the caller; the UI states that real runs act on the network within the authorized scope and requires a checked acknowledgement. The Rust client refuses `real` without the flag before sending. Withdrawing needs none.
+* A change is **refused while the engagement has a run preparing, running or cancelling** (`engagement_has_active_run`), and the refusal is audited.
+* Every change is audited (`engagement.permitted_classes_changed`, before and after lists only). An unchanged request writes nothing.
+* The prelaunch and the fence read the stored list afresh, so a withdrawal takes effect before the next decision; a malformed stored list denies there. Only an owner-facing route calls this: no tool or LLM output reaches it.
+* This does not authorize anything by itself: creation (§27), prelaunch, fence, scope, authorization and the real controls all still apply.
+
+**Recorded reasons.** `GET /executions/{id}/launch-decisions` returns stage, outcome, reason codes, class and hostname-scope basis only (no hashes, identities or paths). The UI shows the denied decisions' reasons next to a queued real run, in words with a category label (safety controls, engagement permission, scope and authorization, HTTPS hostname scope, stop, tool requirements, other), never by colour alone; an unknown code is shown verbatim.
+
+**Run flow, already present and unchanged.** Backend-driven stage and elapsed time, polling of the recorded state, Emergency Stop guidance with `stopping` until confirmed, `409 real_run_use_emergency_stop` for per-run cancel, report export named with tool, model, target and date to the configured destination without overwriting, the stats and comparison page, and the rerun dialog. The results page now labels each execution `REAL RUN` or `SIMULATION` and shows "HTTPS hostname scope is not technically enforced; IP scope only" for attested runs.
+
+**Still not done.** Real runs remain denied (§27, flags). The Run button for a real run is reachable only after the owner opts in and creation succeeds. End-to-end proof on a host is Item 8.

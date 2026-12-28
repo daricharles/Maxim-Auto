@@ -23,6 +23,7 @@ use crate::backend::engagements::{
     validate_authorization_list_payload, validate_authorization_payload,
     validate_engagement_list_payload, validate_engagement_payload,
     validate_hostname_attestation_list_payload, validate_hostname_attestation_payload,
+    validate_launch_decision_list_payload, validate_permitted_classes_payload,
     validate_policy_decision_payload, validate_policy_settings_payload,
     validate_scope_exclusion_list_payload, validate_target_list_payload, validate_target_payload,
     BackendAuthorizationCreatePayload, BackendAuthorizationListPayload,
@@ -30,11 +31,12 @@ use crate::backend::engagements::{
     BackendEngagementListPayload, BackendEngagementPayload, BackendEngagementPolicySettingsPayload,
     BackendEngagementPolicySettingsUpdatePayload, BackendEngagementUpdatePayload,
     BackendHostnameAttestationCreatePayload, BackendHostnameAttestationListPayload,
-    BackendHostnameAttestationPayload, BackendPolicyDecisionPayload,
-    BackendPolicyEvaluationRequestPayload, BackendScopeExclusionListPayload,
-    BackendTargetCreatePayload, BackendTargetListPayload, BackendTargetPayload,
-    BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery, ValidatedUuid,
-    MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
+    BackendHostnameAttestationPayload, BackendLaunchDecisionListPayload,
+    BackendPermittedClassesPayload, BackendPermittedClassesUpdatePayload,
+    BackendPolicyDecisionPayload, BackendPolicyEvaluationRequestPayload,
+    BackendScopeExclusionListPayload, BackendTargetCreatePayload, BackendTargetListPayload,
+    BackendTargetPayload, BackendTargetUpdatePayload, EngagementsListQuery, PaginationQuery,
+    ValidatedUuid, MAX_LIST_RESPONSE_BYTES, MAX_MUTATION_REQUEST_BYTES,
 };
 use crate::backend::environments::{
     BackendLLMHealthCheckPayload, BackendLLMProviderCreatePayload, BackendLLMProviderListPayload,
@@ -179,6 +181,12 @@ enum BackendEndpoint {
     },
     ExecutionLogs {
         execution_id: ValidatedUuid,
+    },
+    ExecutionLaunchDecisions {
+        execution_id: ValidatedUuid,
+    },
+    EngagementPermittedClasses {
+        engagement_id: ValidatedUuid,
     },
     ExecutionEvidenceVerify {
         execution_id: ValidatedUuid,
@@ -337,6 +345,12 @@ impl BackendEndpoint {
             Self::ExecutionLogs { execution_id } => {
                 Cow::Owned(format!("/api/v1/executions/{execution_id}/logs"))
             }
+            Self::ExecutionLaunchDecisions { execution_id } => Cow::Owned(format!(
+                "/api/v1/executions/{execution_id}/launch-decisions"
+            )),
+            Self::EngagementPermittedClasses { engagement_id } => Cow::Owned(format!(
+                "/api/v1/engagements/{engagement_id}/permitted-execution-classes"
+            )),
             Self::ExecutionEvidenceVerify {
                 execution_id,
                 evidence_id,
@@ -451,6 +465,12 @@ impl BackendEndpoint {
             Self::AssessmentFindings { .. } => "/api/v1/assessments/{assessment_id}/findings",
             Self::AssessmentReport { .. } => "/api/v1/assessments/{assessment_id}/report",
             Self::ExecutionLogs { .. } => "/api/v1/executions/{execution_id}/logs",
+            Self::ExecutionLaunchDecisions { .. } => {
+                "/api/v1/executions/{execution_id}/launch-decisions"
+            }
+            Self::EngagementPermittedClasses { .. } => {
+                "/api/v1/engagements/{engagement_id}/permitted-execution-classes"
+            }
             Self::ExecutionEvidenceVerify { .. } => {
                 "/api/v1/executions/{execution_id}/evidence/{evidence_id}/verify"
             }
@@ -503,6 +523,7 @@ impl BackendEndpoint {
             | Self::EngagementAuthorizationById { .. }
             | Self::EngagementHostnameAttestations { .. }
             | Self::EngagementHostnameAttestationRevoke { .. }
+            | Self::EngagementPermittedClasses { .. }
             | Self::EngagementAssessments { .. }
             | Self::AssessmentCancel { .. }
             | Self::AssessmentExecutions { .. }
@@ -536,6 +557,7 @@ impl BackendEndpoint {
             | Self::AssessmentFindings { .. }
             | Self::AssessmentReport { .. }
             | Self::ExecutionLogs { .. }
+            | Self::ExecutionLaunchDecisions { .. }
             | Self::ExecutionEvidenceVerify { .. }
             | Self::ExecutionFindings { .. }
             | Self::ExecutionEvidence { .. }
@@ -1478,6 +1500,41 @@ impl BackendApiClient {
         let endpoint = BackendEndpoint::AssessmentFindings { assessment_id };
         let query_pairs = [("limit", limit.to_string()), ("offset", offset.to_string())];
         self.execute_get_with_query(&endpoint, &query_pairs).await
+    }
+
+    /// The recorded prelaunch and fence decisions (reason codes only), read-only.
+    pub async fn list_launch_decisions(
+        &self,
+        execution_id: ValidatedUuid,
+    ) -> Result<BackendLaunchDecisionListPayload, BackendClientError> {
+        let endpoint = BackendEndpoint::ExecutionLaunchDecisions { execution_id };
+        let resp: BackendLaunchDecisionListPayload = self.execute_get(&endpoint).await?;
+        validate_launch_decision_list_payload(resp)
+    }
+
+    /// The execution classes the engagement permits (ADR-020 section 28).
+    pub async fn get_permitted_classes(
+        &self,
+        engagement_id: ValidatedUuid,
+    ) -> Result<BackendPermittedClassesPayload, BackendClientError> {
+        let expected = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementPermittedClasses { engagement_id };
+        let resp: BackendPermittedClassesPayload = self.execute_get(&endpoint).await?;
+        validate_permitted_classes_payload(resp, &expected)
+    }
+
+    /// Permit or withdraw `real` for the engagement: explicit, confirmed and audited by the backend.
+    pub async fn set_permitted_classes(
+        &self,
+        engagement_id: ValidatedUuid,
+        payload: &BackendPermittedClassesUpdatePayload,
+    ) -> Result<BackendPermittedClassesPayload, BackendClientError> {
+        let expected = engagement_id.clone();
+        let endpoint = BackendEndpoint::EngagementPermittedClasses { engagement_id };
+        let resp: BackendPermittedClassesPayload = self
+            .execute_json_mutation(Method::PUT, &endpoint, payload, 200)
+            .await?;
+        validate_permitted_classes_payload(resp, &expected)
     }
 
     /// Hash-verified captured logs via `GET /api/v1/executions/{execution_id}/logs`.

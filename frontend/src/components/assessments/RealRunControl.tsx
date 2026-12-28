@@ -1,8 +1,14 @@
 import { Alert, Box, Button, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
-import type { CleanupStatus, ExecutionDto, ExecutionStatus } from "../../types/ipc";
+import type {
+  CleanupStatus,
+  ExecutionDto,
+  ExecutionStatus,
+  LaunchDecisionDto,
+} from "../../types/ipc";
 import type { CrystallineTint } from "../../theme/crystallineMuiTheme.js";
 import { StatusBadge } from "../StatusBadge";
+import { RealLaunchBlockers } from "./RealLaunchBlockers";
 
 export interface RealRunControlProps {
   execution: ExecutionDto;
@@ -10,6 +16,9 @@ export interface RealRunControlProps {
   onLaunch: () => Promise<void>;
   isLaunching: boolean;
   launchError: string | null;
+  /** The backend's recorded launch decisions; null until read. Reasons are shown, never inferred. */
+  decisions?: readonly LaunchDecisionDto[] | null;
+  decisionsError?: string | null;
 }
 
 /** What the backend has recorded, in words. Nothing here is inferred or simulated. */
@@ -66,6 +75,8 @@ export function RealRunControl({
   onLaunch,
   isLaunching,
   launchError,
+  decisions = null,
+  decisionsError = null,
 }: RealRunControlProps) {
   const running = ACTIVE.has(execution.status) && execution.finishedAt === null;
   const [now, setNow] = useState(() => Date.now());
@@ -130,6 +141,8 @@ export function RealRunControl({
           </Typography>
         </Box>
       ) : null}
+
+      <RealLaunchBlockers decisions={decisions} error={decisionsError} />
 
       {launchError ? (
         <Alert severity="error" data-testid="real-run-launch-error">

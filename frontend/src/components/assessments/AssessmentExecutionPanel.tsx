@@ -22,6 +22,7 @@ import {
   verifyExecutionEvidence,
 } from "../../lib/executionsIpc";
 import { formatUtcTimestamp } from "../../lib/engagementsModel";
+import { tauriRealRunIpcClient } from "../../lib/realRunIpc";
 import type {
   EvidenceDto,
   EvidenceIntegrityResponse,
@@ -31,6 +32,7 @@ import type {
   FindingDto,
   FindingSeverity,
   PrepareExecutionRequest,
+  LaunchDecisionDto,
 } from "../../types/ipc";
 import { IconAlertTriangle, IconInfoCircle, IconRefresh } from "../Icons";
 import { StatusBadge } from "../StatusBadge";
@@ -156,6 +158,9 @@ export function AssessmentExecutionPanel({
   const [isCancelling, setIsCancelling] = useState(false);
   const [isLaunching, setIsLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [decisions, setDecisions] = useState<LaunchDecisionDto[] | null>(null);
+  const [decisionsError, setDecisionsError] = useState<string | null>(null);
+  const [decisionsTick, setDecisionsTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [execution, setExecution] = useState<ExecutionDto | null>(null);
   const [findings, setFindings] = useState<FindingDto[]>([]);
@@ -231,6 +236,27 @@ export function AssessmentExecutionPanel({
     return () => window.clearInterval(timer);
   }, [followRealRun, executionId, loadExecutionDetails]);
 
+  // The recorded launch decisions explain a denied real run; read again after every attempt.
+  const realExecutionId = execution && isRealExecution(execution) ? execution.id : null;
+  const realExecutionStatus = execution?.status ?? null;
+  useEffect(() => {
+    if (realExecutionId === null) return undefined;
+    let cancelled = false;
+    void (async () => {
+      const result = await tauriRealRunIpcClient.listLaunchDecisions(realExecutionId);
+      if (cancelled) return;
+      if (result.ok) {
+        setDecisions(result.data.items);
+        setDecisionsError(null);
+      } else {
+        setDecisionsError(result.error.message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [realExecutionId, realExecutionStatus, decisionsTick]);
+
   async function handleRealLaunch() {
     if (!execution || isLaunching) return;
     setIsLaunching(true);
@@ -245,6 +271,7 @@ export function AssessmentExecutionPanel({
       setIsLaunching(false);
       // Whatever happened, the backend's recorded state is what is shown.
       await loadExecutionDetails(execution.id);
+      setDecisionsTick((tick) => tick + 1);
     }
   }
 
@@ -567,6 +594,8 @@ export function AssessmentExecutionPanel({
               onLaunch={handleRealLaunch}
               isLaunching={isLaunching}
               launchError={launchError}
+              decisions={decisions}
+              decisionsError={decisionsError}
             />
           ) : null}
 

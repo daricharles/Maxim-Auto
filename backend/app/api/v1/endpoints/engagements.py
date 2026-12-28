@@ -13,12 +13,14 @@ from fastapi import APIRouter, Depends, Query, status
 
 from app.api.deps import (
     get_authorization_service,
+    get_class_permission_service,
     get_engagement_service,
     get_hostname_attestation_service,
     get_target_service,
     require_api_token,
 )
 from app.domain.engagements import EngagementStatus
+from app.domain.execution_classification import ExecutionClass
 from app.schemas.engagements import (
     AuthorizationCreate,
     AuthorizationListResponse,
@@ -38,7 +40,12 @@ from app.schemas.hostname_attestation import (
     HostnameAttestationListResponse,
     HostnameAttestationRead,
 )
+from app.schemas.permitted_classes import PermittedClassesRead, PermittedClassesUpdate
 from app.services.authorization_service import AuthorizationService
+from app.services.engagement_class_permission_service import (
+    REAL_NETWORK_WARNING,
+    EngagementClassPermissionService,
+)
 from app.services.engagement_service import MAX_LIST_LIMIT, EngagementService
 from app.services.hostname_attestation_service import HostnameAttestationService
 from app.services.target_service import TargetService
@@ -360,3 +367,44 @@ async def revoke_hostname_attestation(
 ) -> HostnameAttestationRead:
     row = await service.revoke(str(engagement_id), str(attestation_id))
     return HostnameAttestationRead.from_model(row)
+
+
+def _permitted_read(
+    engagement_id: str, classes: tuple[ExecutionClass, ...]
+) -> PermittedClassesRead:
+    return PermittedClassesRead(
+        engagement_id=engagement_id,
+        classes=[c.value for c in classes],
+        real_permitted=ExecutionClass.REAL in classes,
+        warning=REAL_NETWORK_WARNING,
+    )
+
+
+@router.get(
+    "/{engagement_id}/permitted-execution-classes",
+    response_model=PermittedClassesRead,
+    summary="The execution classes this engagement permits",
+)
+async def get_permitted_execution_classes(
+    engagement_id: UUID,
+    service: EngagementClassPermissionService = Depends(get_class_permission_service),
+) -> PermittedClassesRead:
+    return _permitted_read(str(engagement_id), await service.get(str(engagement_id)))
+
+
+@router.put(
+    "/{engagement_id}/permitted-execution-classes",
+    response_model=PermittedClassesRead,
+    summary="Permit or withdraw `real` for this engagement (explicit, audited, owner only)",
+)
+async def set_permitted_execution_classes(
+    engagement_id: UUID,
+    payload: PermittedClassesUpdate,
+    service: EngagementClassPermissionService = Depends(get_class_permission_service),
+) -> PermittedClassesRead:
+    classes = await service.set(
+        str(engagement_id),
+        payload.classes,
+        confirm_real_network_actions=payload.confirm_real_network_actions,
+    )
+    return _permitted_read(str(engagement_id), classes)

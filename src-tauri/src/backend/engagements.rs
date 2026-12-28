@@ -663,6 +663,125 @@ pub fn validate_hostname_attestation_list_payload(
     Ok(payload)
 }
 
+/// The closed set of execution classes an engagement can list (ADR-020 section 28).
+pub const PERMITTABLE_CLASSES: [&str; 2] = ["simulation", "real"];
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct BackendPermittedClassesUpdatePayload {
+    pub classes: Vec<String>,
+    pub confirm_real_network_actions: bool,
+}
+
+impl BackendPermittedClassesUpdatePayload {
+    /// First, cheap bound only: the backend owns the rules. Closed set, no duplicates,
+    /// `simulation` always present, and `real` needs the explicit confirmation flag.
+    pub fn validate(
+        classes: Vec<String>,
+        confirm_real_network_actions: bool,
+    ) -> Result<Self, BackendClientError> {
+        if classes.is_empty() || classes.len() > PERMITTABLE_CLASSES.len() {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        for (i, class) in classes.iter().enumerate() {
+            if !PERMITTABLE_CLASSES.contains(&class.as_str()) || classes[..i].contains(class) {
+                return Err(BackendClientError::InvalidRequest);
+            }
+        }
+        if !classes.iter().any(|c| c == "simulation") {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        if classes.iter().any(|c| c == "real") && !confirm_real_network_actions {
+            return Err(BackendClientError::InvalidRequest);
+        }
+        Ok(Self {
+            classes,
+            confirm_real_network_actions,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendPermittedClassesPayload {
+    pub engagement_id: String,
+    pub classes: Vec<String>,
+    pub real_permitted: bool,
+    pub warning: String,
+}
+
+pub fn validate_permitted_classes_payload(
+    payload: BackendPermittedClassesPayload,
+    expected_engagement_id: &ValidatedUuid,
+) -> Result<BackendPermittedClassesPayload, BackendClientError> {
+    validate_uuid_field(&payload.engagement_id, "engagement_id")?;
+    if !payload
+        .engagement_id
+        .eq_ignore_ascii_case(expected_engagement_id.as_str())
+    {
+        return Err(BackendClientError::InvalidResponse(
+            "permitted classes engagement_id did not match requested engagement".to_string(),
+        ));
+    }
+    let real = payload.classes.iter().any(|c| c == "real");
+    let known = payload
+        .classes
+        .iter()
+        .all(|c| PERMITTABLE_CLASSES.contains(&c.as_str()));
+    if payload.classes.is_empty() || !known || real != payload.real_permitted {
+        return Err(BackendClientError::InvalidResponse(
+            "permitted classes were inconsistent".to_string(),
+        ));
+    }
+    validate_non_empty(&payload.warning, "warning")?;
+    Ok(payload)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendLaunchDecisionPayload {
+    pub stage: String,
+    pub outcome: String,
+    pub reason_codes: Vec<String>,
+    pub execution_class: String,
+    pub hostname_scope_basis: String,
+    pub decided_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BackendLaunchDecisionListPayload {
+    pub items: Vec<BackendLaunchDecisionPayload>,
+}
+
+pub fn validate_launch_decision_list_payload(
+    payload: BackendLaunchDecisionListPayload,
+) -> Result<BackendLaunchDecisionListPayload, BackendClientError> {
+    if payload.items.len() > 8 {
+        return Err(BackendClientError::InvalidResponse(
+            "launch decision list too long".to_string(),
+        ));
+    }
+    for item in &payload.items {
+        if !matches!(item.stage.as_str(), "prelaunch" | "fence")
+            || !matches!(
+                item.outcome.as_str(),
+                "provision_authorized" | "launch_permitted" | "denied"
+            )
+            || item.reason_codes.len() > 64
+            || item
+                .reason_codes
+                .iter()
+                .any(|c| c.is_empty() || c.len() > 96)
+        {
+            return Err(BackendClientError::InvalidResponse(
+                "launch decision was malformed".to_string(),
+            ));
+        }
+        validate_non_empty(&item.decided_at, "decided_at")?;
+    }
+    Ok(payload)
+}
+
 // ---------------------------------------------------------------------------
 // Response Invariant Validation
 // ---------------------------------------------------------------------------
@@ -1142,5 +1261,86 @@ mod hostname_attestation_tests {
         let mut empty = payload(ENG);
         empty.hostnames.clear();
         assert!(validate_hostname_attestation_payload(empty, &expected).is_err());
+    }
+}
+
+#[cfg(test)]
+mod permitted_classes_tests {
+    use super::*;
+
+    const ENG: &str = "11111111-2222-4333-8444-555555555555";
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn the_closed_set_confirmation_and_simulation_rules_hold_before_sending() {
+        assert!(BackendPermittedClassesUpdatePayload::validate(v(&["simulation"]), false).is_ok());
+        assert!(
+            BackendPermittedClassesUpdatePayload::validate(v(&["simulation", "real"]), true)
+                .is_ok()
+        );
+        for bad in [
+            v(&[]),
+            v(&["real"]),
+            v(&["simulation", "simulation"]),
+            v(&["simulation", "unclassified"]),
+            v(&["simulation", "REAL"]),
+            v(&["simulation", "real", "real"]),
+        ] {
+            assert!(BackendPermittedClassesUpdatePayload::validate(bad, true).is_err());
+        }
+        // `real` without the explicit confirmation never leaves the client
+        assert!(
+            BackendPermittedClassesUpdatePayload::validate(v(&["simulation", "real"]), false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_permitted_classes_response_must_match_its_engagement_and_be_consistent() {
+        let expected = ValidatedUuid::parse(ENG).expect("uuid");
+        let ok = BackendPermittedClassesPayload {
+            engagement_id: ENG.to_string(),
+            classes: v(&["simulation", "real"]),
+            real_permitted: true,
+            warning: "w".to_string(),
+        };
+        assert!(validate_permitted_classes_payload(ok.clone(), &expected).is_ok());
+        let mut other = ok.clone();
+        other.engagement_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_string();
+        assert!(validate_permitted_classes_payload(other, &expected).is_err());
+        let mut lying = ok.clone();
+        lying.real_permitted = false;
+        assert!(validate_permitted_classes_payload(lying, &expected).is_err());
+        let mut unknown = ok;
+        unknown.classes = v(&["simulation", "unclassified"]);
+        unknown.real_permitted = false;
+        assert!(validate_permitted_classes_payload(unknown, &expected).is_err());
+    }
+
+    #[test]
+    fn launch_decisions_are_validated_and_bounded() {
+        let item = |outcome: &str, code: &str| BackendLaunchDecisionPayload {
+            stage: "prelaunch".to_string(),
+            outcome: outcome.to_string(),
+            reason_codes: v(&[code]),
+            execution_class: "real".to_string(),
+            hostname_scope_basis: "not_enforced".to_string(),
+            decided_at: "2026-12-28T00:00:00Z".to_string(),
+        };
+        let ok = BackendLaunchDecisionListPayload {
+            items: vec![item("denied", "required_controls_unmet")],
+        };
+        assert!(validate_launch_decision_list_payload(ok).is_ok());
+        let bad_outcome = BackendLaunchDecisionListPayload {
+            items: vec![item("maybe", "x")],
+        };
+        assert!(validate_launch_decision_list_payload(bad_outcome).is_err());
+        let empty_code = BackendLaunchDecisionListPayload {
+            items: vec![item("denied", "")],
+        };
+        assert!(validate_launch_decision_list_payload(empty_code).is_err());
     }
 }
