@@ -454,6 +454,21 @@ def test_a_replaced_directory_is_not_ours_and_is_never_touched(
     assert (root / EXEC / "keep.txt").exists()
 
 
+def test_an_uncommitted_directory_is_removed_only_with_the_identity_just_created(
+    dirs: tuple[FsRuntimeDirs, Path, dict[str, tuple[int, int]]],
+) -> None:
+    d, root, _ids = dirs  # no ledger identity: the intent was never committed
+    made = d.create(EXEC)
+    with pytest.raises(PortUnavailable):
+        d.remove_dir(EXEC)  # without the identity it is not ours to remove
+    with pytest.raises(PortUnavailable):
+        d.remove_dir(EXEC, (made[0], made[1] + 1))  # a different identity is refused
+    assert (root / EXEC).is_dir()
+    d.remove_dir(EXEC, made)
+    assert not (root / EXEC).exists()
+    d.remove_dir(EXEC, made)  # already gone: nothing to do
+
+
 def test_symlinks_and_non_directories_are_never_followed(
     dirs: tuple[FsRuntimeDirs, Path, dict[str, tuple[int, int]]], tmp_path: Path
 ) -> None:

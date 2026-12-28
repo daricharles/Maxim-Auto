@@ -28,12 +28,17 @@ class RealStopState:
     state: str  # one of ``_STATES``
     older_failed: tuple[str, ...] = ()
     detail: str = ""
+    awaiting_credentials: tuple[str, ...] = ()  # open intents the backend has not yet revoked
 
 
 class RealStop(Protocol):
     async def request_stop(self, reason: str) -> RealStopState: ...
 
     async def state(self) -> RealStopState: ...
+
+    async def revoke_credentials(self) -> int:
+        """Say ``credentials_revoked`` for every open intent the reaper is still waiting on."""
+        ...
 
     async def reset(self) -> bool: ...
 
@@ -42,6 +47,8 @@ class ReaperOps(Protocol):
     def stop(self, generation: int, reason: str) -> ReaperReply: ...
 
     def status(self) -> ReaperReply: ...
+
+    def credentials_revoked(self, execution_id: str) -> ReaperReply: ...
 
     def reset_latch(self, *, backend_stopped: bool) -> ReaperReply: ...
 
@@ -57,7 +64,7 @@ def _from(reply: ReaperReply, *, via: str) -> RealStopState:
             "stop_unconfirmed", reply.older_failed, "the reaper's answer is unclear"
         )
     detail = "earlier failed cleanups need an operator" if reply.older_failed else ""
-    return RealStopState(str(state), reply.older_failed, detail)
+    return RealStopState(str(state), reply.older_failed, detail, reply.awaiting_credentials)
 
 
 class ReaperStopPort:
@@ -81,6 +88,24 @@ class ReaperStopPort:
         if reply.ok and reply.state != "latched":
             return RealStopState("stop_unconfirmed", detail="the reaper is not latched")
         return _from(reply, via="status")
+
+    async def revoke_credentials(self) -> int:
+        """Called after the permits are revoked and the backend's work is cancelled, so the
+        statement is true. Without it a stopped intent waits for ``credentials_revoked`` and ends
+        ``failed`` after the retry budget. Each call only reduces what may run; a failure for one
+        id is skipped (the next ``emergency_stop`` or an operator tries again)."""
+        try:
+            awaiting = (await self.state()).awaiting_credentials
+        except (ClientUnavailable, OSError):
+            return 0
+        done = 0
+        for execution_id in awaiting:
+            try:
+                reply = await asyncio.to_thread(self._reaper.credentials_revoked, execution_id)
+            except (ClientUnavailable, OSError):
+                break  # the reaper is gone; the rest cannot be told either
+            done += 1 if reply.ok else 0
+        return done
 
     async def reset(self) -> bool:
         try:

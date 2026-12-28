@@ -52,7 +52,10 @@ class RuntimeDirPort(Protocol):
 
     def remove_entry(self, execution_id: str, name: str) -> None: ...
 
-    def remove_dir(self, execution_id: str) -> None: ...
+    def remove_dir(self, execution_id: str, expect: tuple[int, int] | None = None) -> None:
+        """Remove the (empty) directory. ``expect`` names the identity just created, for an intent
+        that was never committed; otherwise the ledger's identity must match."""
+        ...
 
 
 class StagingRefused(Exception):

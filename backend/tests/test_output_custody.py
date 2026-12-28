@@ -258,6 +258,11 @@ def rig(tmp_path: Path, monkeypatch: Any) -> Any:
     shutil.rmtree(root, ignore_errors=True)
 
 
+def assert_runtime_dir_rolled_back(rig: Any) -> None:
+    """The reaper removed the runtime directory it created for the refused intent."""
+    assert rig.w.dirs.dir_removals == 1 and not rig.w.dirs.state[EXEC]["exists"]
+
+
 def staged_request() -> Any:
     return request(mode="none")
 
@@ -280,6 +285,7 @@ def test_without_a_staging_port_the_declaration_is_refused(rig: Any) -> None:
     with pytest.raises(PortError, match="output_custody_unavailable"):
         rig.client.register_intent(staged_request())
     assert not (rig.root / EXEC).exists()
+    assert_runtime_dir_rolled_back(rig)
 
 
 def test_an_uncommittable_intent_removes_the_directory_it_made(rig: Any, monkeypatch: Any) -> None:
@@ -290,6 +296,7 @@ def test_an_uncommittable_intent_removes_the_directory_it_made(rig: Any, monkeyp
     with pytest.raises(PortError, match="ledger_unavailable"):
         rig.client.register_intent(staged_request())
     assert not (rig.root / EXEC).exists()
+    assert_runtime_dir_rolled_back(rig)
 
 
 def test_a_failed_staging_creation_refuses_before_any_ack(rig: Any) -> None:
@@ -298,6 +305,26 @@ def test_a_failed_staging_creation_refuses_before_any_ack(rig: Any) -> None:
     with pytest.raises(PortError, match="port_unavailable"):
         rig.client.register_intent(staged_request())
     assert rig.w.ledger.get_intent(EXEC) is None
+    assert_runtime_dir_rolled_back(rig)
+
+
+def test_an_unusable_staging_root_leaves_no_runtime_directory_behind(rig: Any) -> None:
+    os.chmod(rig.root, 0o755)  # noqa: S103 (the mask-zeroed / foreign-mode root: not private to the reaper)
+    with pytest.raises(PortError, match="port_unavailable"):
+        rig.client.register_intent(staged_request())
+    assert rig.w.ledger.get_intent(EXEC) is None
+    assert_runtime_dir_rolled_back(rig)
+
+
+def test_a_committed_intent_keeps_its_runtime_directory(rig: Any) -> None:
+    rig.client.register_intent(staged_request())
+    assert rig.w.dirs.dir_removals == 0 and rig.w.dirs.state[EXEC]["exists"]
+
+
+def test_a_rollback_never_removes_the_directory_of_an_existing_intent(rig: Any) -> None:
+    rig.client.register_intent(staged_request())
+    rig.reaper._rollback_dir(EXEC, (1, 2))  # even asked to, an accepted intent's directory stays
+    assert rig.w.dirs.dir_removals == 0
 
 
 def cleanup(rig: Any) -> Any:

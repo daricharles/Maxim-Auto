@@ -34,7 +34,7 @@ def test_an_older_failure_does_not_make_this_stop_fail_but_it_is_never_stopped(w
     w.populate(EXEC2)
     reply = w.reaper.stop(Role.BACKEND, 0, "operator")
     assert reply.ok and reply.state == "stopping"  # this stop's own work is still going
-    assert reply.data == {"older_failed": [EXEC]}
+    assert reply.data == {"older_failed": [EXEC], "awaiting_credentials": [EXEC2]}
     w.reaper.credentials_revoked(Role.BACKEND, EXEC2)
     assert w.reaper.run_cleanup_pass(EXEC2, now_ns=NOW_NS).state == "verified"
     assert w.reaper.stop_state() == "stop_unconfirmed"  # not "stopped", not "stop_failed"
@@ -47,7 +47,7 @@ def test_a_failure_during_this_stop_is_still_stop_failed(w: World) -> None:
     w.populate()
     w.daemon.unavailable = True
     reply = w.reaper.stop(Role.BACKEND, 0, "operator")
-    assert reply.data is None
+    assert reply.data == {"awaiting_credentials": [EXEC]}
     for _ in range(RETRY_BUDGET):
         w.reaper.run_cleanup_pass(EXEC, now_ns=NOW_NS)
     assert w.reaper.stop_state() == "stop_failed" and w.reaper.older_failed() == []
@@ -136,3 +136,30 @@ def test_main_returns_a_refusal_code(tmp_path: Path, capsys: pytest.CaptureFixtu
         ["--state-dir", str(tmp_path), "--execution-id", EXEC, "--operator", "alice"]
     )
     assert rc == operator_retry.EX_REFUSED and "refused" in capsys.readouterr().err
+
+
+def test_stop_and_status_name_the_open_intents_still_waiting_for_credentials(w: World) -> None:
+    w.register(EXEC)
+    w.populate(EXEC)
+    w.register(EXEC2)
+    w.populate(EXEC2)
+    w.reaper.credentials_revoked(Role.BACKEND, EXEC2)  # this one already said so
+    reply = w.reaper.stop(Role.BACKEND, 0, "operator")
+    assert reply.data == {"awaiting_credentials": [EXEC]}
+    status = w.reaper.status(Role.BACKEND)
+    assert status.data is not None and status.data["awaiting_credentials"] == [EXEC]
+    w.reaper.credentials_revoked(Role.BACKEND, EXEC)
+    status = w.reaper.status(Role.BACKEND)
+    assert status.data is not None and "awaiting_credentials" not in status.data
+
+
+def test_a_stop_that_is_told_the_credentials_are_revoked_does_not_end_failed(w: World) -> None:
+    w.register(EXEC)
+    w.populate(EXEC)
+    w.reaper.stop(Role.BACKEND, 0, "operator")
+    for _ in range(RETRY_BUDGET - 1):
+        w.reaper.run_cleanup_pass(EXEC, now_ns=NOW_NS)
+    assert w.reaper.stop_state() == "stopping"  # waiting on the backend's statement
+    w.reaper.credentials_revoked(Role.BACKEND, EXEC)
+    assert w.reaper.run_cleanup_pass(EXEC, now_ns=NOW_NS).state == "verified"
+    assert w.reaper.stop_state() == "stopped"

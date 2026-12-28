@@ -97,6 +97,8 @@ class FakeReaper:
     def __init__(self, *, stop: ReaperReply, status: ReaperReply, reset_ok: bool = True) -> None:
         self.stop_reply, self.status_reply, self.reset_ok = stop, status, reset_ok
         self.generations: list[int] = []
+        self.revoked: list[str] = []
+        self.refuse_revoke: set[str] = set()
         self.down = False
 
     def stop(self, generation: int, reason: str) -> ReaperReply:
@@ -109,6 +111,12 @@ class FakeReaper:
         if self.down:
             raise ClientUnavailable("down")
         return self.status_reply
+
+    def credentials_revoked(self, execution_id: str) -> ReaperReply:
+        if self.down:
+            raise ClientUnavailable("down")
+        self.revoked.append(execution_id)
+        return ReaperReply(execution_id not in self.refuse_revoke, None)
 
     def reset_latch(self, *, backend_stopped: bool) -> ReaperReply:
         assert backend_stopped
@@ -159,14 +167,21 @@ async def test_stop_port_fails_closed() -> None:
 
 class FakeStop:
     def __init__(self, state: RealStopState) -> None:
-        self.current, self.reset_ok, self.reasons = state, True, []  # type: ignore[var-annotated]
+        self.current, self.reset_ok = state, True
+        self.reasons: list[str] = []
+        self.calls: list[str] = []
 
     async def request_stop(self, reason: str) -> RealStopState:
+        self.calls.append("request_stop")
         self.reasons.append(reason)
         return self.current
 
     async def state(self) -> RealStopState:
         return self.current
+
+    async def revoke_credentials(self) -> int:
+        self.calls.append("revoke_credentials")
+        return 0
 
     async def reset(self) -> bool:
         return self.reset_ok
@@ -373,3 +388,58 @@ def test_a_relative_or_missing_config_is_refused(tmp_path: Path) -> None:
     for p in (Path("real.json"), tmp_path / "absent.json"):
         with pytest.raises(RealLaunchConfigError):
             load_real_launch_config(p, transport=TransportMode.SYSTEM_UNIX)
+
+
+# ---- stop revokes credentials for the executions it stops -------------------------------------
+
+
+def awaiting(*ids: str) -> ReaperReply:
+    return ReaperReply(
+        True, None, state="latched", stop_state="stopping", awaiting_credentials=tuple(ids)
+    )
+
+
+async def test_the_port_revokes_credentials_for_each_open_intent_the_reaper_names() -> None:
+    a, b = str(uuid4()), str(uuid4())
+    reaper = FakeReaper(stop=ReaperReply(True, None, state="stopping"), status=awaiting(a, b))
+    port = ReaperStopPort(reaper, generation=1)
+    assert (await port.state()).awaiting_credentials == (a, b)
+    assert await port.revoke_credentials() == 2
+    assert reaper.revoked == [a, b]
+
+
+async def test_a_refused_or_unreachable_revoke_never_raises_and_counts_only_successes() -> None:
+    a, b = str(uuid4()), str(uuid4())
+    reaper = FakeReaper(stop=ReaperReply(True, None, state="stopping"), status=awaiting(a, b))
+    reaper.refuse_revoke = {a}
+    assert await ReaperStopPort(reaper).revoke_credentials() == 1  # b still told
+    assert reaper.revoked == [a, b]
+    reaper.down = True
+    assert await ReaperStopPort(reaper).revoke_credentials() == 0
+
+
+async def test_nothing_is_revoked_when_nothing_is_awaiting_or_the_reaper_is_not_latched() -> None:
+    reaper = FakeReaper(stop=ReaperReply(True, None), status=latched("stopped"))
+    assert await ReaperStopPort(reaper).revoke_credentials() == 0
+    reaper.status_reply = ReaperReply(True, None, state="ready")
+    assert await ReaperStopPort(reaper).revoke_credentials() == 0
+    assert reaper.revoked == []
+
+
+async def test_the_control_plane_revokes_only_after_the_reaper_is_stopped_and_work_cancelled(
+    migrated_db_manager: DatabaseManager,
+) -> None:
+    stop = FakeStop(RealStopState("stopping"))
+    plane = _plane(migrated_db_manager, stop)
+    await plane.emergency_stop("x")
+    assert stop.calls == ["request_stop", "revoke_credentials"]
+
+
+async def test_a_malformed_awaiting_list_is_ignored_by_the_client() -> None:
+    from app.services.real_launch.reaper_client import _ids
+
+    assert _ids({"awaiting_credentials": ["a" * 65]}, "awaiting_credentials") == ()
+    assert _ids({"awaiting_credentials": [1]}, "awaiting_credentials") == ()
+    assert _ids({"awaiting_credentials": ["x"] * 65}, "awaiting_credentials") == ()
+    assert _ids("nope", "awaiting_credentials") == ()
+    assert _ids({"awaiting_credentials": ["ok"]}, "awaiting_credentials") == ("ok",)

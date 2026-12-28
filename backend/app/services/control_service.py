@@ -389,6 +389,11 @@ class ControlPlane:
             # asks again and shows anything that is not confirmed.
             await self._real_stop.request_stop(reason[:128] or STOP_REASON)
         await self._cancel_all_work(STOP_REASON)
+        if self._real_stop is not None:
+            # Permits are revoked and the backend's work is cancelled: now it is true that the
+            # backend holds nothing for the executions the reaper is stopping. Without this the
+            # reaper keeps waiting for the statement and the stop ends ``stop_failed``.
+            await self._real_stop.revoke_credentials()
         return await self.status()
 
     async def status(self) -> StopStatus:

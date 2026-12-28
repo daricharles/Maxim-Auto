@@ -31,6 +31,19 @@ class ReaperReply:
     attestation: SignedRecord | None = None
     older_failed: tuple[str, ...] = ()  # intents that failed before this stop (need an operator)
     stop_state: str | None = None  # the stop's own progress, when the reaper is latched
+    awaiting_credentials: tuple[str, ...] = ()  # open intents without a credentials_revoked
+
+
+def _ids(data: object, key: str) -> tuple[str, ...]:
+    """A bounded list of execution ids from a reply's ``data``; anything else is empty."""
+    value = data.get(key) if isinstance(data, dict) else None
+    if (
+        isinstance(value, list)
+        and len(value) <= 64
+        and all(isinstance(i, str) and len(i) <= 64 for i in value)
+    ):
+        return tuple(value)
+    return ()
 
 
 class ReaperBackendClient:
@@ -59,12 +72,8 @@ class ReaperBackendClient:
             except ValidationError as exc:
                 raise ClientUnavailable("the reaper's attestation is malformed") from exc
         data = out.get("data")
-        older = data.get("older_failed") if isinstance(data, dict) else None
-        failed = (
-            tuple(older)
-            if isinstance(older, list) and all(isinstance(i, str) and len(i) <= 64 for i in older)
-            else ()
-        )
+        failed = _ids(data, "older_failed")
+        awaiting = _ids(data, "awaiting_credentials")
         progress = data.get("stop_state") if isinstance(data, dict) else None
         return ReaperReply(
             bool(out["ok"]),
@@ -73,6 +82,7 @@ class ReaperBackendClient:
             att,
             failed,
             progress if isinstance(progress, str) and len(progress) <= 32 else None,
+            awaiting,
         )
 
     # -- readiness ---------------------------------------------------------------------------

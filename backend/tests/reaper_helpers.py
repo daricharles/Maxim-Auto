@@ -117,7 +117,7 @@ class FakeDirs:
         d["entries"] = [e for e in d["entries"] if e[0] != name]
         self.removed_entries.append(name)
 
-    def remove_dir(self, execution_id: str) -> None:
+    def remove_dir(self, execution_id: str, expect: tuple[int, int] | None = None) -> None:
         self.dir_removals += 1
         self.state[execution_id]["exists"] = False
 

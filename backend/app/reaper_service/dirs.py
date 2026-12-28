@@ -320,7 +320,8 @@ class FsRuntimeDirs:
         try:
             fd = self._open(root, execution_id)
             try:
-                if not self._matches(execution_id, os.fstat(fd)):
+                st = os.fstat(fd)
+                if not self._matches(execution_id, st):
                     raise PortUnavailable("runtime directory identity changed")
                 m = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
                 if not (stat.S_ISREG(m) or stat.S_ISSOCK(m)):
@@ -335,7 +336,7 @@ class FsRuntimeDirs:
         finally:
             os.close(root)
 
-    def remove_dir(self, execution_id: str) -> None:
+    def remove_dir(self, execution_id: str, expect: tuple[int, int] | None = None) -> None:
         self._check(execution_id)
         root = self._root_fd()
         try:
@@ -344,7 +345,11 @@ class FsRuntimeDirs:
             except FileNotFoundError:
                 return
             try:
-                if not self._matches(execution_id, os.fstat(fd)):
+                st = os.fstat(fd)
+                same = (
+                    (st.st_dev, st.st_ino) == expect if expect else self._matches(execution_id, st)
+                )
+                if not same:
                     raise PortUnavailable("runtime directory identity changed")
             finally:
                 os.close(fd)

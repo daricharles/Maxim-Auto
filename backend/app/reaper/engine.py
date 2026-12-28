@@ -108,6 +108,8 @@ class PhaseIssuer(Protocol):
     ) -> SignedRecord: ...
 
 
+MAX_AWAITING = 64  # bound on the ids one reply names
+
 log = logging.getLogger("cybersentinel.reaper")
 
 
@@ -197,15 +199,18 @@ class Reaper:
         staged: StagingGrant | None = None
         if req.output_staging:
             if self._staging is None:
+                self._rollback_dir(req.execution_id, (st_dev, st_ino))
                 return Reply(False, "output_custody_unavailable")
             try:
                 sd, si = self._staging.create(req.execution_id)
             except PortUnavailable:
+                self._rollback_dir(req.execution_id, (st_dev, st_ino))
                 return Reply(False, "port_unavailable")
             try:
                 seen = self._staging.observe(req.execution_id)
             except PortUnavailable:
                 self._staging.remove(req.execution_id, (sd, si))
+                self._rollback_dir(req.execution_id, (st_dev, st_ino))
                 return Reply(False, "port_unavailable")
             staged = StagingGrant(
                 st_dev=sd, st_ino=si, dir_acl=seen.dir_acl, parent_acl=seen.parent_acl
@@ -252,8 +257,18 @@ class Reaper:
                 )
         except (LedgerError, LedgerUnavailable):
             self._rollback_staging(req.execution_id, staged)
+            self._rollback_dir(req.execution_id, (st_dev, st_ino))
             return Reply(False, "ledger_unavailable")
         return Reply(True, ack=signed)
+
+    def _rollback_dir(self, execution_id: str, identity: tuple[int, int]) -> None:
+        """Remove the directory made for an intent that was refused; nothing else knows it."""
+        try:
+            if self.ledger.get_intent(execution_id) is not None:
+                return
+            self._dirs.remove_dir(execution_id, identity)
+        except (PortUnavailable, LedgerUnavailable):
+            log.warning("runtime directory rollback failed for an uncommitted intent")
 
     def _rollback_staging(self, execution_id: str, grant: StagingGrant | None) -> None:
         """No intent was committed, so nothing else will ever clean this directory: remove it."""
@@ -515,12 +530,24 @@ class Reaper:
         self.ledger.set_latch(reason)  # before any kill (ADR-017 §9)
         for row in self.ledger.intents_in("registered"):
             self._trigger(row["execution_id"], "emergency_stop")
-        older = self.older_failed()
-        return Reply(
-            True,
-            state=self.stop_state(),
-            data={"older_failed": older} if older else None,
-        )
+        return Reply(True, state=self.stop_state(), data=self._stop_data())
+
+    def awaiting_credentials(self) -> list[str]:
+        """Open intents whose backend has not yet said its credentials are revoked (bounded)."""
+        return sorted(
+            r["execution_id"]
+            for r in self.ledger.all_intents()
+            if r["state"] not in ("verified", "failed")
+            and self.ledger.credential_evidence(r["execution_id"]) is None
+        )[:MAX_AWAITING]
+
+    def _stop_data(self) -> dict[str, Any] | None:
+        data: dict[str, Any] = {}
+        if older := self.older_failed():
+            data["older_failed"] = older
+        if awaiting := self.awaiting_credentials():
+            data["awaiting_credentials"] = awaiting
+        return data or None
 
     def older_failed(self) -> list[str]:
         """Intents that failed *before* the current latch was set: not this stop's work."""
@@ -569,10 +596,7 @@ class Reaper:
         if not self.ledger.latch_set():
             return Reply(True, state=self.status_name())
         # Latched: the backend also needs this stop's own progress (and any older failures).
-        older = self.older_failed()
-        data: dict[str, Any] = {"stop_state": self.stop_state()}
-        if older:
-            data["older_failed"] = older
+        data: dict[str, Any] = {"stop_state": self.stop_state(), **(self._stop_data() or {})}
         return Reply(True, state=self.status_name(), data=data)
 
     def broker_status(self, peer: Role) -> Reply:
