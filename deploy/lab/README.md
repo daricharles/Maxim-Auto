@@ -470,3 +470,27 @@ with `daemon_status_400` ("bind source path does not exist") until the daemon wa
 that the per-execution ACLs the reaper applies still work on a tmpfiles-created parent, and that the
 first `prepare` after boot succeeds without restarting the daemon. If the directory exists but the
 daemon predates it, restart the user `docker` service once.
+
+## Wiring the first tool (`http_probe` section; repo-only, not yet run on the host)
+
+The backend installs the `cs-http-probe` planner and run supervisor only when the root-owned
+real-launch configuration file (`CYBERSENTINEL_REAL_LAUNCH_CONFIG`) has an `http_probe` section.
+Without it neither seam exists and the hand-off refuses with `real_adapter_planner_missing` /
+`real_supervisor_missing`. A section that is present but wrong stops startup.
+
+```json
+"http_probe": {
+  "image_digest": "sha256:<64 hex of the reviewed image>",
+  "harvest_dir": "/var/lib/cybersentinel/harvest",
+  "entrypoint": ["/usr/local/bin/cs-umask-exec", "/usr/local/bin/cs-http-probe"]
+}
+```
+
+- `harvest_dir` must exist, be a real directory (not a link), be owned by the backend account and
+  have no group/other access (`0700`). Each run is copied into a new `<harvest_dir>/<execution_id>`.
+- `entrypoint` must equal the argv the creation broker holds for `http-probe-v1` in its closed
+  `entrypoints` map, and `image_digest` must also be in the broker's `approved_images`. The backend
+  cannot read the broker's policy, so Session G checks that the two files agree; the broker's own
+  policy is what actually gates the launch.
+- Installing the seams grants nothing: the prelaunch decision, every control flag, the engagement
+  and the reaper's `accepted_classes` still apply.

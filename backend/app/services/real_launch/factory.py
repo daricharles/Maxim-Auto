@@ -96,6 +96,21 @@ class EntryGrantConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class HttpProbeConfig:
+    """Opt-in wiring of the first real tool (``cs-http-probe``). Absent: no planner, no supervisor.
+
+    ``image_digest`` is the reviewed image's digest (also listed in the broker's approved images);
+    ``harvest_dir`` is where each run's output is copied, one new directory per execution;
+    ``entrypoint`` must equal the argv of the broker's ``http-probe-v1`` entry, so a drift between
+    the two configurations is caught at startup rather than at launch.
+    """
+
+    image_digest: str
+    harvest_dir: Path
+    entrypoint: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class RealLaunchConfig:
     broker_socket: Path
     reaper_socket: Path  # the reaper's *backend* socket
@@ -107,6 +122,7 @@ class RealLaunchConfig:
     transport: TransportMode
     host_class_path: Path | None = None
     entry_grants: EntryGrantConfig | None = None  # None: create no entries (real stays refused)
+    http_probe: HttpProbeConfig | None = None  # None: the first tool is not wired (fail closed)
 
 
 def _provisioner(grants: EntryGrantConfig | None) -> EntryProvisioner:

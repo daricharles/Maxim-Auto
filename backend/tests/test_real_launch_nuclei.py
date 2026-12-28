@@ -418,9 +418,12 @@ def test_nothing_outside_the_package_imports_the_adapter_and_it_only_uses_the_ha
 ):
     app = Path(__file__).resolve().parents[1] / "app"
     me = app / "services" / "real_launch" / "nuclei.py"
-    probe = app / "services" / "real_launch" / "http_probe.py"  # reuses the shape helpers only
+    reusers = (  # reuse the shape helpers / the planned-target type only
+        app / "services" / "real_launch" / "http_probe.py",
+        app / "services" / "real_launch" / "probe_install.py",
+    )
     for path in app.rglob("*.py"):
-        if path not in (me, probe):
+        if path != me and path not in reusers:
             assert "real_launch.nuclei" not in path.read_text(), path
     imported = {
         node.module

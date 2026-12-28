@@ -40,6 +40,7 @@ from app.services.real_launch.factory import FencedLaunchService, build_real_lau
 from app.services.real_launch.gateway import GatewayRecord, RealLaunchGateway
 from app.services.real_launch.handoff import NoPlanner, NoSupervisor, RealLaunchHandoff
 from app.services.real_launch.heartbeat import GenerationSource, ReaperHeartbeat
+from app.services.real_launch.probe_install import install_http_probe
 from app.services.real_launch.stop_port import ReaperStopPort
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.runtime_factory import ContainerRuntimeFactory
@@ -111,13 +112,14 @@ def create_app(
 
     tool_llm_broker = ToolLLMBroker()
     real_service: FencedLaunchService | None = None
+    real_cfg = None
     if resolved_settings.real_launch_config is not None:
         # A configured but unusable file stops startup: a half-wired stop path must not run.
+        real_cfg = load_real_launch_config(
+            resolved_settings.real_launch_config, transport=resolved_settings.transport
+        )
         real_service = build_real_launch_service(
-            load_real_launch_config(
-                resolved_settings.real_launch_config, transport=resolved_settings.transport
-            ),
-            session_factory=resolved_db_manager.session_factory,
+            real_cfg, session_factory=resolved_db_manager.session_factory
         )
 
     async def _lookup_execution(execution_id: str) -> GatewayRecord | None:
@@ -222,6 +224,9 @@ def create_app(
         yield
 
         # No goodbye is sent: a reaper that stops hearing from the backend cleans up on its own.
+        supervisor = getattr(application.state, "real_run_supervisor", None)
+        if supervisor is not None:
+            supervisor.cancel_all()  # a stopped backend watches nothing; the lapse cleans up
         heartbeat_stop.set()
         if heartbeat_task is not None:
             await heartbeat_task
@@ -281,6 +286,15 @@ def create_app(
             )
         return handoffs[0]
 
+    # Opt-in: only with an ``http_probe`` section. Otherwise neither seam is set and the hand-off
+    # refuses with real_adapter_planner_missing / real_supervisor_missing.
+    install_http_probe(
+        app.state,
+        None if real_cfg is None else real_cfg.http_probe,
+        service=real_service,
+        sessions=resolved_db_manager.session_factory,
+        worker=lambda: app.state.execution_worker,
+    )
     app.state.real_launch_heartbeat = heartbeat
     app.state.real_launch_gateway = RealLaunchGateway(
         real_service is not None,

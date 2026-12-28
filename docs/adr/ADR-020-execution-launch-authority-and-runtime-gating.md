@@ -1574,3 +1574,18 @@ The reply to `stop` was `stop_failed` although the stop had worked. The state wa
   startup reconciliation of in-flight `real` runs; fetching the cleanup attestation to move
   `pending` to `verified`; the reboot test of the start-up ordering templates; a live run (Session
   G).
+
+### 22.11 Amendment (config-driven install of the first tool; repo only, `real` still denied)
+
+* **Opt-in.** The real-launch configuration may carry an `http_probe` section (reviewed image
+  digest, private harvest directory, the broker's `http-probe-v1` argv). `install_http_probe`
+  (`real_launch/probe_install.py`) then sets the planner and run supervisor seams on the app. With
+  no section, or no fenced launch service, nothing is set and the hand-off refuses with
+  `real_adapter_planner_missing` / `real_supervisor_missing` before touching state. A malformed
+  section, a mismatching entrypoint or an unsafe harvest directory stops startup.
+* **Grants nothing.** The flags, `accepted_classes`, the prelaunch decision and the engagement are
+  unchanged. A shutdown cancels supervision; the reaper's lapse reclaims whatever was running.
+* **Declared limits.** The backend cannot observe the daemon's image digest, so the planner's
+  observed digest is the configured one and the broker's approved-image check is the real gate.
+  The pinned target set is the adapter's definition (the one `ip:port` destination, hashed with
+  the broker's canonical hashing); Session G confirms the network layer pins the same destination.

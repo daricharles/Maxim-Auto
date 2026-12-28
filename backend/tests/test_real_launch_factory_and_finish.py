@@ -293,6 +293,7 @@ def test_nothing_in_the_app_imports_the_factory() -> None:
         app / "services" / "real_launch" / "config_file.py",
         app / "services" / "real_launch" / "gateway.py",
         app / "services" / "real_launch" / "handoff.py",  # types only
+        app / "services" / "real_launch" / "probe_install.py",  # its config type only
         app / "main.py",
     }
     for path in app.rglob("*.py"):

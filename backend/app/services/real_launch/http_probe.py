@@ -51,6 +51,9 @@ log = logging.getLogger(__name__)
 TOOL_ID = "http-probe"
 ADAPTER_VERSION = "1.0.0"
 ENTRYPOINT_ID = "http-probe-v1"
+# The argv the creation broker's closed ``entrypoints`` map must hold for ENTRYPOINT_ID. The backend
+# config repeats it and startup refuses a mismatch (the broker's own policy still decides).
+BROKER_ENTRYPOINT = ("/usr/local/bin/cs-umask-exec", "/usr/local/bin/cs-http-probe")
 OUTPUT_FILE = "results.jsonl"
 SCHEMA = "cs-http-probe/1"
 MAX_OUTPUT_BYTES = 4096
