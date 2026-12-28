@@ -158,8 +158,12 @@ class AssessmentRunService:
             permitted = await load_engagement_permitted_classes(
                 self._run_repo.session, engagement_id
             )
-            for execution_class in sorted(classes, key=lambda c: c.value):
-                for reason in creation_denial_reasons(execution_class, permitted):
+            for slot, classification in zip(tool_slots, classifications, strict=True):
+                for reason in creation_denial_reasons(
+                    classification.execution_class,
+                    permitted,
+                    adapter=(slot.tool_id, slot.tool_version),
+                ):
                     if reason not in reasons:
                         reasons.append(reason)
         if not reasons:

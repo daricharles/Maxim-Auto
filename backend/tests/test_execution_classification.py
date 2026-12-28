@@ -48,6 +48,7 @@ def test_default_factory_builds_the_builtin_set() -> None:
     assert ids == {
         (MOCK_SCANNER_ID, MOCK_SCANNER_VERSION),
         (SHANNON_TOOL_ID, SHANNON_ADAPTER_VERSION),
+        ("http-probe", "1.0.0"),  # registered so `real` is creatable for it alone (section 27)
     }
 
 

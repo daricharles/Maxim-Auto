@@ -222,7 +222,9 @@ class ExecutionService:
             permitted = await load_engagement_permitted_classes(
                 _extract_sqlalchemy_session(self._execution_repository), engagement_id
             )
-            reasons = creation_denial_reasons(classification.execution_class, permitted)
+            reasons = creation_denial_reasons(
+                classification.execution_class, permitted, adapter=(tool_id, tool_version)
+            )
         if not reasons:
             return
         await self._end_read_transaction()

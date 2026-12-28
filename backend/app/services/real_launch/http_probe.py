@@ -28,13 +28,18 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.domain.execution_adapters import AdapterCapabilities
+from app.domain.execution_adapters import (
+    HTTP_PROBE_ADAPTER_VERSION,
+    HTTP_PROBE_CAPABILITIES,
+    HTTP_PROBE_LIMITS,
+    HTTP_PROBE_TOOL_ID,
+    AdapterCapabilities,
+)
 from app.domain.launch_decision import HostnameScopeBasis
 from app.domain.scanners import (
     FindingSeverity,
     ParsedScannerFinding,
     ParsedScannerOutput,
-    ScannerResourceLimits,
 )
 from app.services.network_policy import ExecutionNetworkMode
 from app.services.real_launch.builder import EgressPins
@@ -50,8 +55,8 @@ from app.services.real_launch.supervisor import Interpreted, Interpreter
 
 log = logging.getLogger(__name__)
 
-TOOL_ID = "http-probe"
-ADAPTER_VERSION = "1.0.0"
+TOOL_ID = HTTP_PROBE_TOOL_ID
+ADAPTER_VERSION = HTTP_PROBE_ADAPTER_VERSION
 ENTRYPOINT_ID = "http-probe-v1"
 # The argv the creation broker's closed ``entrypoints`` map must hold for ENTRYPOINT_ID. The backend
 # config repeats it and startup refuses a mismatch (the broker's own policy still decides).
@@ -64,30 +69,10 @@ OUTPUT_FILE = "results.jsonl"
 SCHEMA = "cs-http-probe/1"
 MAX_OUTPUT_BYTES = 4096
 
-LIMITS = ScannerResourceLimits(
-    cpu_quota=0.5,
-    memory_mb=64,
-    pids_limit=16,
-    tmpfs_mb=4,
-    max_output_bytes=MAX_OUTPUT_BYTES,
-    default_timeout_seconds=60,
-    max_timeout_seconds=120,
-)
-
-CAPABILITIES = AdapterCapabilities(
-    tool_id=TOOL_ID,
-    tool_version=ADAPTER_VERSION,
-    display_name="HTTP probe (loopback fixture)",
-    pinned_commit_sha=None,
-    supported_target_types=("url",),
-    requires_llm_broker=False,
-    requires_temporal_sidecar=False,
-    requires_source_mount_ro=False,
-    network_mode=ExecutionNetworkMode.INTERNAL_ONLY,
-    output_formats=("jsonl",),
-    resource_limits=LIMITS,
-    is_simulated=False,
-)
+# Identity, limits and capabilities live in the domain registry (section 27) so registration needs
+# no import from this package; `MAX_OUTPUT_BYTES` is pinned to them by a test.
+LIMITS = HTTP_PROBE_LIMITS
+CAPABILITIES = HTTP_PROBE_CAPABILITIES
 
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")

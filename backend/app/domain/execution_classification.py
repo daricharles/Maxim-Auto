@@ -46,6 +46,12 @@ RECORDABLE_EXECUTION_CLASSES: frozenset[ExecutionClass] = frozenset(
 # configurable, per-engagement or caller-supplied widens it.
 ELIGIBLE_EXECUTION_CLASSES: frozenset[ExecutionClass] = frozenset({ExecutionClass.SIMULATION})
 
+# ADR-020 section 27: the only (adapter id, adapter version) pairs for which a `real` execution may
+# be *created*. Creation is not launch: the worker and the launch gate still read
+# `ELIGIBLE_EXECUTION_CLASSES`, so nothing here lets anything run. Closed, exact-match, code-owned;
+# a test pins it to the probe module's own identity.
+REAL_CREATABLE_ADAPTERS: frozenset[tuple[str, str]] = frozenset({("http-probe", "1.0.0")})
+
 # Default for `engagements.permitted_execution_classes` (stored, not yet consulted).
 DEFAULT_PERMITTED_EXECUTION_CLASSES: tuple[ExecutionClass, ...] = (ExecutionClass.SIMULATION,)
 
@@ -158,16 +164,21 @@ class ExecutionCreationDeniedError(ConflictError):
 def creation_denial_reasons(
     execution_class: ExecutionClass,
     permitted: tuple[ExecutionClass, ...] | None,
+    *,
+    adapter: tuple[str, str] | None = None,
 ) -> tuple[str, ...]:
     """Deterministic creation eligibility. An empty result means `ELIGIBLE`.
 
-    Both conditions must hold: the class is eligible at all (M1: `simulation` only, never
-    configurable) AND the engagement permits it. `permitted is None` means the stored value
-    was missing or invalid, which denies (default deny). A stored `real` permission never
-    makes `real` eligible.
+    Both conditions must hold: the class is eligible at all AND the engagement permits it.
+    `simulation` is eligible. `real` is eligible *for creation* only for an adapter in
+    `REAL_CREATABLE_ADAPTERS` (exact id and version); without an adapter, or with any other, it is
+    denied with `execution_class_not_eligible`. `permitted is None` means the stored value was
+    missing or invalid, which denies (default deny). A stored `real` permission never makes
+    `real` eligible by itself.
     """
     reasons: list[str] = []
-    if not is_class_eligible(execution_class):
+    creatable_real = execution_class is ExecutionClass.REAL and adapter in REAL_CREATABLE_ADAPTERS
+    if not is_class_eligible(execution_class) and not creatable_real:
         reasons.append(REASON_CLASS_NOT_ELIGIBLE)
     if permitted is None:
         reasons.append(REASON_ENGAGEMENT_PERMISSIONS_INVALID)

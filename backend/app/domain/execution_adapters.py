@@ -459,6 +459,91 @@ class ShannonExecutionAdapter:
         )
 
 
+HTTP_PROBE_TOOL_ID = "http-probe"
+HTTP_PROBE_ADAPTER_VERSION = "1.0.0"
+HTTP_PROBE_LIMITS = ScannerResourceLimits(
+    cpu_quota=0.5,
+    memory_mb=64,
+    pids_limit=16,
+    tmpfs_mb=4,
+    max_output_bytes=4096,
+    default_timeout_seconds=60,
+    max_timeout_seconds=120,
+)
+HTTP_PROBE_CAPABILITIES = AdapterCapabilities(
+    tool_id=HTTP_PROBE_TOOL_ID,
+    tool_version=HTTP_PROBE_ADAPTER_VERSION,
+    display_name="HTTP probe (loopback fixture)",
+    pinned_commit_sha=None,
+    supported_target_types=("url",),
+    requires_llm_broker=False,
+    requires_temporal_sidecar=False,
+    requires_source_mount_ro=False,
+    network_mode=ExecutionNetworkMode.INTERNAL_ONLY,
+    output_formats=("jsonl",),
+    resource_limits=HTTP_PROBE_LIMITS,
+    is_simulated=False,
+)
+
+
+class HttpProbeExecutionAdapter:
+    """The registry entry that makes ``real`` *creatable* for the HTTP probe (ADR-020 section 27).
+
+    Registration is identity and classification only; it grants no launch authority. The legacy
+    worker claims ``simulation`` rows only, so nothing here is a launch path: a plan is refused,
+    readiness is always "not ready", and output is never parsed here (the real-launch pipeline
+    interprets harvested output itself, behind the fence).
+    """
+
+    @property
+    def capabilities(self) -> AdapterCapabilities:
+        return HTTP_PROBE_CAPABILITIES
+
+    def validate_config(self, config: Mapping[str, Any]) -> Mapping[str, Any]:
+        if not isinstance(config, Mapping) or len(config) != 0:
+            raise ValidationAppError("The HTTP probe takes no tool configuration.")
+        return MappingProxyType({})
+
+    def verify_readiness(
+        self,
+        *,
+        image_ref: str | None = None,
+        image_digest: str | None = None,
+        image_present: bool = False,
+        rootless_available: bool = False,
+    ) -> AdapterReadinessResult:
+        return AdapterReadinessResult(
+            ready=False,
+            image_ref=image_ref or "",
+            image_digest=image_digest,
+            reason_code="real_launch_pipeline_only",
+            detail="The HTTP probe starts only through the real-launch pipeline and its fence.",
+        )
+
+    def build_execution_plan(
+        self,
+        *,
+        execution_id: str,
+        target_value: str,
+        validated_config: Mapping[str, Any],
+        timeout_seconds: int,
+        output_dir_host: Path,
+        source_dir_host: Path | None = None,
+        broker_base_url: str | None = None,
+        broker_token: str | None = None,
+        llm_model: str | None = None,
+        temporal_address: str | None = None,
+    ) -> AdapterExecutionPlan:
+        raise ValidationAppError(
+            "The HTTP probe is launched only by the real-launch pipeline, never by an adapter plan."
+        )
+
+    def parse_output(
+        self, *, stdout: bytes, stderr: bytes, target_value: str
+    ) -> ParsedScannerOutput:
+        raise ValidationAppError("HTTP probe output is interpreted only by the real-launch fence.")
+
+
 class ExecutionAdapterRegistry:
     """Closed, application-managed registry of supported ExecutionAdapters (no dynamic plugins).
 
@@ -493,7 +578,7 @@ class ExecutionAdapterRegistry:
     @classmethod
     def default(cls) -> ExecutionAdapterRegistry:
         """The built-in adapter set. Registration is not enablement: real adapters stay denied."""
-        return cls((MockExecutionAdapter(), ShannonExecutionAdapter()))
+        return cls((MockExecutionAdapter(), ShannonExecutionAdapter(), HttpProbeExecutionAdapter()))
 
     def resolve(self, *, tool_id: str, tool_version: str) -> ExecutionAdapter:
         if not isinstance(tool_id, str) or not isinstance(tool_version, str):

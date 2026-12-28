@@ -1903,3 +1903,18 @@ Implements §7.7 Model B as owner-approved in §23 (decision 4). HTTPS to a host
 **Surface.** `POST/GET /engagements/{id}/hostname-attestations` and `POST .../{attestation_id}/revoke`; audit events record ids and hashes, never the evidence text. Reports carry `hostname_scope_basis` per execution and, for the attested basis, the standing wording "HTTPS hostname scope is not technically enforced; IP scope only".
 
 **Open owner decision.** `C-HTTPS-SCOPE` stays `False`. Whether Model B with Model A refused satisfies it (as §25 did for `C-SIDECAR`), or Model A must be built first, is for the owner at the flag-flip step.
+
+## 27. Amendment (2026-12-28, `real` creatable for the HTTP probe only; repo only, `real` still denied)
+
+Implements §23 decision 2. **Creatable** means exactly one thing: execution and run creation no longer refuse a `real` row for the adapter `http-probe` version `1.0.0` (the `cs-http-probe` tool, `app.services.real_launch.http_probe`), provided the engagement also lists `real` in its permitted classes.
+
+**What changed.**
+* The closed registry (`ExecutionAdapterRegistry.default()`) now holds a third entry, `HttpProbeExecutionAdapter`. Its identity, limits and capabilities live in `app.domain.execution_adapters`, so registration needs no import from `real_launch` (the live-path import guard still holds); `http_probe.py` re-exports them and a test pins the two together.
+* `REAL_CREATABLE_ADAPTERS` (code-owned, exact id and version, in `execution_classification.py`) is the only widening. `creation_denial_reasons(..., adapter=...)` accepts `real` for a listed pair; any other adapter, no adapter, another version or a lookalike id keeps `execution_class_not_eligible`; an unregistered adapter is still `adapter_not_registered` (422).
+* Execution creation and run creation pass the exact `(tool_id, tool_version)`; a run may still not mix classes (`mixed_execution_class_run`).
+
+**What does not change.**
+* `ELIGIBLE_EXECUTION_CLASSES` stays `{simulation}`. The worker's claim predicate and the permit read it, so nothing `real` is ever claimed or run by the legacy path. The prelaunch and fence evaluators call `creation_denial_reasons` without an adapter, so a `real` request is still denied there with `execution_class_not_eligible`, `real_launch_not_supported` and `controls_unmet` (§9). That denial moves only with the flag flips (Item 6) and the real-launch wiring.
+* The adapter has no launch path: readiness is always "not ready", `build_execution_plan` and `parse_output` refuse. A real launch can only go through the real-launch pipeline, the fence and the creation broker.
+* No flag moved (`C-SIDECAR` True, the other 22 False), shipped `accepted_classes` and the approved-image list stay empty, no migration, Nuclei and Shannon stay refused as `real`, the mock adapter stays `simulation` with network mode `none`.
+* **Not a way to permit `real` on an engagement.** No API sets `permitted_execution_classes`; widening an engagement to `real` is a separate owner-controlled change and is **not** part of this item. Until it exists, a default engagement refuses the probe with `execution_class_not_permitted_by_engagement`.
