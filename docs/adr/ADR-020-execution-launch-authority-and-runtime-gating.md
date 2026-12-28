@@ -1807,3 +1807,19 @@ Design, handshake rules, epoch rotation and rollout order: `docs/design/reaper-c
   re-observing the daemon on every `get_attestation` (costly; fails when the daemon is down).
 * **Not done.** The host session that re-runs the attestation fetch (`pending` -> `verified`, fail-closed
   refusals), the reconciler and the checkpoint handshake against this reaper.
+
+### 22.20 The cleanup task is the source of truth for a finished run's cleanup state (owner decision; `real` still denied)
+
+* **Decision.** For a finished `real` run the `execution_cleanup_tasks` row is the single source of truth for
+  its cleanup state. The verified projection (ADR-017 §7) writes only that table; nothing mirrors it back
+  into the immutable terminal `assessment_executions` row, whose `cleanup_status` keeps what was known when
+  the run finished (after a backend restart: `failed` / cleanup `failed`).
+* **How it is read.** Every repository read of a terminal execution (`get_by_id`, `get_visible_by_id`,
+  `list_by_assessment`, `get_latest_for_assessment`, `list_by_run`) already presents the task state
+  (`ownership_unknown` reads as `failed`), so the API schema, the IPC DTO, `RealRunControl`, the results
+  report and the multi-tool panel all show it. A row without a task presents its own value; an active run is
+  not overlaid; simulation runs are unchanged. No production code changed for this decision.
+* **Guards added.** `backend/tests/test_real_cleanup_presentation.py` covers pending, verified, failed and
+  ownership-unknown tasks on every read path for a restarted (`failed`) real run, the untouched raw row,
+  the no-task and simulation cases, an active run, and a source scan that no code outside the repository
+  reads the raw column. `RealRunControl.test.tsx` covers a failed run with cleanup pending and verified.

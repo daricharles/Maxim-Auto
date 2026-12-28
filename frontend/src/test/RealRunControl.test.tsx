@@ -142,6 +142,28 @@ describe('RealRunControl', () => {
     expect(screen.getByText(new RegExp(text, 'i'))).toBeInTheDocument();
   });
 
+  it.each([
+    ['pending', 'waiting for the reaper'],
+    ['verified', 'verified by the reaper'],
+  ] as const)(
+    'shows a run that failed at a backend restart with the cleanup the reaper reports (%s)',
+    (cleanupStatus, text) => {
+      // The backend presents the cleanup task, not the immutable execution row, so a failed run can
+      // honestly read "cleanup verified" once the reaper's attestation has been projected.
+      renderControl(
+        makeExecution({
+          status: 'failed',
+          cleanupStatus,
+          startedAt: '2026-12-25T12:00:01+00:00',
+          finishedAt: '2026-12-25T12:00:30+00:00',
+        }),
+      );
+      expect(screen.getByTestId('real-run-stage')).toHaveTextContent('Failed');
+      expect(screen.getByText(new RegExp(text, 'i'))).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /launch/i })).toBeNull();
+    },
+  );
+
   it('shows a launch error as an alert', () => {
     renderControl(makeExecution(), { error: 'The backend refused to launch this run.' });
     expect(screen.getByTestId('real-run-launch-error')).toHaveTextContent('refused');
