@@ -494,3 +494,55 @@ Without it neither seam exists and the hand-off refuses with `real_adapter_plann
   policy is what actually gates the launch.
 - Installing the seams grants nothing: the prelaunch decision, every control flag, the engagement
   and the reaper's `accepted_classes` still apply.
+
+## Session G results (wp0s-lab, 2026-12-28, c0 `operator_attested_lab (unverified)`)
+
+Host: kernel 7.0.0-48-generic, machine-id `42bbfe37fc14456393d7912a9f878488`, rootless Docker 29.10.2 (daemon id `332529fe-6b39-412b-8b42-9b1ebbe41358`). Code at commit `6137fdf`. Same scratch-only rules as Session F: reaper `accepted_classes: ["real"]` and broker `real_enabled: true` **in the scratch files only**, fresh K1-K4, loopback-only fixture, no external targets. In the repository `real` stayed denied: shipped `accepted_classes` empty, every control flag `False`, `MockExecutionAdapter`, `nuclei.py` and `backend/migrations` untouched. No design change was made during the host session. No reboot was attempted.
+
+**Verdict: this was the failure-path run only. The image, config agreement, `scan_state`, supervisor, harvest, interpreter and recording all worked against the real rootless daemon, `cs-runc` and `cs-tool-v1`. A loopback success run is impossible with the current code (finding 1).**
+
+### 1. Builder and image
+
+- Builder `gcc@sha256:5a07fd96b737548c7e4a006560bbec0b7b9ee49903d23b25d0241def7d372567` (GCC 14.4.0, linux/amd64). The digest was resolved independently from the Docker Hub registry (OCI index of `library/gcc:14`) and the host pulled the same digest. No image-signature verification was done (none available for this image).
+- Default builds add BuildKit provenance, so the digest differs on every build (`19c5b207...` vs `dda64b56...`). Two `--no-cache` builds with `--provenance=false --sbom=false -o type=image,name=...,rewrite-timestamp=true` and `SOURCE_DATE_EPOCH=0` gave the identical image id `sha256:33d68808c9209c8fa938aa7627af2e635376302815707c7423e1d6d18070ee1a` (user 65532:65532, 2996387 bytes, created 1970-01-01). The Dockerfile and `execution/images/http-probe/README.md` do not yet say that these flags are needed.
+- BuildKit prints `InvalidDefaultArgInFrom` for the intentionally empty `ARG BUILDER_IMAGE`.
+- Agreement check on the host: backend `http_probe.image_digest` equals the broker's single `approved_images` entry; the configured entrypoint `["/usr/local/bin/cs-umask-exec","/usr/local/bin/cs-http-probe"]` equals the broker's `entrypoints["http-probe-v1"]` and `BROKER_ENTRYPOINT`; the broker's map holds only that id (`AGREE: True`).
+
+### 2. Failure-path run (supervisor, harvest, interpreter, recording)
+
+- `create_app` with the installed config installed `HttpProbePlanner` and `HarvestingSupervisor` (harvest root `/var/lib/cybersentinel-harvest`); the heartbeat was healthy; the plan from the `url` target was `('sha256:33d688...', 'http-probe-v1', ('http://127.0.0.1:18080',), 'internal_only')`.
+- Driver (host-only deviation): the adapter's network mode was switched to `none` with `dataclasses.replace`, then the real `build_real_request` and `build_provision_record` ran and the broker `prepare` returned `True`. Container: runtime `cs-runc`, annotation `cs-tool-v1`, user 65532:65532, entrypoint as above, cmd `[http://127.0.0.1:18080]`, network none, read-only rootfs, CapDrop ALL, one mount (staging dir to `/mnt/output`, ACL = closed profile plus `user:265531:rwx`).
+- The broker `start` verb was **not** run (it needs a fence-bound launch record, unavailable while the flags are `False`); the container was started with `docker start` as the runtime user.
+- Result: exit 0 after the probe wrote its line; the supervisor finished in 0.2 s. The row ended `failed`, cleanup `pending`, audit `execution.failed` with `reason_codes: ["tool_reported_connect_failed"]`, 0 evidence rows, 0 findings. Harvested `results.jsonl` (mode 0600, 85 bytes): `{"schema":"cs-http-probe/1","url":"http://127.0.0.1:18080","error":"connect_failed"}`. Reaper attestation `all_classes_clean` / `verified`; container and directories gone; `scan_state` after finish was refused (`not_open`). No kernel audit denial for `cs-tool-v1`.
+- The driver crashed on my own reporting query (wrong audit column) after the supervisor had finished; details were read from the scratch DB afterwards.
+
+### 3. `scan_state` against the real rootless daemon
+
+| Situation | Answer |
+|---|---|
+| container created, never started | `exited` (imprecise, finding 3) |
+| manually labeled `busybox sleep 25` (labels `cybersentinel.installation_id`, `cybersentinel.execution_id`) | `running` for 10 polls, then `exited` |
+| after `finish` | refused, `not_open` |
+
+The reaper did not remove that foreign (non-broker) labeled container (ownership safety); it was removed by hand.
+
+### 4. Start-up ordering (non-reboot test only)
+
+- Control A (no tmpfiles creation; the rootless daemon started before `/run/cybersentinel-reaper` existed; request mounting runtime and output via a driver): `prepare` failed `daemon_status_400` (the daemon's namespace had no `/run/cybersentinel-reaper`).
+- Test B (stop all units and `user@999`, `rm -rf` the directory, `systemd-tmpfiles --create` gave a reaper-owned 0700 directory, start `user@999`): inside the daemon's namespace `/run/cybersentinel-reaper` is a symlink to `.roNNN/cybersentinel-reaper`; `prepare` with runtime and output mounts returned `True`, then `credentials_revoked` and `finished` succeeded. After the reaper started the directory mode read 710 (ACL mask).
+- The current real builder mounts only the output handle, so the request it builds succeeds in both orders; the discriminating control therefore used a driver-built request.
+- **Not demonstrated:** the effect of the `user@999.service` drop-in (`After=systemd-tmpfiles-setup.service`) across a real boot. A reboot test remains open and needs the owner's go-ahead.
+
+### Findings
+
+1. **ADR-020 §7.3 loopback/egress-proxy gap.** The real builder mounts only the output handle (no `/mnt/runtime`) and declares no socket entries; the probe image is `FROM scratch` and has no loopback shim; nothing starts the backend egress proxy for real runs. An `internal_only` run cannot reach the fixture (the host answered 200 from the host side; the container could not reach it). A success run needs design work: runtime mount and socket entry in the builder, proxy start-up, and the shim in the image or a UDS client mode in the probe.
+2. The image is reproducible only with `rewrite-timestamp` and without provenance/SBOM (section 1); the recipe docs need updating.
+3. `scan_state` reports `exited` for a created-never-started container. The supervisor only polls after start, so it is harmless today, but imprecise.
+4. A failure-path run persists no evidence rows; the raw output exists only in the harvest directory.
+5. The forwarder `holdoff_after_restart` (HTTP 403 on DELETE) combined with the reaper retry budget left one driver exec's cleanup `failed` (`forwarder_unavailable:retry_budget_exhausted`); its `Created` container was removed by hand (root `operator_retry` would be the supported path).
+6. The mount target `/mnt/output` did not need to exist in the `FROM scratch` image.
+7. AppArmor `who`-profile denials in the kernel log are unrelated noise.
+
+### Revert (verified)
+
+All containers; images `cs-http-probe:*` and the pulled `gcc@sha256:5a07...` (BuildKit cache pruned, 567.5 MB); the nft table `inet cybersentinel_egress`; the loaded `cs-tool-v1` profile (`aa-status` count 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`, `/etc/apparmor.d/cs-tool-v1`, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, state, harvest and runtime directories, `/var/lib/systemd/credential.secret` (created during this session by keytool), `/tmp/g*` and `/tmp/lab*`; the fixture process was gone. `daemon.json` is `{"live-restore": true}` again (daemon id unchanged, runtimes `runc` only, socket ACL intact). `python3-pydantic` and its five dependencies were purged (0 remain). Remaining images: `python:3-slim`, `busybox`, `hello-world`. Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove; the Session G private key stays only in the local scratchpad.
