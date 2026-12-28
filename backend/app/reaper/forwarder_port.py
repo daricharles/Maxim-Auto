@@ -30,6 +30,16 @@ _ID = re.compile(r"^[0-9a-f]{64}$")
 _ENGINE_MAX = 256
 
 
+def _stopped_or_unknown(status: Any) -> bool | None:
+    """``False`` only for a daemon status that means the process ended; anything else is unknown.
+
+    ``paused`` (frozen, still alive), ``restarting``, ``removing``, ``created`` (never started),
+    a missing or unrecognised status must never read as "stopped": the stop of a scan is confirmed
+    only by an explicit ``exited``/``dead`` (ADR-020 §22.16; AGENTS.md stop semantics).
+    """
+    return False if status in ("exited", "dead") else None
+
+
 class ForwarderRefused(PortUnavailable):
     """The forwarder answered with a refusal; ``status`` is all the wire protocol reveals."""
 
@@ -194,12 +204,11 @@ class ForwarderDaemonPort:
         if kind == "container":
             state = doc.get("State")
             if isinstance(state, dict) and isinstance(state.get("Running"), bool):
-                running = state["Running"]  # inspect form
-                if not running and state.get("Status") == "created":
-                    running = None  # never started: that is not a stop (scan_state: unknown)
+                # inspect form; a paused container reports Running=true (it is alive: never a stop)
+                running = True if state["Running"] else _stopped_or_unknown(state.get("Status"))
             elif isinstance(state, str):
-                # list form: "running", "exited", "created", ...; a created container never ran
-                running = None if state == "created" else state == "running"
+                # list form: "running", "exited", "paused", "created", ...
+                running = True if state == "running" else _stopped_or_unknown(state)
         return Resource(
             id=rid,
             kind="container" if kind == "container" else "network",

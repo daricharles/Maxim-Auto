@@ -661,3 +661,67 @@ The reaper journal confirms its own verdict (`cleanup_pass`, `reason: all_classe
 ### Revert (verified)
 
 The fixture process (by pid); all `cybersentinel-*` units and sockets (stopped; `list-units` empty); nft table `inet cybersentinel_egress` (0 tables); the `cs-tool-v1` profile (`aa-status` count 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`, `/etc/apparmor.d/cs-tool-v1`, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, the reaper, staging, broker and harvest state directories, `/run/cybersentinel*`, `/var/lib/systemd/credential.secret` (created this session by the key tool), `/tmp/i*`; images `cs-http-probe:b1`/`b2` and the pulled `gcc@sha256:5a07...` (BuildKit cache pruned, 552.4 MB). `daemon.json` is `{"live-restore": true}` again (daemon id unchanged, runtimes `runc` only, rootless Docker restarted; `docker run busybox true` works). `python3-pydantic` and its five dependencies were purged (0 remain). `br_netfilter` was never loaded; `bridge` was already loaded and `docker0` is present (`DOWN`, no containers). Remaining images: `python:3-slim`, `busybox`, `hello-world`. Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove; the Session I private key stays only in the local scratchpad.
+
+## Session J results (wp0s-lab, 2026-12-28, c0 `operator_attested_lab (unverified)`)
+
+Host: kernel 7.0.0-48-generic, rootless Docker 29.10.2 (daemon id `332529fe-6b39-412b-8b42-9b1ebbe41358`). Code at commit `ab67bba` (the witness fix of ADR-020 §22.19). Same scratch-only rules as Session I (scratch `accepted_classes: ["real"]` / `real_enabled: true`, fresh K1-K4, a fixture on `10.0.2.15`, `cs-http-probe` only, no external targets); installation `c4394d2e-143e-4021-94f5-ccdf0ac75b88`, ledger epoch `6e7457bd2f74b335c0674907078c407f`. In the repository `real` stayed denied (flags `False`, `accepted_classes` empty, `MockExecutionAdapter`, `nuclei.py`, `backend/migrations` untouched). The owner approved the reboot (step 5) in the session.
+
+**Verdict: the §22.19 fix works on the host. Steps 2, 4 and 5 passed. Step 3 passed for the cases it could reach (reaper-settled, `failed`, operator retry, restart recovery) but its "container still running" case was NOT demonstrated, because the only way I found to hold a container running exposed a defect (finding 1).**
+
+### Step 2: §22.15 attestation fetch (PASS)
+
+- Run `0dc4b73a-618a-4e07-83b5-04e3719e9123` (success, same egress shape as Session I): the supervisor's `attest` hook logged `AttestOutcome(state='verified', reasons=())`. The backend's `reaper_attestation_projections` row: `attestation_seq 2`, `attested_state verified`, `reason all_classes_clean`, `previous_state pending`, `projected_state verified`, four witnesses stored; `execution_cleanup_tasks.state = verified`.
+- `pending -> verified` as a poll sequence, observed after the reboot (run `4bd3fe88-ac89-472e-9f2c-33edf3073916`, a tool-reported `connect_failed` run because my fixture had not started): the forwarder refused for about 20 s after boot (hold-off), so the supervisor's taps read `state=pending reason='forwarder_unavailable'` nine times (seq 2-11) and then `state=verified reason='all_classes_clean'` (seq 13); cleanup task `verified`.
+- Fail-closed refusals against a live pending run (`44fcff1a-9c1e-40b8-969f-f3e079a0b0d9`, state `pending`; driver `F.py`, real reaper, real pin, real database). Each row left the cleanup task `pending`:
+
+| Case | Result |
+|---|---|
+| good pin, installation, epoch (non-final state) | `state=registered`, `attestation_wait_timeout` (one projection row) |
+| wrong K3 key | `attestation_rejected:signature_invalid`, no new row |
+| wrong installation id | `attestation_rejected:installation_mismatch`, no new row |
+| wrong ledger epoch | `attestation_rejected:epoch_mismatch`, no new row |
+| unknown execution id | `attestation_refused:unknown_execution`, no new row |
+| reaper socket absent | `attestation_source_unavailable`, no new row |
+| the same signed record projected twice | first `applied`, second `seq_not_increasing` |
+
+### Step 3: §22.16 restart reconciler (partial)
+
+Driver `R.py`: the production start-up path (`create_app` with the worker enabled, so `reconcile_interrupted_on_startup`, the heartbeat and the reconcile loop all run), after a hard crash of the first process (`os._exit(9)` after the container started).
+
+| Case | Observed |
+|---|---|
+| `1ca2418b-429a-4270-9c6b-7bc4901aa1f8`: backend dead, container exited; the reaper's 15 s lapse path settled it alone (`credentials_unwitnessed`, then `all_classes_clean`) | restart recovery: execution row `running -> failed`; reconciler: glance attestation `verified` (4 witnesses) projected, task `pending -> verified`; no backend write of its own |
+| `1f0f3f69-4284-4c73-91d0-0227df7c623d`: reaper cleanup failed (`forwarder_unavailable:retry_budget_exhausted`) | reconciler projected `failed` on every pass (`cleanup_failed`), never `verified`, history kept; after root `operator_retry` (`--apply`, operator `claude-spike`) the reaper cleaned it and the next reconcile projected `verified` |
+| `554497f8-8ef7-4635-8d7f-3c9ede23bf5a`: container paused, backend restarted 0.3 s after the crash | **defect, see finding 1** |
+
+Not demonstrated: the reconciler's own path (`scan_state=running` leaves everything unchanged; later `exited` makes the backend attest `credentials_revoked` and `execution_finished` itself, then wait for `verified`). It needs a container that is genuinely running while the restarted backend sees it.
+
+### Step 4: §22.18 checkpoint handshake (PASS)
+
+Driver `K.py`, rollout order as in the design: the reaper (new code, `hello` returns `data.checkpoint`) was already running.
+
+1. Scratch database at `20261224_0026`, table absent; backend **without** the `checkpoint` section: heartbeat healthy.
+2. `20261224_0027` applied on the scratch database (alembic `upgrade head`): table present, triggers `trg_reaper_checkpoints_forward_only` and `trg_reaper_checkpoints_no_delete`, 0 rows.
+3. Backend **with** the section, first use (trust on first use, logged `reaper_checkpoint_first_use`): healthy; row `(epoch 6e7457bd…, seq 56, head 3b2113caaee7475e…)`. The reaper ledger was copied at this position (reaper stopped briefly).
+4. A normal run advanced the ledger; a backend restart then stored `seq 63` (`f76a30573c7c9e7f…`), healthy; a second restart left it unchanged. A restart alone does not advance the position (`hello` appends no ledger event).
+5. Direct SQL: lowering `seq`, changing the head at the same `seq` and `DELETE` were each refused by the triggers (`A reaper ledger checkpoint only moves forward` / `Reaper ledger checkpoints cannot be deleted`); the row stayed unchanged.
+6. The old ledger copy (seq 56) was restored into the reaper and the reaper restarted (it opens: marker and chain match). A backend restart then sent its stored position (63): the reaper answered `rollback_suspected`; the heartbeat reported `healthy: False, reason rollback_suspected`, stayed that way on a second tick (sticky) and on a fresh backend start; the stored row was unchanged.
+
+### Step 5: reboot ordering (PASS, with one honest limit)
+
+Before: boot id `29279cac-eba8-4cd7-9be0-d2dbee0a89cd`; the tmpfiles file and the `user@999.service` drop-in installed; nothing enabled. After `systemctl reboot` (owner-approved): boot id `fcd3b5da-45c7-40ca-9f02-ec82e3c54d55`; `systemd-tmpfiles-setup.service` active at 5.48 s, `user@999.service` at 7.84 s (monotonic); `/run/cybersentinel-reaper` existed, `cybersentinel-reaper` 0700; inside the rootless daemon's mount namespace it was present (`-> .ro…/cybersentinel-reaper`) **without any manual daemon restart**; the daemon was up with runtime `cs-runc` from `daemon.json`; `cs-tool-v1` was `enforce` (loaded by `apparmor.service` at boot from `/etc/apparmor.d`, nothing loaded by hand); `docker0` was recreated by the rootful daemon. After starting the scratch services by hand, the first run's broker `prepare` returned `True` (run `4bd3fe88…`). Limit: the critical chain shows `user@999.service` already follows `sysinit.target` (which holds tmpfiles), so this run cannot show that the drop-in itself is what orders them; it shows that with the drop-in the order holds and the first `prepare` works.
+
+### Findings
+
+1. **`scan_state` reports a paused container as `exited` (defect).** The reaper's container list reports `State: "paused"`; `forwarder_port.py` maps every list-form state other than `running` to `running=False` (only `created` was fixed in `3401aae`), so `Reaper.scan_state` answered `exited` for a frozen container that was still alive (verified in run `554497f8…`: the reconciler's first pass read `exited`, requested the cleanup, and the reaper then failed to remove the paused container five times). An operator `docker pause` is the realistic cause. The safe mapping is `running` only for `running`, `False` only for `exited`/`dead`, and `None` (unknown) for `paused`, `restarting`, `removing`, `created` and anything unrecognised. **Fixed in the repository afterwards** (`forwarder_port.py`: only `exited`/`dead` read as stopped, a paused container that is alive still reads as running in the inspect form, everything else is unknown; parametrised tests for both forms); not yet re-run on a host, so the reconciler's running-container case is still undemonstrated.
+2. **A paused container cannot be cleaned.** The reaper's removal (`kill`, then delete) does not remove a paused container; the pass ended `failed:retry_budget_exhausted`, and root `operator_retry` after `docker unpause` settled it (runs `1f0f3f69…`, `554497f8…`).
+3. **The execution row's `cleanup_status` never follows the projection.** After `execution_cleanup_tasks.state = verified`, `assessment_executions.cleanup_status` still read `pending` (and `failed` after restart recovery). The verified projection updates only the cleanup task table. Whether the UI and the report read the task table or the row is a decision for the owner before `real` is enabled.
+4. The reaper's own lapse path (15 s without a backend heartbeat) settles a crashed run by itself; a restarted backend then only records the result. Starting the restarted backend quickly (about 0.3 s after the crash in `R.py`) did not prevent that when the cleanup had already been requested.
+5. A restarted backend's first heartbeat once logged `reaper_heartbeat_down: reaper_unreachable` about 10 s into start-up while the reaper was busy with another run's cleanup (it serves one request at a time); it recovered without help.
+6. The checkpoint row stores `reaper_boot_id = unreported` (the heartbeat does not pass the boot id); harmless, but the column is not informative yet.
+7. The forwarder refuses for about 20 s after a fresh start (hold-off); the attester's non-final polling waited it out (step 2).
+8. The `py` shim and the `tests` helper imports are needed by the host driver only (Session I finding 3).
+
+### Revert (verified)
+
+Containers (all removed; 0 remain); all `cybersentinel-*` units and sockets (`list-units` empty); the nft table (0); the `cs-tool-v1` profile (unloaded and `/etc/apparmor.d/cs-tool-v1` removed, count 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, `/etc/tmpfiles.d/cybersentinel-reaper-runtime.conf`, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, the reaper, staging, broker and harvest state directories, `/run/cybersentinel*`, `/var/lib/systemd/credential.secret`, `/tmp/i`, `/var/tmp/i-save`; images `cs-http-probe:b1`/`b2` and the pulled `gcc` builder (BuildKit cache pruned, 552.3 MB). `daemon.json` is `{"live-restore": true}` again (rootless Docker restarted, daemon id unchanged, runtimes `runc` only, `docker run busybox true` works). `python3-pydantic` and its five dependencies were purged (0 remain). `br_netfilter` was never loaded; `bridge` was already loaded; `docker0` is present (`DOWN`, no containers). Remaining images: `python:3-slim`, `busybox`, `hello-world`. Journal entries cannot be reverted. The host was rebooted once (owner-approved). `claude-spike`, its `authorized_keys` entry and `/etc/sudoers.d/claude-spike` are for the owner to remove; the Session I/J private key stays only in the local scratchpad.

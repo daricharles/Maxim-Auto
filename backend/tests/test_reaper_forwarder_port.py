@@ -150,6 +150,49 @@ def test_a_created_but_never_started_container_is_not_reported_as_stopped(s: Set
     assert running is not None and running.running is True
 
 
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("running", True),
+        ("exited", False),
+        ("dead", False),
+        ("paused", None),
+        ("restarting", None),
+        ("removing", None),
+        ("created", None),
+        ("something-new", None),
+        ("", None),
+    ],
+)
+def test_only_exited_or_dead_reads_as_stopped_in_the_list_form(
+    state: str, expected: bool | None
+) -> None:
+    doc = {"Id": CID, "Names": ["/c"], "Labels": {}, "State": state}
+    got = ForwarderDaemonPort._resource("container", doc)
+    assert got is not None and got.running is expected
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ({"Running": True, "Status": "running"}, True),
+        ({"Running": True, "Paused": True, "Status": "paused"}, True),  # alive, never a stop
+        ({"Running": False, "Status": "exited"}, False),
+        ({"Running": False, "Status": "dead"}, False),
+        ({"Running": False, "Status": "created"}, None),
+        ({"Running": False, "Status": "restarting"}, None),
+        ({"Running": False, "Status": "removing"}, None),
+        ({"Running": False}, None),  # no status: unknown, not stopped
+    ],
+)
+def test_only_exited_or_dead_reads_as_stopped_in_the_inspect_form(
+    state: dict[str, object], expected: bool | None
+) -> None:
+    doc = {"Id": CID, "Name": "/c", "Config": {"Labels": {}}, "State": state}
+    got = ForwarderDaemonPort._resource("container", doc)
+    assert got is not None and got.running is expected
+
+
 def test_a_created_container_is_still_removed_without_a_kill(s: Setup) -> None:
     doc = container_doc()
     doc["State"] = {"Running": False, "Status": "created"}
