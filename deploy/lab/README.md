@@ -1029,3 +1029,39 @@ The scratch driver does not create the `execution_cleanup_tasks` row that the su
 ### Revert (verified)
 
 Stub stopped by pid (0 processes, port 18765 closed); containers 0; all `cybersentinel-*` units (0); nft table (0); `cs-tool-v1` unloaded and `/etc/apparmor.d/cs-tool-v1` removed (`aa-status` 0); `/etc/systemd/system/cybersentinel-*`, `user@999.service.d`, the tmpfiles file, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, `/var/lib/cybersentinel-*`, `/run/cybersentinel*`, `/var/lib/systemd/credential.secret`, `/tmp/k`, `/tmp/i`, `/tmp/stub.py`, `/tmp/k-*.tgz` and `/var/tmp/k-daemon.json.orig` removed; `daemon.json` restored from the saved copy to `{"live-restore": true}` (daemon id unchanged, runtimes `io.containerd.runc.v2 runc`); images `cs-http-probe:b1/b2`, `cs-llm-client:n1` and the `gcc` builder removed and the build cache pruned (557 MB); the `python3-pydantic` packages purged (0 remain); remaining images `python busybox hello-world`; `docker run busybox true` ok; `br_netfilter` never loaded; `docker0` present (`DOWN`). Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry (the Session N throwaway key) and `/etc/sudoers.d/claude-spike` are for the owner to remove.
+
+## Session O results (wp0s-lab, 2026-12-29, code at `de1ee81`, c0 `operator_attested_lab (unverified)`)
+
+**Verdict: STOPPED, 1 of 7 cases attempted, none completed.** The production `POST /executions/{id}/real-launch` route was reached and recorded a real prelaunch decision, but two findings block the rest of the rehearsal on this host layout. No check was loosened to get past either. Nothing in the repository was changed in this session; the scratch driver (`O.py`, `V.py`) lives only in the scratchpad.
+
+Host: rebuilt from the repository as in Sessions M and N (vendor directory, `install.sh --apply`, fresh K1-K4, image `sha256:2861efae…f3dbf077` reproduced by two `--no-cache` builds, controls hash `20575b94…e3a4a`, ledger epoch `734d22bb4ab3acb0289783f87932d8c0`, all four services `active`). Rehearsal-only setting: the scratch reaper configuration carried `accepted_classes: ["real"]` (the shipped default stays empty).
+
+### What worked (through the production code)
+
+- A `real` `http-probe` `1.0.0` execution was created with the production services (engagement, URL target, authorization, checkpoint A, assessment, checkpoint B, `prepare_execution`), frozen to the rootless daemon. Owner-side facts (private targets, lab flag, permitted classes) were set by SQL on the scratch database, as the owner would. Checkpoint A denied a non-canonical URL (`POLICY_INPUT_INVALID`); `http://10.0.2.15:18080/` (trailing slash) was accepted (`policy_verified`, `SCOPE_MATCHED_OFFLINE`, `DESTINATION_PRIVATE_OPT_IN_PERMITTED`).
+- Reaper heartbeat healthy through the app object (`heartbeat healthy: True ok`).
+- The route, gateway and hand-off ran: claim, then the shared prelaunch recorded `provision_requested` and `provision_authorized`.
+
+### Finding 1: the backend cannot claim a `real` execution on this host layout
+
+`claim_real` asks the backend's own runtime for the daemon identity (`verify_daemon`). That runtime is `RootlessDockerCliRuntime` bound to `/run/user/<backend uid>/docker.sock`. The lab's rootless daemon belongs to `cybersentinel-runtime` (uid 999); the backend runs as `cybersentinel` (uid 995). Output of `V.py` run as the backend account:
+
+```
+backend uid: 995 endpoint socket: /run/user/995/docker.sock
+verify_daemon -> RuntimeUnavailableError: Rootless Docker daemon socket is not accessible.
+/run/user/995/docker.sock: No such file or directory; /run/user/999/docker.sock: Permission denied
+```
+
+Result in the route: `409 claim_refused` (the execution stays `queued`). The reviewed design says the backend has no daemon access in `real`, yet the claim step needs a daemon identity from it. Getting past it in the scratch driver required a stand-in runtime that returns the broker's configured daemon id; that is not the production behaviour and is recorded here only to show what lies beyond.
+
+### Finding 2: the in-process driver cannot be in `system_unix` mode, so readiness denies
+
+With the stand-in runtime the hand-off reached the pipeline and ended `failed` with `readiness:mode_not_system` (the prelaunch decision `provision_authorized` was recorded; cleanup task `verified`, nothing provisioned, 0 containers). The check is correct: the app was in `development_tcp`. `create_app` refuses `system_unix` without a systemd-passed socket, and `system_unix` also enforces the desktop control session. Running the real `python -m app.serve` under socket activation with a control-session handshake was not attempted.
+
+### Cases not run
+
+1 success, 2 failure, 3 refusal by the shipped reaper, 4 Emergency Stop confirmed by termination, 5 409 on per-run cancel, 6 mid-run withdrawal refusal, 7 HTTPS hostname with and without attestation: not run on the host. Host-free coverage is unchanged (`test_real_production_path.py`, `test_real_cancel_refusal.py`, `test_hostname_attestation.py`). The broker `start` verb was not reached.
+
+### Revert (verified)
+
+Fixture stopped (0 `http.server` processes); containers 0; `cybersentinel-*` units 0; nft table 0; `cs-tool-v1` unloaded (0); `/etc/cybersentinel`, `/opt/cybersentinel`, `/var/lib/cybersentinel-*`, `/run/cybersentinel*`, `/usr/local/sbin/cs-runc`, `/tmp/i`, `/tmp/k`, `/var/lib/systemd/credential.secret` gone; `daemon.json` restored to `{"live-restore": true}`; daemon id `332529fe-6b39-412b-8b42-9b1ebbe41358` unchanged; images `python busybox hello-world`; `busybox` runs; `python3-pydantic` purged (0); `docker0` present (state `DOWN`, no containers). One slip: my first revert attempt used `pkill -f` and killed its own SSH session before doing anything; I re-ran it with a process-count check instead.
