@@ -127,21 +127,17 @@ def test_the_engagement_must_still_permit_real_for_the_probe() -> None:
     assert CLASS_GATE not in reasons and reasons  # permission is separate from eligibility
 
 
-def test_a_probe_fence_passes_the_class_gate_but_the_domain_derivation_still_denies(
+def test_a_probe_fence_passes_the_class_gate_and_the_domain_derivation(
     env: Env,  # noqa: F811
 ) -> None:
-    """Finding (ADR-020 §33): once the class gate passes, ``evaluate_fence`` derives the final spec
-    from a simulation-shaped request (one ``scanner_container`` slot with ``timeout_seconds``) and
-    raises ``KeyError`` for a ``real`` request. ``assess_real_fence`` catches it and denies with
-    ``domain_evaluation_error`` (fail closed). That is an accident of shape, not a designed gate:
-    a real-aware derivation is a separate, deliberate change and is not made here."""
+    """ADR-020 §34 replaced the §33 finding: the domain derivation no longer raises for a `real`
+    request shape, so the fence's domain layer allows it. Every other layer still decides."""
     report = assess_real_fence(
         fence_facts(env, {"tool_id": "http-probe", "tool_version": "1.0.0"}), readiness=READY
     )
-    assert CLASS_GATE not in report.domain  # the class gate is passed
-    assert report.domain == ("domain_evaluation_error",)
-    assert report.real == () and report.readiness == ()  # the real-specific layers all passed
-    assert not report.allowed and report.spec is None
+    assert CLASS_GATE not in report.domain
+    assert "domain_evaluation_error" not in report.domain  # the catch-all is not reached
+    assert report.domain == () and report.real == () and report.readiness == ()
 
 
 def test_the_same_fence_for_another_adapter_is_denied_only_by_the_class_gate(env: Env) -> None:  # noqa: F811

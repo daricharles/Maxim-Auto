@@ -7,10 +7,10 @@ launch (receipt verification, entry evidence, spec derivation) and reports every
 together. A spec is attached only when *every* layer allows, so a denied report can never
 be used to build a launch record.
 
-The domain evaluator's own spec derivation is simulation-shaped; it is never reached for
-``real`` while the guard holds, and a failure inside it denies. When the controls are
-eventually satisfied the domain fence must delegate real derivation to
-``derive_real_final_spec`` before ``real`` can be permitted.
+The domain evaluator derives only the timeout and the deadline for ``real`` (ADR-020 §34): it
+validates the recorded slots by kind and uses the same remaining-time formula as
+``derive_real_final_spec``, which alone builds the real spec from the receipt, the entry evidence
+and the host class. A failure inside the domain evaluation still denies (last-resort default).
 """
 
 from __future__ import annotations

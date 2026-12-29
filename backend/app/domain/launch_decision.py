@@ -89,6 +89,22 @@ R_REQUEST_ARTIFACT = "stored_request_differs_from_prelaunch"
 R_SNAPSHOT_INVALID = "policy_snapshot_no_longer_valid"
 R_RECEIPT_UNEXPECTED = "provision_receipt_not_allowed_for_simulation"
 R_SPEC_WIDENS = "final_spec_widens_request"
+# ADR-020 §34: shape reasons for a `real` request's recorded slots (named, never a KeyError).
+R_REAL_SLOTS_MALFORMED = "real_slots_malformed"
+R_REAL_SLOT_KIND_UNKNOWN = "real_slot_kind_unknown"
+R_REAL_SIDECAR_UNSUPPORTED = "real_sidecar_unsupported"
+R_REAL_CONTAINER_MISSING = "real_container_slot_missing"
+R_REAL_CONTAINER_AMBIGUOUS = "real_container_slot_ambiguous"
+R_REAL_SLOT_PRIVILEGED = "real_slot_privileged"
+R_REAL_SLOT_CAPABILITIES = "real_slot_capabilities"
+R_REAL_SLOT_ROOTFS_WRITABLE = "real_slot_rootfs_writable"
+R_REAL_SLOT_MOUNT_INVALID = "real_slot_mount_invalid"
+
+# The slot kinds the real builder can emit, and the only mounts a real container may declare.
+REAL_SLOT_KINDS = frozenset(
+    {"network", "runtime_dir", "runtime_dir_entry", "output_staging", "scanner_container"}
+)
+REAL_MOUNT_MODES: Mapping[str, str] = {"runtime": "ro", "output": "rw"}
 
 
 def _missing(name: str) -> str:
@@ -501,6 +517,57 @@ def container_name_for(execution_id: str) -> str:
     return f"cs-exec-{execution_id}"
 
 
+def real_slot_shape_reasons(slots: object) -> tuple[str, ...]:
+    """Named reasons why the recorded slots of a `real` request are not a shape the builder emits.
+
+    Pure and total: it selects the container by kind (never by position), never raises on a
+    malformed value and returns no reason only for exactly one clean `scanner_container`
+    (ADR-020 §34). It judges the container's own fields; the network, entries, receipt and host
+    stay with the broker and the real fence layers.
+    """
+    if not isinstance(slots, (tuple, list)) or not slots:
+        return (R_REAL_SLOTS_MALFORMED,)
+    if not all(isinstance(slot, Mapping) and isinstance(slot.get("kind"), str) for slot in slots):
+        return (R_REAL_SLOTS_MALFORMED,)
+    kinds = [str(slot["kind"]) for slot in slots]
+    reasons: list[str] = []
+    if "sidecar_container" in kinds:
+        reasons.append(R_REAL_SIDECAR_UNSUPPORTED)
+    if any(k not in REAL_SLOT_KINDS and k != "sidecar_container" for k in kinds):
+        reasons.append(R_REAL_SLOT_KIND_UNKNOWN)
+    containers = [slot for slot in slots if slot["kind"] == "scanner_container"]
+    if not containers:
+        reasons.append(R_REAL_CONTAINER_MISSING)
+    elif len(containers) > 1:
+        reasons.append(R_REAL_CONTAINER_AMBIGUOUS)
+    else:
+        container = containers[0]
+        if container.get("privileged") is not False:
+            reasons.append(R_REAL_SLOT_PRIVILEGED)
+        cap_add = container.get("cap_add")
+        if not isinstance(cap_add, (tuple, list)) or cap_add:
+            reasons.append(R_REAL_SLOT_CAPABILITIES)
+        if container.get("read_only_root") is not True:
+            reasons.append(R_REAL_SLOT_ROOTFS_WRITABLE)
+        mounts = container.get("mounts")
+        if not isinstance(mounts, (tuple, list)):
+            reasons.append(R_REAL_SLOT_MOUNT_INVALID)
+        else:
+            seen: list[object] = []
+            for mount in mounts:
+                handle = mount.get("handle") if isinstance(mount, Mapping) else None
+                mode = mount.get("mode") if isinstance(mount, Mapping) else None
+                if (
+                    not isinstance(handle, str)
+                    or REAL_MOUNT_MODES.get(handle) != mode
+                    or handle in seen
+                ):
+                    reasons.append(R_REAL_SLOT_MOUNT_INVALID)
+                    break
+                seen.append(handle)
+    return tuple(dict.fromkeys(reasons))
+
+
 def evaluate_fence(facts: FenceFacts) -> FenceEvaluation:
     """Repeat live authorization in full and compute the narrowed, non-widening facts."""
     stage = LaunchStage.FENCE
@@ -636,6 +703,39 @@ def evaluate_fence(facts: FenceFacts) -> FenceEvaluation:
 
     if reasons:
         return denied()
+
+    if request.execution_class is ExecutionClass.REAL:
+        # ADR-020 §34: a real request records the broker's slots and no per-slot timeout, so the
+        # simulation derivation below does not apply. Validate the shape by kind, then derive the
+        # timeout from the remaining time exactly as `derive_real_final_spec` does.
+        reasons.extend(real_slot_shape_reasons(request.resource_requirements))
+        if reasons:
+            return denied()
+        real_timeout = max(1, remaining // 1_000_000_000)
+        return FenceEvaluation(
+            LaunchEvaluation(stage, LaunchOutcome.LAUNCH_PERMITTED, ()),
+            authority_valid_until_boot_ns=narrowed_authority,
+            permitted_classes=narrowed_classes,
+            effective_deadline_boot_ns=effective,
+            container_timeout_seconds=real_timeout,
+            final_spec=FinalLaunchSpec(
+                request_hash=request.request_hash,
+                envelope_hash=request.envelope_hash,
+                execution_id=request.execution_id,
+                execution_class=request.execution_class,
+                adapter_id=request.adapter_id,
+                adapter_version=request.adapter_version,
+                network_mode=request.network_mode,
+                runtime_kind=request.runtime_kind,
+                daemon_id=request.daemon_id,
+                boot_id=request.boot_id,
+                container_name=container_name_for(request.execution_id),
+                mounts=(),
+                entries=(),
+                timeout_seconds=real_timeout,
+                effective_deadline_boot_ns=effective,
+            ),
+        )
 
     # Derive the final specification from the request and check it adds nothing.
     request_slot_timeout = int(request.resource_requirements[0]["timeout_seconds"])
