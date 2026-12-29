@@ -33,6 +33,7 @@ from app.db.models.execution import AssessmentExecutionModel
 from app.db.models.tool_profile import ToolProfileModel
 from app.db.session import DatabaseManager
 from app.domain.audit import AuditOutcome
+from app.domain.execution_classification import ExecutionClass
 from app.domain.executions import TERMINAL_EXECUTION_STATUSES, ExecutionStatus
 from app.domain.runtime import CleanupOutcome
 from app.domain.tools import ACTIVE_IMPORT_STATUSES, ToolReadinessStatus
@@ -46,7 +47,7 @@ from app.services.engagement_policy.checkpoint_service import PolicyCheckpointSe
 from app.services.execution_service import ExecutionService
 from app.services.launch_permit import process_permit_authority
 from app.services.llm_manager.tool_broker import ToolLLMBroker
-from app.services.real_launch.stop_port import RealStop
+from app.services.real_launch.stop_port import RealPaths, RealStop
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.run_service import AssessmentRunService
 from app.services.tool_library_service import ToolImportCoordinator
@@ -117,9 +118,11 @@ class ControlPlane:
         authority: AuthorityClock | None = None,
         now_fn: Callable[[], datetime] | None = None,
         real_stop: RealStop | None = None,
+        real_paths: RealPaths | None = None,
     ) -> None:
         self._db = db_manager
         self._real_stop = real_stop  # the reaper's latch, when a real launch path is configured
+        self._real_paths = real_paths  # egress and model access of real runs (ADR-020 §35)
         self.registry = registry
         self.coordinator = coordinator
         self._broker = broker
@@ -345,6 +348,18 @@ class ControlPlane:
             )
             return [(str(row[0]), str(row[1]), row[2]) for row in rows]
 
+    async def _real_execution_ids(self) -> list[str]:
+        async with self._db.session_factory() as session:
+            rows = await session.scalars(
+                select(AssessmentExecutionModel.id).where(
+                    AssessmentExecutionModel.execution_class == ExecutionClass.REAL.value,
+                    AssessmentExecutionModel.status.in_(
+                        [ExecutionStatus.PREPARING.value, ExecutionStatus.RUNNING.value]
+                    ),
+                )
+            )
+            return [str(row) for row in rows]
+
     async def _cancel_all_work(self, reason: str) -> None:
         async with self._db.session_factory() as session:
             await self._begin(session)
@@ -383,6 +398,11 @@ class ControlPlane:
         self._block(True)
         # ADR-020 6.7: every launch permit issued before the stop becomes unusable at once.
         process_permit_authority().revoke_all()
+        if self._real_paths is not None:
+            # Network and model access of every in-flight real run ends first: nothing may reach
+            # out while the reaper is still killing the containers (ADR-020 §35).
+            for execution_id in await self._real_execution_ids():
+                await self._real_paths.revoke(execution_id)
         if self._real_stop is not None:
             # The reaper kills and removes what it knows; it does not wait for local cancellation.
             # A refusal or an unreachable reaper never stops the backend's own stop: `status`

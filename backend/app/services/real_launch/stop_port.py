@@ -13,6 +13,7 @@ that failed *before* this stop come back as ``older_failed`` and need ``operator
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,6 +21,8 @@ from typing import Protocol
 
 from app.services.real_launch.clients import ClientUnavailable
 from app.services.real_launch.reaper_client import ReaperReply
+
+log = logging.getLogger(__name__)
 
 _STATES = frozenset({"stopping", "stopped", "stop_unconfirmed", "stop_failed"})
 
@@ -119,3 +122,29 @@ class ReaperStopPort:
         except (ClientUnavailable, OSError):
             return False
         return reply.ok
+
+
+class RealPaths(Protocol):
+    async def revoke(self, execution_id: str) -> None:
+        """End one run's network and model access. Idempotent; never raises."""
+        ...
+
+
+class _Teardown(Protocol):
+    async def teardown(self, execution_id: str) -> None: ...
+
+
+class RealPathRevoker:
+    """Emergency Stop's first act on a real run (ADR-020 §35): end its egress proxy and its model
+    server and lease, *before* the reaper latch kills the containers. Grants and starts nothing;
+    each teardown is the pipeline's own idempotent one."""
+
+    def __init__(self, egress: _Teardown | None, llm: _Teardown | None) -> None:
+        self._paths = tuple(p for p in (egress, llm) if p is not None)
+
+    async def revoke(self, execution_id: str) -> None:
+        for path in self._paths:
+            try:  # one path failing must not leave the other up
+                await path.teardown(execution_id)
+            except Exception:
+                log.exception("real_path_revoke_error")

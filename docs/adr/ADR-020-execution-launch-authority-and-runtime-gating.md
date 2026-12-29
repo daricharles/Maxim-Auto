@@ -2008,3 +2008,68 @@ Closes the §27 open decision and makes a real run's state and denial reasons vi
 **Not verified.** Whether the database triggers and the fence recorder accept a stored `real` fence decision of this shape has not been exercised against a database in this change; that belongs with the wiring of the production `launch` path.
 
 **Not changed.** All 23 flags `True`, shipped `accepted_classes` empty, `ELIGIBLE_EXECUTION_CLASSES` `{simulation}`, `backend/migrations`, `nuclei.py`, `MockExecutionAdapter`.
+
+## 35. Amendment 2026-12-29 (Item 6): the production `launch` path, verified; Emergency Stop revokes the run's network and model access first
+
+Written before the code. No flag, no `accepted_classes`, no migration changes.
+
+### 35.1 What is wired today (found, not built)
+
+`POST /executions/{id}/real-launch` -> `RealLaunchGateway.launch` (configured, reaper heartbeat, queued `real` row)
+-> `RealLaunchHandoff.precheck` (rootless runtime, planner, supervisor) -> `.run`:
+`claim_real` (explicit; the worker's default claim stays `{simulation}`) -> `authorize_launch` (shared prelaunch,
+authority deadline, recorded prelaunch decision) -> `FencedLaunchService.launch` (`RealLaunchPipeline`: prelaunch,
+egress and LLM reservation, provision, entries, readiness, fence, record, activation, start) -> `mark_real_started`
+(database refuses RUNNING without a permitted fence decision) -> `HarvestingSupervisor` -> `finish` (teardown of the
+egress and LLM paths, harvest, credentials-revoked attestation, cleanup request) -> `attest`.
+`install_http_probe` sets planner and supervisor only when the configuration has an `http_probe` section.
+
+### 35.2 Gaps found
+
+1. **Emergency Stop did not revoke the run's egress proxy or LLM lease before the reaper latch.** The reaper kills
+   the containers, but the proxy and the model socket stayed up until the supervisor next polled and saw `exited`
+   (and the LLM lease was revoked by `cancel_active` only after the latch). AGENTS.md: stop must revoke network access.
+2. The persistence of a `real` fence decision of the §34 shape was not exercised against a database.
+3. The cleanup task row is created at claim time (`claim_next_queued`), so a supervised run always has one for
+   `attest`; the Session N driver skipped the claim, which is why it saw `no_cleanup_task`. This was not asserted.
+4. Engagement withdrawal of `real` mid-run, HTTPS attestation read at the hand-off, and the end-to-end refusal by the
+   shipped reaper had no host-free test; `gateway.py` still described the pre-§29 world.
+
+### 35.3 Design
+
+* `ControlPlane` takes an optional `real_paths` port (`revoke(execution_id)`, idempotent, never raises).
+  `emergency_stop` calls it for every PREPARING or RUNNING execution of class `real` after the latch and permit
+  revocation and **before** `request_stop`; the port tears down the egress proxy, then the LLM server and lease.
+  `main.py` builds it from the configured `FencedLaunchService` (none without a real-launch configuration, so the
+  stop is unchanged there). The port grants nothing and cannot start anything.
+* Everything else is verification: tests only, no behaviour change.
+* Persistence: the three launch triggers compare the fence row with the prelaunch row and the final-spec artifact;
+  none inspects the slot shape. A probe-shaped `real` decision needs no migration (tested, not assumed).
+
+### 35.4 Still denied after this item
+
+The shipped reaper accepts no class (`class_not_accepted`), so a queued `real` probe run is refused at the reaper,
+its objects are torn down and the execution ends `failed` (cleanup recorded as not needed). Also still denying on
+their own: entry evidence, the engagement lab flag, host class, the provision receipt and readiness. Populating
+`accepted_classes` is Item 8 and needs the owner's explicit approval.
+
+### 35.5 Verified against a throw-away database (no migration needed)
+
+* A `real` fence decision with the probe pair (`http-probe`/`1.0.0`) and `internal_only` is accepted by the
+  append-only, `fence_not_wider`, final-spec-binding and RUNNING-binding triggers and by `SqlFenceRecorder`. The
+  triggers compare the fence row with the prelaunch row and the execution row (`tool_id = adapter_id`,
+  `network_mode`, `runtime_kind`, `daemon_id`, `run_id`); none inspects slot shape, so §34's shape needs no schema change.
+* The cleanup task row is created at claim time (`pending`); a failure before anything was provisioned records it
+  `verified` (nothing to clean), a failure after provisioning leaves it `pending` for the reaper's signed attestation.
+* Withdrawing `real` from an engagement is refused (`engagement_has_active_run`) while a `real` run is preparing or
+  running; after the run it takes effect at the next prelaunch and fence.
+* End to end with the shipped reaper (`accepted_classes` empty): the intent is refused `class_not_accepted`, the egress
+  and LLM paths are torn down, the reaper creates nothing, nothing is recorded or started, and the execution is
+  `failed` (not stuck) with cleanup `verified`.
+* Tests: `backend/tests/test_real_production_path.py`. Emergency Stop's 409 on a per-run cancel remains covered by
+  `test_real_cancel_refusal.py`. The scratch rehearsal driver is not imported by any product module or test (AST check).
+
+### 35.6 Not verified here
+
+The `RealPathRevoker` order is tested with fakes; that the live proxy and model socket actually stop on a host is for
+Session O. The attestation-states tests exercise the hand-off's database read and the pure evaluator, not a live HTTPS run.

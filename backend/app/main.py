@@ -43,7 +43,7 @@ from app.services.real_launch.heartbeat import GenerationSource, ReaperHeartbeat
 from app.services.real_launch.llm_broker import build_llm_lifecycle
 from app.services.real_launch.probe_install import install_http_probe
 from app.services.real_launch.reconcile import RealRunReconciler
-from app.services.real_launch.stop_port import ReaperStopPort
+from app.services.real_launch.stop_port import RealPathRevoker, ReaperStopPort
 from app.services.repository_analyzer.workspace import RepositoryWorkspaceManager
 from app.services.runtime_factory import ContainerRuntimeFactory
 from app.services.tool_library_service import ToolImportCoordinator
@@ -146,6 +146,9 @@ def create_app(
             None
             if real_service is None
             else ReaperStopPort(real_service.reaper, generation=generation)
+        ),
+        real_paths=(
+            None if real_service is None else RealPathRevoker(real_service.egress, real_service.llm)
         ),
         db_manager=resolved_db_manager,
         registry=WorkRegistry(),

@@ -13,10 +13,10 @@ Everything this gateway can refuse *before* touching state it refuses, with a st
 * no run supervisor -> ``real_supervisor_missing`` (nothing is provisioned that nobody watches).
 
 Only then does ``RealLaunchHandoff.run`` claim the execution. From there every denial is recorded
-and the execution ends ``failed``: while any ``REAL_REQUIRED_CONTROLS`` flag is ``False`` the
-recorded prelaunch decision denies ``real`` (``real_not_supported``, ``controls_unmet``) before any
-peer is contacted. Scope, authorization and the controls are never decided here, and
-``accepted_classes`` stays empty in the reaper.
+and the execution ends ``failed`` with the reasons. The prelaunch decision, the class gate (``real``
+only for the probe adapter pair), the fence and the reaper (``accepted_classes``, empty in the
+shipped build: ``class_not_accepted``) each deny on their own, with everything provisioned torn
+down. Scope, authorization and the controls are never decided here.
 """
 
 from __future__ import annotations
