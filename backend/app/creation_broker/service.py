@@ -7,8 +7,10 @@ object:
     {"verb": "prepare", "record": <SignedRecord>, "request": "<ProvisionRequest JSON>"}
     {"verb": "start",   "record": <SignedRecord>, "final_spec": "<FinalLaunchSpec JSON>"}
     {"verb": "hello"}
+    {"verb": "daemon_identity", "nonce": "<64 hex>"}
 
-and the reply is ``{"status", "reason", "receipt", "started", "hello"}``. Timeouts bound reading,
+and the reply is ``{"status", "reason", "receipt", "started", "hello", "identity"}``.
+Timeouts bound reading,
 not the broker's own work. Any unexpected error refuses; nothing is retried by the server.
 """
 
@@ -73,6 +75,7 @@ def encode_reply(reply: Reply) -> bytes:
             "receipt": reply.receipt.model_dump() if reply.receipt else None,
             "started": list(reply.started) if reply.started is not None else None,
             "hello": dict(reply.hello) if reply.hello is not None else None,
+            "identity": reply.identity.model_dump() if reply.identity else None,
         },
         separators=(",", ":"),
     ).encode("ascii")
@@ -84,6 +87,13 @@ def decode_request(body: bytes) -> tuple[str, SignedRecord | None, str] | None:
         doc: Any = json.loads(body)
         if isinstance(doc, dict) and doc == {"verb": "hello"}:
             return "hello", None, ""
+        if (
+            isinstance(doc, dict)
+            and set(doc) == {"verb", "nonce"}
+            and doc["verb"] == "daemon_identity"
+            and isinstance(doc["nonce"], str)
+        ):
+            return "daemon_identity", None, doc["nonce"]
         verb = doc["verb"]
         if (
             not isinstance(doc, dict)
@@ -137,6 +147,8 @@ class BrokerServer:
                 reply = Reply("refused", "bad_request")
             elif parsed[0] == "hello":
                 reply = self._broker.hello(uid)
+            elif parsed[0] == "daemon_identity":
+                reply = self._broker.daemon_identity(parsed[2], uid)
             elif parsed[1] is None:
                 reply = Reply("refused", "bad_request")
             elif parsed[0] == "prepare":

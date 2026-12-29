@@ -131,7 +131,7 @@ def test_the_broker_reply_codec_carries_hello() -> None:
     raw = encode_reply(Reply("ok", None, hello={"boot_id": "b"}))
     assert json.loads(raw[4:]) == {
         "status": "ok", "reason": None, "receipt": None, "started": None,
-        "hello": {"boot_id": "b"},
+        "hello": {"boot_id": "b"}, "identity": None,
     }  # fmt: skip
 
 
@@ -227,6 +227,7 @@ def _client(reply: dict[str, Any] | Exception) -> BrokerBackendClient:
 def _ok(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "status": "ok", "reason": None, "receipt": None, "started": None, "hello": None,
+        "identity": None,
     }  # fmt: skip
     base.update(over)
     return base

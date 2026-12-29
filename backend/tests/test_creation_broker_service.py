@@ -750,7 +750,7 @@ def test_reply_and_request_codecs_round_trip() -> None:
 
     raw = encode_reply(Reply("refused", "why"))
     assert json.loads(raw[4:]) == {"status": "refused", "reason": "why", "receipt": None,
-                                   "started": None, "hello": None}  # fmt: skip
+                                   "started": None, "hello": None, "identity": None}  # fmt: skip
     assert decode_request(b"{}") is None
 
 

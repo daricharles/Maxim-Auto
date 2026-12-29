@@ -2073,3 +2073,71 @@ their own: entry evidence, the engagement lab flag, host class, the provision re
 
 The `RealPathRevoker` order is tested with fakes; that the live proxy and model socket actually stop on a host is for
 Session O. The attestation-states tests exercise the hand-off's database read and the pure evaluator, not a live HTTPS run.
+
+## 36. Amendment 2026-12-29 (Item 8): the backend learns the rootless daemon identity from the broker, signed
+
+Written before the code. No flag, `accepted_classes`, migration or class gate changes.
+
+### 36.1 The gap (Session O, finding 1)
+
+`claim_real` reaches `LocalExecutionWorker._claimable_daemon`, which calls `verify_daemon()` on the backend's own
+`RootlessDockerCliRuntime`, bound to `/run/user/<backend uid>/docker.sock`. On the lab the rootless daemon belongs to
+`cybersentinel-runtime` (uid 999) and the backend is uid 995: the call fails (`Rootless Docker daemon socket is not
+accessible`), the claim returns nothing and the route answers `409 claim_refused`. Creation has the same dependency:
+`ContainerRuntimeFactory.binding()` freezes `daemon_id` from the same socket (`None` when unreadable), so a `real` row
+is frozen to no daemon at all. The backend must not be given the daemon socket (it is the owner's; AGENTS.md).
+
+### 36.2 Who already knows it
+
+The creation broker (uid 994) talks to that daemon, pins `daemon_id` in its configuration, reads `/info` live, and
+already answers the backend on a socket only the backend account may open (mode 0600, `SO_PEERCRED` checked) with an
+unsigned `hello` that carries `daemon_id`. The backend already holds the broker's pinned signing key (K2) and verifies
+receipts with it.
+
+### 36.3 Design (smallest change on the existing channel)
+
+* A new broker verb `{"verb": "daemon_identity", "nonce": <64 hex>}` answers with a **signed record**
+  `DaemonIdentityRecord` (`kind` `daemon_identity`, domain-separated by the existing signing scheme, so it cannot be
+  replayed as a receipt or any other record): `installation_id`, `deployment_fingerprint`, `daemon_id` (read from the
+  daemon now, and refused unless it equals the broker's pinned id), `runtime_kind` (`rootless` only), `boot_id`,
+  `nonce`, `issued_at`, `expires_at` (at most 10 s later). The reply shape gains one key, `identity`.
+* The backend (`BrokerBackendClient.daemon_identity`) draws a fresh random nonce per call and accepts the record only if
+  the signature verifies against the pinned K2, the nonce is its own, the lifetime is at most 10 s and a fresh `hello`
+  reading (the broker's clock, as for receipts) falls inside it with the same `boot_id`. `PinnedDaemonIdentity` then
+  requires `runtime_kind == rootless`, the configured deployment fingerprint and the configured `daemon_id`. Anything
+  else, including an unreachable broker, raises `RuntimeUnavailableError`.
+* `claim_real` uses it and nothing else: the worker takes an optional `real_daemon_identity`. For a claim that names
+  only the `real` class the identity comes from it; without one configured the claim refuses (the execution stays
+  `queued`). There is no fallback to the backend's own socket for `real`. A simulation claim is unchanged.
+* `ContainerRuntimeFactory.binding()` takes an optional `rootless_identity`. When it is configured, a rootless binding
+  is frozen to the verified identity and the backend's own socket is not consulted; a failure freezes `None`, as before.
+  Rootful and unconfigured paths are unchanged.
+* `main.py` wires it only when a real-launch configuration exists (the service exposes `daemon_identity`).
+
+### 36.4 Why it widens nothing
+
+The record states a fact and grants nothing: no scope, authorization, class or flag reads it. A wrong, stale, replayed
+or foreign identity can only cause a refusal, because the claim still pins `daemon_id` into the row (a row frozen to
+another daemon is not claimable) and `prepare` re-verifies the receipt's `daemon_id` against a fresh broker reading.
+The channel exposes no daemon API, container data or secret. A compromised broker could sign a false identity, the
+same residual as for receipts (R-5/R-6); it cannot be used to reach the daemon, which the backend never touches.
+
+### 36.5 Still blocking `real` after this item
+
+Session O finding 2 (`system_unix` mode and the desktop control session for a real `python -m app.serve` run), the
+shipped reaper's empty `accepted_classes`, and the other fence layers (entry evidence, lab flag, host class, receipt,
+readiness). The next host session must run the production process under socket activation with the control session.
+
+### 36.6 Implemented and verified (host-free)
+
+`DaemonIdentityRecord` and `CreationBroker.daemon_identity` (broker), the `daemon_identity` verb and the `identity` reply
+key (service and client codecs), `BrokerBackendClient.daemon_identity`, `PinnedDaemonIdentity`, the worker's
+`real_daemon_identity` (used only by a claim that names the `real` class) and `ContainerRuntimeFactory(rootless_identity=)`.
+`main.py` passes the same verified source to both when a real-launch configuration exists. No configuration field, no
+migration, no new socket. Tests (`test_real_daemon_identity.py`): valid record; each broker refusal (peer, nonce, daemon
+mismatch, daemon down, no fingerprint); wrong key, replayed record, wrong nonce, extra reply fields, overlong lifetime,
+stale clock, other boot; pinned id and fingerprint; fresh nonce per call; a real claim never asks the backend's own
+runtime and refuses without a source or with an unverifiable one (the row stays `queued`); a row frozen to another
+daemon is not claimed; the simulation claim and the rootful and unconfigured bindings are unchanged.
+
+Not verified here: a live broker answering a live backend on `wp0s-lab` (the next host session).

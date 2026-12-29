@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from app.domain.runtime import RuntimeBinding, RuntimeKind
 from app.services.docker_endpoint import (
     DockerEndpoint,
@@ -27,8 +29,12 @@ class ContainerRuntimeFactory:
         selected: RuntimeKind,
         *,
         endpoints: dict[RuntimeKind, DockerEndpoint] | None = None,
+        rootless_identity: Callable[[], Awaitable[str]] | None = None,
     ) -> None:
         self._selected = selected
+        # ADR-020 §36: the broker-verified identity of the rootless daemon. When set, a rootless
+        # binding never consults the backend's own socket.
+        self._rootless_identity = rootless_identity
         self._endpoints = endpoints or {
             RuntimeKind.ROOTFUL: rootful_endpoint(),
             RuntimeKind.ROOTLESS: rootless_endpoint(),
@@ -62,7 +68,10 @@ class ContainerRuntimeFactory:
     async def binding(self) -> RuntimeBinding:
         """What a new execution is frozen to; `daemon_id` is None if it cannot be read."""
         try:
-            daemon_id: str | None = await self.endpoint().verify()
+            if self._selected is RuntimeKind.ROOTLESS and self._rootless_identity is not None:
+                daemon_id: str | None = await self._rootless_identity()
+            else:
+                daemon_id = await self.endpoint().verify()
         except RuntimeUnavailableError:
             daemon_id = None
         return RuntimeBinding(self._selected, daemon_id)

@@ -52,6 +52,7 @@ from app.services.real_launch.builder import EGRESS_AUTH, LLM_AUTH, RealRequestB
 from app.services.real_launch.checkpoint_store import SqlCheckpointStore
 from app.services.real_launch.content_source import ContentUnavailable, FileContentSource
 from app.services.real_launch.coordinator import RealLaunchCoordinator
+from app.services.real_launch.daemon_identity import PinnedDaemonIdentity
 from app.services.real_launch.egress import EgressLifecycle, db_allow_private
 from app.services.real_launch.entry_evidence import ReaperEntryEvidence
 from app.services.real_launch.entry_provisioner import RuntimeEntryProvisioner
@@ -294,10 +295,11 @@ class FencedLaunchService:
         attester: CleanupAttester | None = None,
         checkpoints: SqlCheckpointStore | None = None,
         attestations: AttestationReader | None = None,
+        daemon_identity: PinnedDaemonIdentity | None = None,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._egress, self._attester, self._checkpoints = egress, attester, checkpoints
-        self._llm = llm
+        self._llm, self._daemon_identity = llm, daemon_identity
         self._attestations, self._wall = attestations, wall
         self._c, self._runtime, self._signer = coordinator, runtime, signer
         self._receipts, self._evidence, self._recorder = receipt_verifier, evidence, recorder
@@ -307,6 +309,10 @@ class FencedLaunchService:
     @property
     def reaper(self) -> ReaperBackendClient:
         return self._reaper
+
+    @property
+    def daemon_identity(self) -> PinnedDaemonIdentity | None:
+        return self._daemon_identity
 
     @property
     def egress(self) -> EgressLifecycle | None:
@@ -498,6 +504,11 @@ def build_real_launch_service(
         egress=egress,
         llm=llm,
         attestations=lambda eid, ip: _read_attestation(session_factory, eid, ip),
+        daemon_identity=PinnedDaemonIdentity(
+            broker,
+            expected_daemon_id=cfg.daemon_id,
+            expected_fingerprint=cfg.deployment_fingerprint,
+        ),
         attester=attester,
         checkpoints=checkpoints,
         recorder=SqlFenceRecorder(session_factory),

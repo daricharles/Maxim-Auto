@@ -211,6 +211,27 @@ class ProvisionReceipt(_Closed):
         return self.digest()
 
 
+IDENTITY_TTL_MS = 10_000
+
+
+class DaemonIdentityRecord(_Closed):
+    """What the broker observed of its rootless daemon, for the backend's claim (ADR-020 §36).
+
+    A statement of fact: it grants nothing and is bound to one fresh nonce and a short lifetime.
+    """
+
+    version: Literal[1] = RECORD_VERSION
+    kind: Literal["daemon_identity"] = "daemon_identity"
+    installation_id: str = Field(min_length=1, max_length=128)
+    deployment_fingerprint: str = Field(pattern=HEX64.pattern)
+    daemon_id: str = Field(min_length=1, max_length=128)
+    runtime_kind: Literal["rootless"]
+    boot_id: str = Field(max_length=64)
+    nonce: str = Field(pattern=HEX64.pattern)
+    issued_at: int = Field(ge=0)
+    expires_at: int = Field(ge=0)
+
+
 def expected_config_digest(slot: ContainerSlot) -> str:
     """Digest of the security-relevant configuration a container must realize.
 

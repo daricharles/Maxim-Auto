@@ -157,7 +157,16 @@ def create_app(
         session_required=resolved_settings.session_enforced,
         session_ttl_seconds=resolved_settings.session_ttl_seconds,
     )
-    runtime_factory = ContainerRuntimeFactory(resolved_settings.container_runtime)
+    # ADR-020 §36: with a real-launch configuration the rootless daemon identity comes from the
+    # broker (signed), never from the backend's own socket.
+    real_identity = (
+        None
+        if real_service is None or real_service.daemon_identity is None
+        else real_service.daemon_identity.verify
+    )
+    runtime_factory = ContainerRuntimeFactory(
+        resolved_settings.container_runtime, rootless_identity=real_identity
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -206,6 +215,7 @@ def create_app(
                 broker=tool_llm_broker,
                 work_dir=resolved_settings.work_dir,
                 claim_gate=control.claim_allowed,
+                real_daemon_identity=real_identity,
                 authority=control.authority,
             )
             control_task = asyncio.create_task(

@@ -52,7 +52,10 @@ from app.creation_broker.ports import (
 )
 from app.creation_broker.receipt import bound_slots, expected_binding_digest, issue_receipt
 from app.creation_broker.records import (
+    HEX64,
+    IDENTITY_TTL_MS,
     ContainerSlot,
+    DaemonIdentityRecord,
     NetworkSlot,
     ProvisionReceipt,
     ProvisionRequest,
@@ -95,6 +98,7 @@ class Reply:
     receipt: SignedRecord | None = None
     started: tuple[str, ...] | None = None
     hello: Mapping[str, Any] | None = None
+    identity: SignedRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -237,6 +241,42 @@ class CreationBroker:
                 "real_enabled": policy.real_enabled,
             },
         )
+
+    # -- daemon identity ---------------------------------------------------------------------
+
+    def daemon_identity(self, nonce: str, peer_uid: int) -> Reply:
+        """A signed, short-lived statement of the daemon's identity for the backend's claim.
+
+        Only the backend's account may ask, with a fresh nonce of its own. The id is read from the
+        daemon now and must equal the pinned one. It decides and grants nothing (ADR-020 §36).
+        """
+        if peer_uid != self._cfg.backend_uid:
+            return Reply("refused", "peer_not_backend")
+        if not HEX64.match(nonce):
+            return Reply("refused", "bad_nonce")
+        fp = self._cfg.deployment_fingerprint
+        if not fp:
+            return Reply("refused", "deployment_fingerprint_unset")
+        try:
+            daemon_id = str(self._daemon.info().get("ID", ""))
+        except DaemonError:
+            return Reply("refused", "daemon_unavailable")
+        if not daemon_id:
+            return Reply("refused", "daemon_unavailable")
+        if daemon_id != self._cfg.daemon_id:
+            return Reply("refused", "daemon_mismatch")
+        now = self._now_ms()
+        record = DaemonIdentityRecord(
+            installation_id=self._cfg.installation_id,
+            deployment_fingerprint=fp,
+            daemon_id=daemon_id,
+            runtime_kind="rootless",
+            boot_id=self._clock.boot_id,
+            nonce=nonce,
+            issued_at=now,
+            expires_at=now + IDENTITY_TTL_MS,
+        )
+        return Reply("ok", None, identity=self._signer.sign(record))
 
     # -- prepare ----------------------------------------------------------------------------------
 

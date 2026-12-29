@@ -128,6 +128,7 @@ class LocalExecutionWorker:
         recovery_runtime_for: Callable[[RuntimeKind], ContainerRuntime | None] | None = None,
         cleanup_retry_interval_seconds: float = 30.0,
         claim_gate: Callable[[AsyncSession], Awaitable[bool]] | None = None,
+        real_daemon_identity: Callable[[], Awaitable[str]] | None = None,
         authority: AuthorityClock | None = None,
         authority_check_interval_seconds: float = 1.0,
         authority_failure_limit_seconds: float = 5.0,
@@ -160,6 +161,9 @@ class LocalExecutionWorker:
         self._daemon_down = False
         # Emergency stop and the session lease; None allows claiming (tests).
         self._claim_gate = claim_gate
+        self._real_daemon_identity = (
+            real_daemon_identity  # ADR-020 §36; only a `real` claim uses it
+        )
         self._authority = authority or AuthorityClock()
         self._authority_check_interval = authority_check_interval_seconds
         self._authority_failure_limit = authority_failure_limit_seconds
@@ -651,8 +655,15 @@ class LocalExecutionWorker:
             queued = await session.scalar(self._queued_for_this_runtime(classes, only_id))
         if queued is None:
             return None
+        real_only = classes == frozenset({ExecutionClass.REAL})
+        if real_only and self._real_daemon_identity is None:
+            # No fallback to the backend's own daemon socket for `real` (ADR-020 §36).
+            logger.warning("real execution queued but no verified daemon identity is configured")
+            return None
+        verify = self._real_daemon_identity if real_only else self._runtime.verify_daemon
+        assert verify is not None  # noqa: S101 - narrowed above
         try:
-            daemon_id = await self._runtime.verify_daemon()
+            daemon_id = await verify()
         except RuntimeUnavailableError as exc:
             if not self._daemon_down:
                 logger.warning(

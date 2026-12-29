@@ -23,13 +23,19 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.creation_broker.receipt import ReceiptError, verify_receipt
-from app.creation_broker.records import HEX64, ProvisionReceipt, ProvisionRequest
-from app.creation_broker.signing import RecordVerifier, SignedRecord
+from app.creation_broker.records import (
+    HEX64,
+    IDENTITY_TTL_MS,
+    DaemonIdentityRecord,
+    ProvisionReceipt,
+    ProvisionRequest,
+)
+from app.creation_broker.signing import RecordVerifier, SignatureError, SignedRecord
 from app.reaper_service.wire import MAX_REPLY, Rpc, WireError
 from app.services.real_launch.clients import BrokerHello, ClientUnavailable
 
 MAX_REQUEST = 512 * 1024  # the broker's frame cap
-_REPLY_KEYS = {"status", "reason", "receipt", "started", "hello"}
+_REPLY_KEYS = {"status", "reason", "receipt", "started", "hello", "identity"}
 _HELLO_KEYS = {
     "boot_id", "observed_at_ms", "daemon_id", "deployment_fingerprint", "controls_hash",
     "replay_store_ok", "real_enabled",
@@ -56,7 +62,7 @@ def parse_broker_reply(raw: bytes) -> dict[str, Any]:
     elif status == "refused":
         if not isinstance(reason, str) or not reason or len(reason) > 128:
             raise WireError("the broker's reply has an unexpected shape")
-        if any(out[k] is not None for k in ("receipt", "started", "hello")):
+        if any(out[k] is not None for k in ("receipt", "started", "hello", "identity")):
             raise WireError("the broker's reply has an unexpected shape")
     else:
         raise WireError("the broker's reply has an unexpected shape")
@@ -124,6 +130,38 @@ class BrokerBackendClient:
             real_enabled=flags[1],
         )
 
+    # -- daemon identity -----------------------------------------------------------------------
+
+    def daemon_identity(self, nonce: str) -> DaemonIdentityRecord:
+        """The broker's signed statement of its daemon's identity (ADR-020 §36), or
+        ``ClientUnavailable``. Accepted only when the signature verifies against the pinned key, the
+        nonce is ours, the lifetime is short and a *fresh* broker reading falls inside it."""
+        out = self._call({"verb": "daemon_identity", "nonce": nonce})
+        if out["status"] != "ok":
+            raise ClientUnavailable(f"the broker refused: {out['reason']}")
+        if out["identity"] is None or any(
+            out[k] is not None for k in ("receipt", "started", "hello")
+        ):
+            raise ClientUnavailable("the broker's identity reply has an unexpected shape")
+        try:
+            record = self._receipts.verify(
+                SignedRecord.model_validate(out["identity"]),
+                DaemonIdentityRecord,
+                "daemon_identity",
+            )
+        except (ValidationError, SignatureError) as exc:
+            raise ClientUnavailable("the broker's daemon identity is not verified") from exc
+        if record.nonce != nonce:
+            raise ClientUnavailable("the broker's daemon identity answers another request")
+        if not 0 < record.expires_at - record.issued_at <= IDENTITY_TTL_MS:
+            raise ClientUnavailable("the broker's daemon identity has an unacceptable lifetime")
+        fresh = self.hello()
+        if fresh.boot_id != record.boot_id or not (
+            record.issued_at <= fresh.observed_at_ms <= record.expires_at
+        ):
+            raise ClientUnavailable("the broker's daemon identity is stale")
+        return record
+
     # -- prepare / start ---------------------------------------------------------------------
 
     def prepare(self, signed: SignedRecord, request: ProvisionRequest) -> PrepareResult:
@@ -132,7 +170,12 @@ class BrokerBackendClient:
         )
         if out["status"] != "ok":
             return PrepareResult(False, out["reason"])
-        if out["receipt"] is None or out["started"] is not None or out["hello"] is not None:
+        if (
+            out["receipt"] is None
+            or out["started"] is not None
+            or out["hello"] is not None
+            or out["identity"] is not None
+        ):
             raise ClientUnavailable("the broker's prepare reply has an unexpected shape")
         try:
             receipt = SignedRecord.model_validate(out["receipt"])
@@ -163,6 +206,7 @@ class BrokerBackendClient:
         if (
             out["receipt"] is not None
             or out["hello"] is not None
+            or out["identity"] is not None
             or not isinstance(started, list)
             or len(started) > _MAX_STARTED
             or not all(isinstance(s, str) and HEX64.match(s) for s in started)

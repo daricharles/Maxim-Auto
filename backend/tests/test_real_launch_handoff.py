@@ -79,6 +79,10 @@ def _plan(row_tool: tuple[str, str]) -> RealPlan:
     )
 
 
+async def _pinned_identity() -> str:
+    return "test-daemon-id"
+
+
 async def _env(tmp_path: Path, name: str, *, kind: RuntimeKind = RuntimeKind.ROOTLESS) -> Any:
     db, dns, _ = await _make_env(tmp_path, name)
     async with db.session_factory() as s:
@@ -101,6 +105,7 @@ async def _env(tmp_path: Path, name: str, *, kind: RuntimeKind = RuntimeKind.ROO
         now_fn=lambda: BASE_NOW,
         monotonic_fn=lambda: 100.0,
         runtime_kind=kind,
+        real_daemon_identity=_pinned_identity,  # ADR-020 §36: never the backend's own socket
     )
     return db, path, worker, exec_id, tuple(tool)
 
