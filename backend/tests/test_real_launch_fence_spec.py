@@ -47,8 +47,8 @@ NOW_NS = NOW_MS * NS_PER_MS
 POLICY = {"owner": "backend", "mode": "0660"}
 
 
-def bundle_with_entry() -> RealRequestBundle:
-    base = build_real_request(adapter(), ctx())
+def bundle_with_entry(**adapter_over: Any) -> RealRequestBundle:
+    base = build_real_request(adapter(**adapter_over), ctx())
     entry = EntrySlot(
         slot_id="sock",
         name="egress.sock",
@@ -301,8 +301,10 @@ def prelaunch_record(bundle: RealRequestBundle, **over: Any) -> PrelaunchRecord:
     return PrelaunchRecord(**base)
 
 
-def fence_facts(env: Env, **over: Any) -> RealFenceFacts:
-    bundle = bundle_with_entry()
+def fence_facts(
+    env: Env, adapter_over: dict[str, Any] | None = None, **over: Any
+) -> RealFenceFacts:
+    bundle = bundle_with_entry(**(adapter_over or {}))
     b = bundle.backend_request
     _, signed = receipt_for(env.signer, bundle)
     base_facts = FenceFacts(

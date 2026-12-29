@@ -312,7 +312,11 @@ def _evaluate_prelaunch(facts: PrelaunchFacts) -> LaunchEvaluation:
     ):
         reasons.append(R_CLASS_MISMATCH)
     reasons.extend(
-        creation_denial_reasons(request.execution_class, facts.engagement_permitted_classes)
+        creation_denial_reasons(
+            request.execution_class,
+            facts.engagement_permitted_classes,
+            adapter=(request.adapter_id, request.adapter_version),
+        )
     )
     if request.execution_class is ExecutionClass.REAL:
         # A real launch needs every control satisfied. There is no unconditional denial here: a
@@ -566,7 +570,13 @@ def evaluate_fence(facts: FenceFacts) -> FenceEvaluation:
         and request.execution_class is prior.execution_class
     ):
         reasons.append(R_CLASS_MISMATCH)
-    reasons.extend(creation_denial_reasons(prior.execution_class, narrowed_classes))
+    reasons.extend(
+        creation_denial_reasons(
+            prior.execution_class,
+            narrowed_classes,
+            adapter=(prior.adapter_id, prior.adapter_version),
+        )
+    )
     if prior.execution_class is ExecutionClass.REAL:
         if not real_controls_satisfied():
             reasons.append(R_CONTROLS_UNMET)

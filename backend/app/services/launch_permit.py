@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from app.domain.execution_classification import ELIGIBLE_EXECUTION_CLASSES, ExecutionClass
+from app.domain.execution_classification import ExecutionClass, is_launch_eligible
 
 DEFAULT_PERMIT_TTL_SECONDS = 30.0
 
@@ -153,7 +153,8 @@ class PermitAuthority:
             execution_class = ExecutionClass(permit.execution_class)
         except ValueError as exc:
             raise PermitError("Launch permit class is invalid.") from exc
-        if execution_class not in ELIGIBLE_EXECUTION_CLASSES:
+        # The adapter pair is inside the signed payload, so it cannot be swapped after issue.
+        if not is_launch_eligible(execution_class, (permit.adapter_id, permit.adapter_version)):
             raise PermitError("Launch permit class is not eligible.")
         if (
             permit.execution_id != execution_id

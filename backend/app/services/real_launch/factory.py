@@ -7,9 +7,9 @@ boot clock. It **wires; it never grants**:
 
 * the startup clamp is built from the real controls manifest (all 23 flags are ``True`` since
   ADR-020 §31), which is necessary but not sufficient;
-* the class gate (``ELIGIBLE_EXECUTION_CLASSES``) still denies ``real`` in the prelaunch and fence
-  evaluators (``execution_class_not_eligible``; the blanket ``real_launch_not_supported`` was
-  removed, ADR-020 §32), so a pass stops at ``prelaunch`` and contacts no peer;
+* the class gate (``is_launch_eligible``: ``real`` only for the probe adapter pair, ADR-020 §33)
+  and the real-specific layers decide in the prelaunch and fence evaluators; nothing here widens
+  them, and the shipped reaper ``accepted_classes`` is still empty;
 * nothing here sets ``accepted_classes`` (the reaper owns that) and nothing here touches the
   simulation path or ``MockExecutionAdapter``.
 

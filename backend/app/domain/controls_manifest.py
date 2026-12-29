@@ -10,8 +10,9 @@ builder, the planners and the broker each refuse it, and a test proves every lay
 
 Every control is True. `C-LLMBROKER` flipped with the production claude-proxy dispatcher wired
 into the real-launch lifecycle (ADR-020 §31). The manifest is necessary, not sufficient: the
-class gate (`ELIGIBLE_EXECUTION_CLASSES`, read by the evaluators and the worker permit) and the
-empty shipped reaper `accepted_classes` still deny `real`. The evaluators no longer carry an
+class gate (`is_launch_eligible`: `real` only for the `REAL_CREATABLE_ADAPTERS` pair, ADR-020
+§33), the fence's final-spec derivation and the empty shipped reaper `accepted_classes` still
+deny `real`. The evaluators no longer carry an
 unconditional `real_launch_not_supported` (ADR-020 §32). There is no adapter-scoped bypass of this
 all-or-nothing gate.
 """

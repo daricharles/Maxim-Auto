@@ -5,9 +5,11 @@ registry and never accepted from a caller, an API payload, a tool, or an LLM.
 
 This module is *classification only*. It does not authorize, queue or launch anything:
 - `allows_execution` and `allows_runtime_launch` stay the frozen Phase 3D markers.
-- No class here is launch authority. At this stage only `simulation` is eligible and `real`
-  is denied unconditionally (there is no configuration, engagement or caller input that can
-  change that). Launch authority arrives with the ADR-020 evaluator and fence (later stages).
+- No class here is launch authority. `simulation` is eligible for any adapter; `real` is eligible
+  only for an adapter pair listed in `REAL_CREATABLE_ADAPTERS` (ADR-020 §33), judged by
+  `is_launch_eligible`. There is no configuration, engagement or caller input that can widen
+  either rule. Eligibility is necessary, not sufficient: the evaluators, the fence, the reaper's
+  `accepted_classes` and the owner's gate review still stand between a class and a launch.
 """
 
 from __future__ import annotations
@@ -46,10 +48,11 @@ RECORDABLE_EXECUTION_CLASSES: frozenset[ExecutionClass] = frozenset(
 # configurable, per-engagement or caller-supplied widens it.
 ELIGIBLE_EXECUTION_CLASSES: frozenset[ExecutionClass] = frozenset({ExecutionClass.SIMULATION})
 
-# ADR-020 section 27: the only (adapter id, adapter version) pairs for which a `real` execution may
-# be *created*. Creation is not launch: the worker and the launch gate still read
-# `ELIGIBLE_EXECUTION_CLASSES`, so nothing here lets anything run. Closed, exact-match, code-owned;
-# a test pins it to the probe module's own identity.
+# ADR-020 sections 27 and 33: the only (adapter id, adapter version) pairs for which a `real`
+# execution may be created AND for which `real` is class-eligible at the launch evaluators and the
+# launch permit. One closed, exact-match, code-owned set; a test pins it to the probe module's own
+# identity. Class eligibility is not a launch: the reaper's `accepted_classes` (empty as shipped),
+# readiness, the fence and the real-specific layers still decide.
 REAL_CREATABLE_ADAPTERS: frozenset[tuple[str, str]] = frozenset({("http-probe", "1.0.0")})
 
 # Default for `engagements.permitted_execution_classes` (stored, not yet consulted).
@@ -57,8 +60,27 @@ DEFAULT_PERMITTED_EXECUTION_CLASSES: tuple[ExecutionClass, ...] = (ExecutionClas
 
 
 def is_class_eligible(execution_class: ExecutionClass) -> bool:
-    """Eligibility in M1: `simulation` only. `real` and `unclassified` are always denied."""
+    """Adapter-less eligibility: `simulation` only. `real` and `unclassified` are denied."""
     return execution_class in ELIGIBLE_EXECUTION_CLASSES
+
+
+def is_launch_eligible(execution_class: ExecutionClass, adapter: tuple[str, str] | None) -> bool:
+    """Adapter-aware class eligibility (ADR-020 §33).
+
+    `simulation` is eligible for any adapter (the adapter-less rule). `real` is eligible only for
+    an exact `(adapter id, adapter version)` pair in `REAL_CREATABLE_ADAPTERS`; with no adapter, a
+    malformed one, another id or another version it is not. `unclassified` is never eligible.
+    """
+    if is_class_eligible(execution_class):
+        return True
+    if execution_class is not ExecutionClass.REAL:
+        return False
+    return (
+        isinstance(adapter, tuple)
+        and len(adapter) == 2
+        and all(isinstance(part, str) for part in adapter)
+        and adapter in REAL_CREATABLE_ADAPTERS
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,15 +192,15 @@ def creation_denial_reasons(
     """Deterministic creation eligibility. An empty result means `ELIGIBLE`.
 
     Both conditions must hold: the class is eligible at all AND the engagement permits it.
-    `simulation` is eligible. `real` is eligible *for creation* only for an adapter in
-    `REAL_CREATABLE_ADAPTERS` (exact id and version); without an adapter, or with any other, it is
-    denied with `execution_class_not_eligible`. `permitted is None` means the stored value was
-    missing or invalid, which denies (default deny). A stored `real` permission never makes
-    `real` eligible by itself.
+    `simulation` is eligible. `real` is eligible only for an adapter in `REAL_CREATABLE_ADAPTERS`
+    (exact id and version; `is_launch_eligible`); without an adapter, or with any other, it is
+    denied with `execution_class_not_eligible`. The launch evaluators use this same function with
+    the adapter recorded on the request, so creation and launch agree. `permitted is None` means
+    the stored value was missing or invalid, which denies (default deny). A stored `real`
+    permission never makes `real` eligible by itself.
     """
     reasons: list[str] = []
-    creatable_real = execution_class is ExecutionClass.REAL and adapter in REAL_CREATABLE_ADAPTERS
-    if not is_class_eligible(execution_class) and not creatable_real:
+    if not is_launch_eligible(execution_class, adapter):
         reasons.append(REASON_CLASS_NOT_ELIGIBLE)
     if permitted is None:
         reasons.append(REASON_ENGAGEMENT_PERMISSIONS_INVALID)

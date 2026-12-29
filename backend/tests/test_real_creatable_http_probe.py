@@ -110,18 +110,18 @@ def test_simulation_creation_is_unchanged() -> None:
     assert creation_denial_reasons(ExecutionClass.SIMULATION, SIM, adapter=PROBE) == ()
 
 
-def test_the_worker_and_launch_eligibility_still_read_simulation_only() -> None:
+def test_the_adapter_less_eligibility_is_still_simulation_only() -> None:
     assert ELIGIBLE_EXECUTION_CLASSES == frozenset({ExecutionClass.SIMULATION})
     assert not is_class_eligible(ExecutionClass.REAL)
-    # the launch-gate evaluators are called without an adapter, so they keep denying `real`
-    for module in ("launch_decision.py",):
-        tree = ast.parse((APP / "domain" / module).read_text())
-        calls = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "creation_denial_reasons"
-        ]
-        assert calls and all(not c.keywords for c in calls)
+    # ADR-020 §33: the launch-gate evaluators now pass the request's adapter, so `real` is
+    # eligible there for the probe pair only; without an adapter it is still denied
+    tree = ast.parse((APP / "domain" / "launch_decision.py").read_text())
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "creation_denial_reasons"
+    ]
+    assert len(calls) == 2 and all([k.arg for k in c.keywords] == ["adapter"] for c in calls)
     assert creation_denial_reasons(ExecutionClass.REAL, BOTH) == (REASON_CLASS_NOT_ELIGIBLE,)
 
 
