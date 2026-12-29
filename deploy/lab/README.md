@@ -837,3 +837,195 @@ Emergency Stop (active `real` cancel refused with `409 real_run_use_emergency_st
 ### Revert (verified)
 
 Fixture stopped by pid; containers 0; all `cybersentinel-*` units and sockets (count 0); nft table (0); `cs-tool-v1` unloaded and removed (`aa-status` 0); `/etc/systemd/system/cybersentinel-*`, `/etc/systemd/system/user@999.service.d`, the tmpfiles file, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, `/var/lib/cybersentinel-*`, `/run/cybersentinel*`, `/var/lib/systemd/credential.secret`, `/tmp/i`, `/tmp/k` removed; `daemon.json` restored to `{"live-restore": true}` (daemon id unchanged, runtimes `io.containerd.runc.v2 runc`); images `cs-http-probe:b1/b2` and the `gcc` builder removed, build cache pruned (552.3 MB); the six apt packages purged (0 remain); remaining images `python busybox hello-world`; `docker run busybox true` ok; `br_netfilter` never loaded; `docker0` present (`DOWN`). Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry (the Session M throwaway key) and `/etc/sudoers.d/claude-spike` are for the owner to remove.
+
+## Session N results (wp0s-lab, 2026-12-29, code at `ae10746`, c0 `operator_attested_lab (unverified)`)
+
+Host: kernel 7.0.0-48-generic, rootless Docker (daemon id `332529fe-6b39-412b-8b42-9b1ebbe41358`), fresh K1-K4, ledger epoch `eec741aa1447ecec090810a8ae6fccf7`. Scratch only: reaper `accepted_classes: ["real"]` and broker `real_enabled: true` in the scratch files, a loopback stub standing in for claude-proxy (`POST /complete` on `127.0.0.1:18765`, canned replies, no model call), no external targets. In the repository nothing changed: 23 of 23 flags `True`, `ELIGIBLE_EXECUTION_CLASSES = {simulation}`, shipped `accepted_classes` empty, `backend/migrations`, `nuclei.py` and `MockExecutionAdapter` untouched. No reboot was requested by me; **the VM stopped by itself part-way through the first pass** (SSH refused for several minutes, uptime afterwards 12:21). After it came back I checked what had survived (files, images and the loaded AppArmor profile persisted; `/tmp`, the units and the stub did not), restarted the services in the Session M order and re-ran the cases below. `install.sh` was first called with a flag it does not know (`--dry-run`, usage error, nothing done) before `--apply`.
+
+**Verdict: the LLM path works on the host for what it could reach. Not demonstrated: the production `launch` path (still gated), the supervisor, and a backend-recorded cleanup verdict (see "Gap").**
+
+### 1. Controls hash and gate (PASS)
+
+Pinned in the scratch broker config: `20575b9405f1882afe9e61a3542ff9c86427f5d14f8c333691c67dc8e82e3a4a` = `controls_manifest_hash()` of the deployed code. `G.py`: `true flags: 23 of 23`, `unmet_real_controls(): ()`, `real_controls_satisfied(): True`, `ELIGIBLE_EXECUTION_CLASSES: ['simulation']`, `creation_denial_reasons(real, [simulation, real], adapter=None): ('execution_class_not_eligible',)`, start-up clamp `ready=True reasons=()`; the prelaunch/fence evaluators still add `real_launch_not_supported` (source, not run). Image id reproduced by two `--no-cache` builds (`sha256:2861efae…f3dbf077`). A scratch client image `cs-llm-client:n1` (`sha256:e13125bf30121d05a61b49bc6d9e886b4bf4a19828a437a4f22a5617757608e6`, built from the repository Dockerfile with a throwaway static C client installed as `/usr/local/bin/cs-http-probe`) was added to the scratch broker's approved images; `agree.py` was therefore not run (it requires exactly one approved image).
+
+**Old hash refused.** With the broker pinned to `97977c143776d58db05565dcb462f854557e3efeb5056a9a6179e66369c414d5`: `prepare -> False controls_not_covered`, and the lease reserved before it was revoked by teardown (`verify_lease` refused). Restoring the new value and restarting the broker was verified (`active`).
+
+```
+containers left after slow case: 0
+== broker pinned to OLD: "controls_hash": "97977c143776d58db05565dcb462f854557e3efeb5056a9a6179e66369c414d5"  active=active
+NOT PREPARED
+request: network_mode=none image=sha256:e13125bf30121d05a61b49bc6d9e886b4bf4a19828a437a4f22a5617757608e6 args=('ok',)
+reserve ok; leases held: ('8676a863-0baa-4f83-a091-daffc48ce69f',)
+prepare -> False controls_not_covered
+refused prepare: lease revoked by teardown (verify_lease refused)
+== restored: "controls_hash": "20575b9405f1882afe9e61a3542ff9c86427f5d14f8c333691c67dc8e82e3a4a"  active=active
+containers: 0
+```
+
+### 2. Fail-closed cases (PASS; `N.py failclosed`, backend account)
+
+```
+F1 no proxy URL: build_llm_lifecycle -> None
+F1 pipeline without a lifecycle: reserve -> llm_not_configured
+F2 URL without provider id -> DispatcherConfigError: provider_id_required
+F3 non-loopback URL without opt-in -> DispatcherConfigError: non_loopback_proxy_not_allowed
+F4 other provider id -> DispatcherError: provider_mismatch | stub requests received: 0
+F5 nothing listening on the proxy port -> DispatcherError: upstream_unreachable after 0.8s (one retry, then fail closed)
+F6 control, configured provider -> content='stub-reply' provider_model='stub-model' | stub requests: 1
+F7 after revoke_execution -> DispatchRevoked; stub requests: 1
+--- stub log lines: 1
+```
+
+### 3. Valid request through the confined `llm.sock` (PASS)
+
+Run `n_ok`: broker `prepare -> True` for a no-network run with the `llm.sock` and `llm.auth` entries; container user `65532:65532`, read-only rootfs, network `none`, runtime `cs-runc` (AppArmor profile `cs-tool-v1`), `cap-drop ALL`. The reaper observed `llm.auth` as `rt-file-v1` (`0440`) and `llm.sock` as `rt-socket-v1` (`0620`). The client (read `llm.auth`, connected `llm.sock`, one chat request containing `api_key=hunter2hunter2secret`, an `sk-` key and its own token) got `HTTP/1.1 200` with the stub's reply. The stub received exactly one request with the secrets and the token secret redacted (the token id is left), the audit record carries the provider (matches) and model `stub-model`, `prepare`/teardown order was reserve, prepare, entries, activate, start, exit, teardown. After teardown: lease list empty, old token refused (`credential has been revoked`), a later upstream call for that execution raised `DispatchRevoked`. The reaper accepted `credentials_revoked` and `execution_finished`; `get_attestation` returned `verified`, `all_classes_clean`, 4 witnesses.
+
+```
+execution=8f72ec43-3bca-44ba-96d9-682dcc7bb15a container=0527e4292b2d
+===== client output (docker start -a)
+token-bytes=86
+mode=ok bytes=361
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 270
+Connection: close
+
+{"id": "chatcmpl_592952fe-b5d", "object": "chat.completion", "model": "stub-model", "choices": [{"index": 0, "message": {"role": "assistant", "content": "stub-reply"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 23, "completion_tokens": 2, "total_tokens": 25}}
+container exit code: 0
+===== driver log
+prepare -> True None
+container exited: True
+broker audit records (provider, model, outcome, tokens): [(True, 'stub-model', 'success', 23, 2, None)]
+after teardown: leases held: ()
+old token refused: Tool LLM Broker credential has been revoked.
+later upstream call for this execution -> DispatchRevoked
+stub received 1 request(s) in this case
+  stub saw: path=/complete model='stub-model' system_prompt='' user_prompt='user: hello api_key=[REDACTED] [REDACTED] tok=592952fe-b5dd-4f12-ab82-5b811ebcd06c.[REDACTED]'
+  stub body contains raw secrets: False
+get_attestation ok=True reason=None ('verified', 'all_classes_clean', 4)
+attest outcome -> AttestOutcome(state=None, reasons=('attestation_rejected:no_cleanup_task',))
+cleanup task: []
+===== docker events
+create attach start die destroy
+```
+
+### 4. Refusals (PASS): no token, bad token, wrong path
+
+| Case | Client got | Stub requests | Broker audit records |
+|---|---|---|---|
+| no `Authorization` | `401 unauthorized` (`Missing Tool LLM Broker credential.`) | 0 | none |
+| last byte of the token flipped | `401 unauthorized` (`Invalid or unknown Tool LLM Broker credential.`) | 0 | none |
+| `POST /v1/other` with a valid token | `404 endpoint_not_allowed` | 0 | none |
+
+```
+execution=b071cd38-641b-4ab9-b691-b224cc7be085 container=e3ab3a9edb36
+===== client output (docker start -a)
+token-bytes=86
+mode=notoken bytes=174
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Content-Length: 74
+Connection: close
+
+{"error": "unauthorized", "detail": "Missing Tool LLM Broker credential."}
+container exit code: 0
+===== driver log
+prepare -> True None
+container exited: True
+broker audit records (provider, model, outcome, tokens): []
+after teardown: leases held: ()
+old token refused: Tool LLM Broker credential has been revoked.
+later upstream call for this execution -> DispatchRevoked
+stub received 0 request(s) in this case
+get_attestation ok=True reason=None ('verified', 'all_classes_clean', 4)
+attest outcome -> AttestOutcome(state=None, reasons=('attestation_rejected:no_cleanup_task',))
+cleanup task: []
+===== docker events
+create attach start die destroy
+execution=70ebd689-3b4b-4090-af2a-2f4c5c5a3d11 container=1df9414d39b0
+===== client output (docker start -a)
+token-bytes=86
+mode=badtoken bytes=185
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Content-Length: 85
+Connection: close
+
+{"error": "unauthorized", "detail": "Invalid or unknown Tool LLM Broker credential."}
+container exit code: 0
+===== driver log
+prepare -> True None
+container exited: True
+broker audit records (provider, model, outcome, tokens): []
+after teardown: leases held: ()
+old token refused: Tool LLM Broker credential has been revoked.
+later upstream call for this execution -> DispatchRevoked
+stub received 0 request(s) in this case
+get_attestation ok=True reason=None ('verified', 'all_classes_clean', 4)
+attest outcome -> AttestOutcome(state=None, reasons=('attestation_rejected:no_cleanup_task',))
+cleanup task: []
+===== docker events
+create attach start die destroy
+execution=389c6a9a-7d3e-4c7f-9048-77ff83149b71 container=90468cc591c2
+===== client output (docker start -a)
+token-bytes=86
+mode=badpath bytes=172
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 75
+Connection: close
+
+{"error": "endpoint_not_allowed", "detail": "Broker endpoint not allowed."}
+container exit code: 0
+===== driver log
+prepare -> True None
+container exited: True
+broker audit records (provider, model, outcome, tokens): []
+after teardown: leases held: ()
+old token refused: Tool LLM Broker credential has been revoked.
+later upstream call for this execution -> DispatchRevoked
+stub received 0 request(s) in this case
+get_attestation ok=True reason=None ('verified', 'all_classes_clean', 4)
+attest outcome -> AttestOutcome(state=None, reasons=('attestation_rejected:no_cleanup_task',))
+cleanup task: []
+===== docker events
+create attach start die destroy
+```
+
+### 5. In-flight revoke (PASS)
+
+Run `n_slow`: the stub holds a request for 40 s; once the stub had received it the driver ran teardown. Teardown took 0.00 s; the client's connection was closed with no response (`EMPTY-RESPONSE`, client exit 4) instead of waiting for the stub; no audit record was written; the lease list was empty, the old token refused, and a later upstream call raised `DispatchRevoked`. The stub saw its one request with the secrets redacted. 0 containers were left. (The `destroy` event fell outside the 120 s event window the harness reads; `docker ps -a` showed 0 containers afterwards.)
+
+```
+execution=ada21aa5-804f-48a1-992b-29a079b22213 container=65d6c1fc3e6a
+===== client output (docker start -a)
+token-bytes=86
+mode=slow bytes=0
+
+EMPTY-RESPONSE (connection closed)
+container exit code: 4
+===== driver log
+prepare -> True None
+slow case: stub has received the in-flight call: True -> teardown now (revoke while the upstream call is in flight)
+teardown took 0.00s
+broker audit records: []
+after teardown: leases held: ()
+old token refused: Tool LLM Broker credential has been revoked.
+later upstream call for this execution -> DispatchRevoked
+stub received 1 request(s) in this case
+  stub saw: path=/complete model='stub-model' system_prompt='' user_prompt='user: SLOW please answer api_key=[REDACTED] [REDACTED] tok=3de94b20-8fde-42d0-a31a-32558a9dd733.[REDACTED]'
+  stub body contains raw secrets: False
+get_attestation ok=True reason=None ('verified', 'all_classes_clean', 4)
+attest outcome -> AttestOutcome(state=None, reasons=('attestation_rejected:no_cleanup_task',))
+cleanup task: []
+===== docker events
+create attach start die
+```
+
+### Gap
+
+The scratch driver does not create the `execution_cleanup_tasks` row that the supervisor creates, so the backend's `attest` step returned `attestation_rejected:no_cleanup_task` and `cleanup task: []` in every run. That is a harness limitation, not a finding about the product. What was shown is the reaper's own verdict (`get_attestation` `verified`, `all_classes_clean`, 4 witnesses) and the two reaper verbs being accepted; **no backend-recorded cleanup verdict was demonstrated in Session N**. Also not run: the supervisor, the broker `start` verb (containers were started with `docker start -a`), the Emergency Stop path, and a revoke exercised through `RealLaunchPipeline` on the host (the pipeline orders are covered by host-free tests).
+
+### Revert (verified)
+
+Stub stopped by pid (0 processes, port 18765 closed); containers 0; all `cybersentinel-*` units (0); nft table (0); `cs-tool-v1` unloaded and `/etc/apparmor.d/cs-tool-v1` removed (`aa-status` 0); `/etc/systemd/system/cybersentinel-*`, `user@999.service.d`, the tmpfiles file, `/usr/local/sbin/cs-runc`, `/etc/cybersentinel`, `/opt/cybersentinel`, `/var/lib/cybersentinel-*`, `/run/cybersentinel*`, `/var/lib/systemd/credential.secret`, `/tmp/k`, `/tmp/i`, `/tmp/stub.py`, `/tmp/k-*.tgz` and `/var/tmp/k-daemon.json.orig` removed; `daemon.json` restored from the saved copy to `{"live-restore": true}` (daemon id unchanged, runtimes `io.containerd.runc.v2 runc`); images `cs-http-probe:b1/b2`, `cs-llm-client:n1` and the `gcc` builder removed and the build cache pruned (557 MB); the `python3-pydantic` packages purged (0 remain); remaining images `python busybox hello-world`; `docker run busybox true` ok; `br_netfilter` never loaded; `docker0` present (`DOWN`). Journal entries cannot be reverted. `claude-spike`, its `authorized_keys` entry (the Session N throwaway key) and `/etc/sudoers.d/claude-spike` are for the owner to remove.
