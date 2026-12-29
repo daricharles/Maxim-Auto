@@ -102,6 +102,14 @@ class Settings(BaseSettings):
     dns_max_retries: int = Field(default=1, ge=0, le=1)
     dns_edns_payload_bytes: int = Field(default=1232, ge=512, le=1232)
 
+    # claude-proxy upstream dispatcher (ADR-020 section 24). Unset means no LLM dispatch at all.
+    llm_proxy_url: str | None = None
+    llm_proxy_provider_id: str | None = None
+    llm_proxy_timeout_seconds: float = Field(default=45.0, gt=0.0, le=55.0)
+    llm_proxy_max_response_bytes: int = Field(default=256 * 1024, ge=1024, le=1024 * 1024)
+    llm_proxy_max_retries: int = Field(default=1, ge=0, le=2)
+    llm_proxy_allow_non_loopback: bool = False
+
     @property
     def session_enforced(self) -> bool:
         if self.require_session is not None:
@@ -291,6 +299,7 @@ class Settings(BaseSettings):
             "max_concurrent_assessments": self.max_concurrent_assessments,
             "container_runtime": self.container_runtime.value,
             "real_launch_configured": self.real_launch_config is not None,
+            "llm_proxy_configured": self.llm_proxy_url is not None,
             "external_llm_consent_default": self.external_llm_consent_default,
             "cors_origins_count": len(self.cors_origins),
             "dns_nameservers_override_configured": self.dns_nameservers is not None,
