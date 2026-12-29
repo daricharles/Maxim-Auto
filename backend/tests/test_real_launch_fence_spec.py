@@ -344,12 +344,16 @@ def fence_facts(env: Env, **over: Any) -> RealFenceFacts:
     return RealFenceFacts(**base)
 
 
-def test_fully_valid_real_fence_is_still_denied_by_the_domain_guard(env: Env) -> None:
+def test_fully_valid_real_fence_is_still_denied_only_by_execution_class_not_eligible(
+    env: Env,
+) -> None:
     report = assess_real_fence(fence_facts(env), readiness=READY)
     assert report.real == ()  # every real-specific layer passed
-    assert R_REAL_NOT_SUPPORTED in report.domain and R_CONTROLS_UNMET not in report.domain
+    assert report.readiness == ()  # ... and readiness
+    assert report.domain == ("execution_class_not_eligible",)  # the only remaining denial
+    assert R_REAL_NOT_SUPPORTED not in report.domain and R_CONTROLS_UNMET not in report.domain
     assert not report.allowed and report.spec is None
-    assert "domain:" + R_REAL_NOT_SUPPORTED in report.reasons
+    assert report.reasons == ("domain:execution_class_not_eligible",)
 
 
 def test_layers_are_reported_together(env: Env) -> None:
@@ -357,7 +361,8 @@ def test_layers_are_reported_together(env: Env) -> None:
     report = assess_real_fence(facts, readiness=Verdict.deny("reaper_latched"))
     assert "readiness:reaper_latched" in report.reasons
     assert "real:entry_evidence_missing" in report.reasons
-    assert "domain:" + R_REAL_NOT_SUPPORTED in report.reasons
+    assert "domain:execution_class_not_eligible" in report.reasons
+    assert "domain:" + R_REAL_NOT_SUPPORTED not in report.reasons
 
 
 def test_forged_or_foreign_receipt_is_reported(env: Env) -> None:

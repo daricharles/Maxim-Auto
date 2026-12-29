@@ -172,11 +172,13 @@ def test_a_real_probe_request_is_still_denied_at_the_launch_gate() -> None:
     reasons = _reasons(_facts(request, engagement_permitted_classes=BOTH))
     # creatable is not launchable: the launch gate does not know the adapter and denies `real`
     assert REASON_CLASS_NOT_ELIGIBLE in reasons
-    assert R_REAL_NOT_SUPPORTED in reasons and R_CONTROLS_UNMET not in reasons
+    assert R_REAL_NOT_SUPPORTED not in reasons and R_CONTROLS_UNMET not in reasons
 
 
 def test_the_launch_decision_still_denies_real_and_no_flag_moved() -> None:
-    assert R_REAL_NOT_SUPPORTED == "real_launch_not_supported" and R_CONTROLS_UNMET
+    assert (
+        R_REAL_NOT_SUPPORTED == "real_launch_not_supported" and R_CONTROLS_UNMET
+    )  # constants stay
     assert manifest.real_controls_satisfied()  # all 23 True; the other gates still deny real
     false_flags = {k for k, v in manifest.REAL_REQUIRED_CONTROLS.items() if not v}
     assert false_flags == set()

@@ -226,7 +226,8 @@ async def test_production_guards_stop_at_prelaunch_and_contact_no_peer(w: World)
     out = await pipe.run(PipelineInputs(adapter(), ctx(), good_facts(), DECISION, "d" * 64))
     assert not out.started and out.stage is Stage.PRELAUNCH
     # every fact is present, so what denies is the guard itself, not missing input
-    assert f"evaluation:{R_REAL_NOT_SUPPORTED}" in out.reasons
+    assert "evaluation:execution_class_not_eligible" in out.reasons
+    assert f"evaluation:{R_REAL_NOT_SUPPORTED}" not in out.reasons  # no blanket denial (§32)
     assert f"evaluation:{R_CONTROLS_UNMET}" not in out.reasons  # manifest satisfied (Item 2)
     assert not any("missing_fact" in r for r in out.reasons)
     assert w.rt.log == [] and w.rec.calls == 0

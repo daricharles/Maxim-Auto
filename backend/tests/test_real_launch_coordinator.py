@@ -57,8 +57,9 @@ def test_everything_ready_is_still_denied_by_the_evaluator() -> None:
     report = coordinator().assess_prelaunch(adapter(), ctx(), good_facts())
     assert report.readiness == () and report.request == ()
     assert not report.allowed
-    assert R_REAL_NOT_SUPPORTED in report.evaluation
-    assert R_CONTROLS_UNMET not in report.evaluation  # manifest satisfied; the guard still denies
+    assert "execution_class_not_eligible" in report.evaluation  # the class gate is what denies
+    assert R_REAL_NOT_SUPPORTED not in report.evaluation  # no blanket denial (ADR-020 §32)
+    assert R_CONTROLS_UNMET not in report.evaluation  # manifest satisfied
     assert report.bundle is not None  # the request itself was expressible
 
 
@@ -77,7 +78,7 @@ def test_readiness_failure_alone_blocks_and_still_evaluates() -> None:
         adapter(), ctx(), good_facts()
     )
     assert "readiness:replay_state_unavailable" in report.reasons
-    assert R_REAL_NOT_SUPPORTED in report.evaluation
+    assert "execution_class_not_eligible" in report.evaluation
     assert not report.allowed
 
 

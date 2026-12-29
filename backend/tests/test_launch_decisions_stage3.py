@@ -259,7 +259,9 @@ def test_real_is_denied_regardless_of_permissions_settings_or_facts() -> None:
     )
     reasons = _reasons(facts)
     assert "execution_class_not_eligible" in reasons
-    assert R_REAL_NOT_SUPPORTED in reasons
+    assert (
+        R_REAL_NOT_SUPPORTED not in reasons
+    )  # no blanket denial (ADR-020 §32); the class gate denies
     assert R_CONTROLS_UNMET not in reasons  # all 23 controls are True (Item 2); real stays denied
     assert R_NETWORK_NOT_NONE not in reasons  # that rule is for simulation only
 

@@ -382,7 +382,7 @@ def test_real_is_still_denied_by_the_evaluator_though_the_manifest_is_satisfied(
 
     assert cm.real_controls_satisfied() is True
     assert all(cm.REAL_REQUIRED_CONTROLS.values())
-    assert R_REAL_NOT_SUPPORTED == "real_launch_not_supported"  # the evaluator guard remains
+    assert R_REAL_NOT_SUPPORTED == "real_launch_not_supported"  # kept for recorded decisions
 
 
 def test_isolation_of_protocol_packages() -> None:

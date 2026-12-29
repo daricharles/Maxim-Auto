@@ -315,8 +315,9 @@ def _evaluate_prelaunch(facts: PrelaunchFacts) -> LaunchEvaluation:
         creation_denial_reasons(request.execution_class, facts.engagement_permitted_classes)
     )
     if request.execution_class is ExecutionClass.REAL:
-        # A real launch needs every control satisfied and a real builder (not in this stage).
-        reasons.append(R_REAL_NOT_SUPPORTED)
+        # A real launch needs every control satisfied. There is no unconditional denial here: a
+        # real request is refused by the class gate above (`execution_class_not_eligible`) and by
+        # each real-specific layer, never by a blanket "not supported" (ADR-020 §32).
         if not real_controls_satisfied():
             reasons.append(R_CONTROLS_UNMET)
     if request.execution_class is ExecutionClass.SIMULATION:
@@ -567,7 +568,6 @@ def evaluate_fence(facts: FenceFacts) -> FenceEvaluation:
         reasons.append(R_CLASS_MISMATCH)
     reasons.extend(creation_denial_reasons(prior.execution_class, narrowed_classes))
     if prior.execution_class is ExecutionClass.REAL:
-        reasons.append(R_REAL_NOT_SUPPORTED)
         if not real_controls_satisfied():
             reasons.append(R_CONTROLS_UNMET)
     if prior.execution_class is ExecutionClass.SIMULATION:

@@ -67,3 +67,5 @@ Model B is attested or Model A exists; no seccomp or AppArmor weakening; no dock
 * Sat 01-02: approval of the flag-flip commit and of the shipped `accepted_classes` for `real`.
 * Anything blocked on a decision: I will ask once, with a recommended answer, and keep working on
   other items.
+
+> 2026-12-29: the unconditional `real_launch_not_supported` was removed from the prelaunch and fence evaluators (ADR-020 §32). A valid `real` request is now denied only by the class gate (`execution_class_not_eligible`); Item 5 (adapter-aware eligibility) is next.
