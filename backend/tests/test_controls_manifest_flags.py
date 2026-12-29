@@ -190,6 +190,26 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
         ("test_real_sidecar_denial", "test_the_broker_refuses_a_sidecar_container_by_default"),
         ("test_real_sidecar_denial", "test_no_deployment_file_can_enable_sidecars"),
     ),
+    "C-HTTPS-SCOPE": (
+        # Model B accepted by the owner for this gate, Model A refused (ADR-020 section 26).
+        (
+            "test_hostname_attestation",
+            "test_https_scope_control_model_b_is_disclosed_and_model_a_is_refused",
+        ),
+        ("test_hostname_attestation", "test_tls_interception_is_not_built_and_stays_refused"),
+        (
+            "test_hostname_attestation",
+            "test_without_a_holding_attestation_the_https_hostname_launch_is_refused",
+        ),
+        (
+            "test_hostname_attestation",
+            "test_the_fence_repeats_the_attestation_check_with_the_prelaunch_hash",
+        ),
+        (
+            "test_hostname_attestation",
+            "test_the_report_states_that_hostname_scope_is_not_technically_enforced",
+        ),
+    ),
     "C-AUDIT": (
         (
             "test_launch_decisions_stage3",
@@ -203,10 +223,6 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
 # Controls whose implementation is still owed (ADR-020 section 23). They have no evidence yet and
 # must stay False until the change that lands them adds it and moves them into EVIDENCE.
 PENDING: dict[str, str] = {
-    "C-HTTPS-SCOPE": (
-        "Model B is built (test_hostname_attestation.py, section 26) but Model A is not, and the"
-        " owner has not yet decided whether Model B with Model A refused satisfies the flag"
-    ),
     "C-LLMBROKER": "issue, mount and revoke wired into the real-launch pipeline (decision 3)",
 }
 

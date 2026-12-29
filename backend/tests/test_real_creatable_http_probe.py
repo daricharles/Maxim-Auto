@@ -178,8 +178,8 @@ def test_a_real_probe_request_is_still_denied_at_the_launch_gate() -> None:
 def test_the_launch_decision_still_denies_real_and_no_flag_moved() -> None:
     assert R_REAL_NOT_SUPPORTED == "real_launch_not_supported" and R_CONTROLS_UNMET
     assert not manifest.real_controls_satisfied()
-    true_flags = {k for k, v in manifest.REAL_REQUIRED_CONTROLS.items() if v}
-    assert true_flags == {"C-SIDECAR"}
+    false_flags = {k for k, v in manifest.REAL_REQUIRED_CONTROLS.items() if not v}
+    assert false_flags == {"C-LLMBROKER"}  # the all-or-nothing gate keeps real denied
     assert len(manifest.REAL_REQUIRED_CONTROLS) == 23
 
 

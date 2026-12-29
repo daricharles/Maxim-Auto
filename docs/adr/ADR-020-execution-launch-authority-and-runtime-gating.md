@@ -1937,3 +1937,11 @@ Closes the §27 open decision and makes a real run's state and denial reasons vi
 **Run flow, already present and unchanged.** Backend-driven stage and elapsed time, polling of the recorded state, Emergency Stop guidance with `stopping` until confirmed, `409 real_run_use_emergency_stop` for per-run cancel, report export named with tool, model, target and date to the configured destination without overwriting, the stats and comparison page, and the rerun dialog. The results page now labels each execution `REAL RUN` or `SIMULATION` and shows "HTTPS hostname scope is not technically enforced; IP scope only" for attested runs.
 
 **Still not done.** Real runs remain denied (§27, flags). The Run button for a real run is reachable only after the owner opts in and creation succeeds. End-to-end proof on a host is Item 8.
+
+## 29. Amendment 2026-12-28 (Item 6): flags flipped except `C-LLMBROKER`
+
+**Owner decisions.** Model B (operator attestation of a dedicated IP), with Model A (TLS interception) refused and the report disclosure standing, satisfies `C-HTTPS-SCOPE` for this release gate. `C-LLMBROKER` is held `False` until the production claude-proxy upstream dispatcher exists. Shipped `accepted_classes` for `real` stays empty until the owner's gate review.
+
+**Change.** Twenty-one flags moved to `True` in `controls_manifest.py`, each with named, resolving evidence in `tests/test_controls_manifest_flags.py`; with `C-SIDECAR` (§25) that is 22 of 23. `C-HTTPS-SCOPE` is backed by `test_https_scope_control_model_b_is_disclosed_and_model_a_is_refused` and four existing tests. The pinned manifest hash changed from `bb77488941399f99c207ba2977d80ab8e07c2dd5192b40ae03f6cd74a83201ae` (only `C-SIDECAR` true) to `97977c143776d58db05565dcb462f854557e3efeb5056a9a6179e66369c414d5`; every host broker config that pins `controls_hash` must be regenerated (Item 8).
+
+**Effect.** `real_controls_satisfied()` is all-or-nothing and `C-LLMBROKER` is `False`, so the launch decision, the fence and the factory still deny `real` (`required_controls_unmet`). There is no adapter-scoped bypass. Shipped `accepted_classes` is empty, so even a satisfied manifest would not let the reaper settle a `real` run until the owner approves it.

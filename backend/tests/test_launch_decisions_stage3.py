@@ -125,10 +125,11 @@ def _reasons(facts: PrelaunchFacts) -> tuple[str, ...]:
 
 
 def test_real_is_never_satisfied_while_any_control_is_false() -> None:
-    # Only a control proven by its own change may be True; today that is C-SIDECAR alone (§25).
-    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if v} == {"C-SIDECAR"}
+    # Item 6: every control with named evidence is True; C-LLMBROKER waits for the production
+    # claude-proxy upstream dispatcher. The gate is all-or-nothing, so real stays denied.
+    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if not v} == {"C-LLMBROKER"}
     assert not real_controls_satisfied()
-    assert set(unmet_real_controls()) == set(REAL_REQUIRED_CONTROLS) - {"C-SIDECAR"}
+    assert unmet_real_controls() == ("C-LLMBROKER",)
     assert len(controls_manifest_hash()) == 64
     with pytest.raises(TypeError):
         REAL_REQUIRED_CONTROLS["C-FENCE"] = True  # type: ignore[index]

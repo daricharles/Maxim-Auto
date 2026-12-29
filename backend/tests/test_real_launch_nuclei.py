@@ -440,6 +440,6 @@ def test_the_skeleton_does_not_move_any_gate() -> None:
     from app.domain.controls_manifest import REAL_REQUIRED_CONTROLS
     from app.reaper.engine import Reaper
 
-    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if v} == {"C-SIDECAR"}  # ADR-020 §25
+    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if not v} == {"C-LLMBROKER"}
     default = inspect.signature(Reaper.__init__).parameters["accepted_classes"].default
     assert default == frozenset()

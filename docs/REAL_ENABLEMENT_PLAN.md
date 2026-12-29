@@ -27,7 +27,7 @@ listed under "In scope" is out of this week. Decisions behind it: ADR-020 §23 a
 | 3 | Sidecar: option (b): no sidecar adapter can launch as `real`, proved by the denial path; control flips on that proof | C-SIDECAR | repo |
 | 4 | HTTPS Model B: attestation table (**one migration**), evaluator at prelaunch and fence, API, UI form, report wording; HTTPS stays refused without it | C-HTTPS-SCOPE | repo |
 | 5 | `real` creatable for `cs-http-probe` only (registry, creation path, ADR §23.2) | C-PLAN | repo |
-| 6 | Flip each flag with its evidence, update the pinned controls hash in host configs, ship `accepted_classes` for `real` as the owner approves | all | owner approval at the flip |
+| 6 | Flip each flag with its evidence, update the pinned controls hash in host configs, ship `accepted_classes` for `real` as the owner approves | all | owner approval at the flip. 2026-12-28: 22 of 23 flags flipped (ADR-020 §29); `C-LLMBROKER` and shipped `accepted_classes` held |
 | 7 | UI/API: Run, timer, Stop, report, stats, Rerun for a real run | n/a | repo |
 | 8 | Lab rehearsal of the full flow | C-REAPER, C-EGRESS, C-APPARMOR live facts | host key |
 

@@ -529,3 +529,34 @@ def test_the_report_states_that_hostname_scope_is_not_technically_enforced() -> 
     assert fields["hostname_scope_notice"] == ha.NOTICE
     assert "hostname_scope_notice" not in ResultsService._scope_fields("ip_literal_only")
     assert ResultsService._scope_fields(None) == {"hostname_scope_basis": None}
+
+
+# -- evidence for C-HTTPS-SCOPE (ADR-020 section 26: Model B accepted, Model A refused) --
+
+
+def test_https_scope_control_model_b_is_disclosed_and_model_a_is_refused() -> None:
+    """The control holds only in this form: attested IP scope with a standing disclosure.
+
+    - Model B (an operator attestation that a pinned IP serves only the listed hostnames) builds,
+      and every report that carries it states that hostname scope is not technically enforced.
+    - Model A (TLS interception) is refused even when a holding attestation is present, so the
+      disclosure can never be skipped by choosing the other basis.
+    """
+    from app.services.results_service import ResultsService
+
+    built = build_real_request(_adapter(), _https_ctx())
+    assert built.backend_request.hostname_scope_basis is HostnameScopeBasis.ATTESTED_DEDICATED_IP
+    assert ha.NOTICE == "HTTPS hostname scope is not technically enforced; IP scope only"
+    notice = ResultsService._notice(simulated=False, attested=True)
+    assert notice is not None and ha.NOTICE in notice
+    fields = ResultsService._scope_fields(HostnameScopeBasis.ATTESTED_DEDICATED_IP.value)
+    assert fields["hostname_scope_notice"] == ha.NOTICE
+
+    with pytest.raises(RealRequestDenied) as exc:
+        build_real_request(
+            _adapter(), _https_ctx(hostname_scope_basis=HostnameScopeBasis.TLS_INTERCEPT)
+        )
+    assert exc.value.reason == "tls_intercept_unavailable"
+    with pytest.raises(RealRequestDenied) as exc:
+        build_real_request(_adapter(), _https_ctx(attestation=None))
+    assert exc.value.reason == "attestation_missing"
