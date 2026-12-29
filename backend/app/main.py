@@ -40,6 +40,7 @@ from app.services.real_launch.factory import FencedLaunchService, build_real_lau
 from app.services.real_launch.gateway import GatewayRecord, RealLaunchGateway
 from app.services.real_launch.handoff import NoPlanner, NoSupervisor, RealLaunchHandoff
 from app.services.real_launch.heartbeat import GenerationSource, ReaperHeartbeat
+from app.services.real_launch.llm_broker import build_llm_lifecycle
 from app.services.real_launch.probe_install import install_http_probe
 from app.services.real_launch.reconcile import RealRunReconciler
 from app.services.real_launch.stop_port import ReaperStopPort
@@ -120,7 +121,11 @@ def create_app(
             resolved_settings.real_launch_config, transport=resolved_settings.transport
         )
         real_service = build_real_launch_service(
-            real_cfg, session_factory=resolved_db_manager.session_factory
+            real_cfg,
+            session_factory=resolved_db_manager.session_factory,
+            llm=build_llm_lifecycle(
+                resolved_settings, tool_llm_broker, resolved_db_manager.session_factory
+            ),
         )
 
     async def _lookup_execution(execution_id: str) -> GatewayRecord | None:
@@ -249,6 +254,9 @@ def create_app(
         egress = None if real_service is None else real_service.egress
         if egress is not None:
             await egress.close_all()  # nothing may keep listening for a stopped backend
+        llm_path = None if real_service is None else real_service.llm
+        if llm_path is not None:
+            await llm_path.close_all()  # every lease revoked, every broker socket stopped
         heartbeat_stop.set()
         if heartbeat_task is not None:
             await heartbeat_task

@@ -189,7 +189,13 @@ class BrokerRuntimeService:
 
     def revoke_execution(self, execution_id: str) -> int:
         self._extra_secrets_by_execution.pop(execution_id, None)
-        return self._broker.revoke_execution_tokens(execution_id)
+        revoked = self._broker.revoke_execution_tokens(execution_id)
+        # A dispatcher that tracks in-flight upstream calls cancels this execution's calls and
+        # refuses later ones, so a revoked run cannot finish a call it already started.
+        revoke_upstream = getattr(self._dispatcher, "revoke_execution", None)
+        if callable(revoke_upstream):
+            revoke_upstream(execution_id)
+        return revoked
 
     async def handle_request(
         self,

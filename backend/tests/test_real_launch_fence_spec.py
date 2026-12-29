@@ -347,7 +347,7 @@ def fence_facts(env: Env, **over: Any) -> RealFenceFacts:
 def test_fully_valid_real_fence_is_still_denied_by_the_domain_guard(env: Env) -> None:
     report = assess_real_fence(fence_facts(env), readiness=READY)
     assert report.real == ()  # every real-specific layer passed
-    assert R_REAL_NOT_SUPPORTED in report.domain and R_CONTROLS_UNMET in report.domain
+    assert R_REAL_NOT_SUPPORTED in report.domain and R_CONTROLS_UNMET not in report.domain
     assert not report.allowed and report.spec is None
     assert "domain:" + R_REAL_NOT_SUPPORTED in report.reasons
 

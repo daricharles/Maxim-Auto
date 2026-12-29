@@ -276,10 +276,11 @@ def test_the_factory_builds_a_service_that_keeps_real_denied(tmp_path: Path) -> 
         pin_root_uid=os.getuid(),
     )
     assert isinstance(svc, FencedLaunchService)
-    # The clamp comes from the real controls manifest: most flags are False, so real is clamped off.
-    assert not all(REAL_REQUIRED_CONTROLS.values())
+    # The clamp comes from the real controls manifest: all 23 flags are True (Item 2), so the clamp
+    # no longer denies; with no peer listening the verdict is still not ready.
+    assert all(REAL_REQUIRED_CONTROLS.values())
     verdict = run(svc._runtime.readiness())
-    assert not verdict.ready and "controls_unmet" in verdict.reasons
+    assert not verdict.ready and "controls_unmet" not in verdict.reasons
     # Building contacted no peer: the sockets were never created.
     assert not (tmp_path / "broker.sock").exists() and not (tmp_path / "reaper.sock").exists()
     assert stat.S_ISREG(os.stat(tmp_path / "k1").st_mode)

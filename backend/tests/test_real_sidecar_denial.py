@@ -106,5 +106,5 @@ def test_no_deployment_file_can_enable_sidecars() -> None:
 
 def test_the_control_is_true_only_because_these_denials_exist() -> None:
     assert REAL_REQUIRED_CONTROLS["C-SIDECAR"] is True
-    # C-SIDECAR flipped on the strength of these denials; C-LLMBROKER is the one still False
-    assert [k for k, v in REAL_REQUIRED_CONTROLS.items() if not v] == ["C-LLMBROKER"]
+    # C-SIDECAR flipped on the strength of these denials; every control is True since Item 2
+    assert [k for k, v in REAL_REQUIRED_CONTROLS.items() if not v] == []

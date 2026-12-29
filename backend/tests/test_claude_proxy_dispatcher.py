@@ -402,7 +402,7 @@ def test_settings_build_the_dispatcher_and_nothing_is_dispatched_when_unset() ->
     assert Settings(_env_file=None, llm_proxy_url=URL).safe_summary()["llm_proxy_configured"]
 
 
-def test_the_dispatcher_is_not_reached_from_the_live_launch_path() -> None:
+def test_only_the_real_launch_llm_lifecycle_constructs_the_dispatcher() -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent / "app"
@@ -412,4 +412,4 @@ def test_the_dispatcher_is_not_reached_from_the_live_launch_path() -> None:
         if "claude_proxy_dispatcher" in p.read_text(encoding="utf-8")
         and p.name != "claude_proxy_dispatcher.py"
     ]
-    assert users == []  # Item 2 wires it; until then no production code constructs it
+    assert users == ["services/real_launch/llm_broker.py"]  # the one production construction site

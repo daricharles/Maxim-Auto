@@ -28,13 +28,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.domain.llm import BrokerTokenLease, LLMProviderLocality, LLMProviderRecord
+from app.repositories.environment_repository import SQLAlchemyLLMProviderRepository
 from app.services.llm_manager.broker_runtime import (
     BrokerRuntimeService,
     ExecutionBrokerUdsServer,
     format_broker_bearer_token,
 )
+from app.services.llm_manager.claude_proxy_dispatcher import dispatcher_from_settings
 from app.services.llm_manager.tool_broker import ToolLLMBroker
 from app.services.real_launch.builder import LLM_AUTH, LLM_SOCKET, LlmGrant
 from app.services.real_launch.content_source import ContentUnavailable
@@ -189,7 +194,7 @@ class LlmBrokerLifecycle:
         held = self._held.pop(execution_id, None)
         if self._release is not None:
             self._release(execution_id)  # a bound socket that never listened
-        self.broker.revoke_execution_tokens(execution_id)
+        self.service.revoke_execution(execution_id)  # leases, then the upstream dispatcher's calls
         if held is None:
             return
         held.server.revoke()
@@ -201,3 +206,31 @@ class LlmBrokerLifecycle:
     async def close_all(self) -> None:
         for execution_id in tuple(self._held):
             await self.teardown(execution_id)
+
+
+def build_llm_lifecycle(
+    settings: Settings,
+    broker: ToolLLMBroker,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> LlmBrokerLifecycle | None:
+    """The production lifecycle, or ``None`` when no claude-proxy is configured (fail closed).
+
+    ``None`` leaves the pipeline on its ``llm_not_configured`` refusal: a run that needs a model
+    is denied, and nothing falls back to another provider. The engagement has no persisted
+    data-sharing consent yet, so the consent lookup answers ``no`` and an external provider is
+    refused; only a provider recorded as local can be served. A misconfigured proxy raises
+    ``DispatcherConfigError`` and stops startup.
+    """
+    dispatcher = dispatcher_from_settings(settings)
+    if dispatcher is None:
+        return None
+
+    async def provider(provider_id: str) -> LLMProviderRecord | None:
+        async with session_factory() as session:
+            return await SQLAlchemyLLMProviderRepository(session).get_by_id(provider_id)
+
+    async def no_consent(_execution_id: str) -> bool:
+        return False
+
+    service = BrokerRuntimeService(broker=broker, dispatcher=dispatcher)
+    return LlmBrokerLifecycle(broker=broker, service=service, provider=provider, consent=no_consent)

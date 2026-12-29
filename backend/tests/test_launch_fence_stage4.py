@@ -302,7 +302,8 @@ def test_real_is_denied_at_the_fence_whatever_the_facts() -> None:
         engagement_permitted_classes=(S, R),
     )
     reasons = _denied(facts)
-    assert {R_REAL_NOT_SUPPORTED, R_CONTROLS_UNMET, "execution_class_not_eligible"} <= set(reasons)
+    assert {R_REAL_NOT_SUPPORTED, "execution_class_not_eligible"} <= set(reasons)
+    assert R_CONTROLS_UNMET not in reasons  # the manifest is satisfied; other gates still deny
 
 
 def test_the_final_spec_cannot_add_anything_to_the_request() -> None:

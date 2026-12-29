@@ -58,7 +58,7 @@ def test_everything_ready_is_still_denied_by_the_evaluator() -> None:
     assert report.readiness == () and report.request == ()
     assert not report.allowed
     assert R_REAL_NOT_SUPPORTED in report.evaluation
-    assert R_CONTROLS_UNMET in report.evaluation
+    assert R_CONTROLS_UNMET not in report.evaluation  # manifest satisfied; the guard still denies
     assert report.bundle is not None  # the request itself was expressible
 
 
@@ -104,6 +104,7 @@ _WIRING_ALLOWED = {
     "app.services.real_launch.gateway",
     "app.services.real_launch.handoff",
     "app.services.real_launch.heartbeat",
+    "app.services.real_launch.llm_broker",
     "app.services.real_launch.probe_install",
     "app.services.real_launch.reconcile",
     "app.services.real_launch.stop_port",
@@ -132,8 +133,8 @@ def test_nothing_in_the_live_path_reaches_real_launch() -> None:
             assert not any(m.startswith("app.services.real_launch") for m in mods), path
 
 
-def test_controls_are_still_unmet() -> None:
-    assert cm.real_controls_satisfied() is False
+def test_every_control_is_met_and_the_other_gates_still_deny() -> None:
+    assert cm.real_controls_satisfied() is True
 
 
 def test_combine_requires_every_layer() -> None:

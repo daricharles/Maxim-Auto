@@ -227,7 +227,7 @@ async def test_production_guards_stop_at_prelaunch_and_contact_no_peer(w: World)
     assert not out.started and out.stage is Stage.PRELAUNCH
     # every fact is present, so what denies is the guard itself, not missing input
     assert f"evaluation:{R_REAL_NOT_SUPPORTED}" in out.reasons
-    assert f"evaluation:{R_CONTROLS_UNMET}" in out.reasons
+    assert f"evaluation:{R_CONTROLS_UNMET}" not in out.reasons  # manifest satisfied (Item 2)
     assert not any("missing_fact" in r for r in out.reasons)
     assert w.rt.log == [] and w.rec.calls == 0
 

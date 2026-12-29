@@ -5,10 +5,10 @@ and reaper clients, the backend record signer (K1), the K2 receipt pin, the read
 live readiness, the entry-evidence source, the durable fence recorder, the lab-flag reader and the
 boot clock. It **wires; it never grants**:
 
-* the startup clamp is built from the real controls manifest, whose flags are all ``False``, so
-  ``real`` stays clamped off (``controls_unmet``) for the life of the process;
-* the prelaunch and fence evaluators keep their ``real`` guards, so a pass stops at ``prelaunch``
-  and contacts no peer;
+* the startup clamp is built from the real controls manifest (all 23 flags are ``True`` since
+  ADR-020 §31), which is necessary but not sufficient;
+* the prelaunch and fence evaluators keep their ``real`` guards (``real_launch_not_supported``),
+  so a pass stops at ``prelaunch`` and contacts no peer;
 * nothing here sets ``accepted_classes`` (the reaper owns that) and nothing here touches the
   simulation path or ``MockExecutionAdapter``.
 
@@ -406,7 +406,11 @@ def build_real_launch_service(
     pin_root_uid: int = 0,
     llm: LlmBrokerLifecycle | None = None,
 ) -> FencedLaunchService:
-    """Build the service or raise ``RealLaunchConfigError``. Contacts no peer."""
+    """Build the service or raise ``RealLaunchConfigError``. Contacts no peer.
+
+    ``llm`` is the production LLM lifecycle from ``build_llm_lifecycle`` (``None`` when no
+    claude-proxy is configured: a run that needs a model is then refused, never given another).
+    """
     _validate(cfg)
     try:
         k2 = load_pin(
@@ -424,7 +428,7 @@ def build_real_launch_service(
     reaper = ReaperBackendClient(UdsRpc(cfg.reaper_socket), expected_epoch=cfg.expected_epoch)
     clamp = StartupClamp(
         StartupInputs(
-            controls_satisfied=real_controls_satisfied(),  # all flags False: clamps real off
+            controls_satisfied=real_controls_satisfied(),  # code-owned; other gates still deny
             transport=cfg.transport,
             broker_configured=True,
             reaper_configured=True,

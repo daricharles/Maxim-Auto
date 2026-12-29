@@ -376,11 +376,13 @@ def test_startup_clamp_is_sticky_and_skips_peers(over: dict[str, Any], reason: s
 # ------------------------------------------------------------------ guards
 
 
-def test_real_is_still_denied_by_the_evaluator_and_manifest() -> None:
+def test_real_is_still_denied_by_the_evaluator_though_the_manifest_is_satisfied() -> None:
     from app.domain import controls_manifest as cm
+    from app.domain.launch_decision import R_REAL_NOT_SUPPORTED
 
-    assert cm.real_controls_satisfied() is False
-    assert not all(cm.REAL_REQUIRED_CONTROLS.values())
+    assert cm.real_controls_satisfied() is True
+    assert all(cm.REAL_REQUIRED_CONTROLS.values())
+    assert R_REAL_NOT_SUPPORTED == "real_launch_not_supported"  # the evaluator guard remains
 
 
 def test_isolation_of_protocol_packages() -> None:

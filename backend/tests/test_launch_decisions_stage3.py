@@ -124,12 +124,12 @@ def _reasons(facts: PrelaunchFacts) -> tuple[str, ...]:
 # --- controls manifest ------------------------------------------------------------------
 
 
-def test_real_is_never_satisfied_while_any_control_is_false() -> None:
-    # Item 6: every control with named evidence is True; C-LLMBROKER waits for the production
-    # claude-proxy upstream dispatcher. The gate is all-or-nothing, so real stays denied.
-    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if not v} == {"C-LLMBROKER"}
-    assert not real_controls_satisfied()
-    assert unmet_real_controls() == ("C-LLMBROKER",)
+def test_every_control_is_true_and_real_is_still_denied_by_the_other_gates() -> None:
+    # Item 2: C-LLMBROKER flipped with the production dispatcher, so all 23 are True. The manifest
+    # is necessary, not sufficient: the launch decision still answers real_launch_not_supported.
+    assert {k for k, v in REAL_REQUIRED_CONTROLS.items() if not v} == set()
+    assert real_controls_satisfied()
+    assert unmet_real_controls() == ()
     assert len(controls_manifest_hash()) == 64
     with pytest.raises(TypeError):
         REAL_REQUIRED_CONTROLS["C-FENCE"] = True  # type: ignore[index]
@@ -260,7 +260,7 @@ def test_real_is_denied_regardless_of_permissions_settings_or_facts() -> None:
     reasons = _reasons(facts)
     assert "execution_class_not_eligible" in reasons
     assert R_REAL_NOT_SUPPORTED in reasons
-    assert R_CONTROLS_UNMET in reasons
+    assert R_CONTROLS_UNMET not in reasons  # all 23 controls are True (Item 2); real stays denied
     assert R_NETWORK_NOT_NONE not in reasons  # that rule is for simulation only
 
 

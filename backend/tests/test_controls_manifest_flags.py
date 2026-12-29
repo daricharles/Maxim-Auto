@@ -190,6 +190,46 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
         ("test_real_sidecar_denial", "test_the_broker_refuses_a_sidecar_container_by_default"),
         ("test_real_sidecar_denial", "test_no_deployment_file_can_enable_sidecars"),
     ),
+    "C-LLMBROKER": (
+        # Lease issued and revoked (with a proof), mounted as llm.sock/llm.auth, revoked on every
+        # exit before teardown continues, and the claude-proxy dispatcher revoked with it.
+        (
+            "test_real_launch_llm_broker",
+            "test_reserve_issues_one_lease_and_serves_it_as_the_llm_auth_entry",
+        ),
+        (
+            "test_real_launch_llm_broker",
+            "test_a_revoke_that_does_not_take_effect_denies_the_launch",
+        ),
+        (
+            "test_real_launch_llm_broker",
+            "test_the_lease_is_reserved_before_provisioning_and_activated_just_before_start",
+        ),
+        (
+            "test_real_launch_llm_broker",
+            "test_every_stop_after_provisioning_tears_the_broker_down",
+        ),
+        (
+            "test_real_launch_llm_broker",
+            "test_finish_revokes_the_broker_before_the_credentials_and_only_once_the_scan_stopped",
+        ),
+        (
+            "test_real_launch_llm_production",
+            "test_teardown_cancels_an_inflight_upstream_call_and_refuses_later_ones",
+        ),
+        (
+            "test_real_launch_llm_production",
+            "test_finish_revokes_the_dispatcher_before_the_credentials_are_reported",
+        ),
+        (
+            "test_real_launch_llm_production",
+            "test_a_run_that_needs_a_model_is_refused_when_no_proxy_is_configured",
+        ),
+        (
+            "test_claude_proxy_dispatcher",
+            "test_a_transport_timeout_is_a_timeout_error_and_is_not_retried",
+        ),
+    ),
     "C-HTTPS-SCOPE": (
         # Model B accepted by the owner for this gate, Model A refused (ADR-020 section 26).
         (
@@ -222,9 +262,7 @@ EVIDENCE: dict[str, tuple[Ref, ...]] = {
 
 # Controls whose implementation is still owed (ADR-020 section 23). They have no evidence yet and
 # must stay False until the change that lands them adds it and moves them into EVIDENCE.
-PENDING: dict[str, str] = {
-    "C-LLMBROKER": "issue, mount and revoke wired into the real-launch pipeline (decision 3)",
-}
+PENDING: dict[str, str] = {}
 
 
 def _test_functions(module: str) -> set[str]:

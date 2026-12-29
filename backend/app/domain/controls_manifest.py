@@ -1,6 +1,6 @@
 """Static controls manifest (ADR-020 section 9). Code-owned, never configuration.
 
-Every flag that a `real` launch requires starts `False` and flips only in the change that
+Every flag that a `real` launch requires started `False` and flipped only in the change that
 lands the control together with its tests (tests/test_controls_manifest_flags.py names them).
 Nothing here is read from settings, the environment, an engagement or a caller, so no
 configuration can switch `real` on.
@@ -8,9 +8,11 @@ configuration can switch `real` on.
 `C-SIDECAR` is True because no sidecar can be launched as `real` at all (ADR-020 §25): the
 builder, the planners and the broker each refuse it, and a test proves every layer.
 
-Every control except `C-LLMBROKER` is True. `C-LLMBROKER` stays False until the production
-claude-proxy upstream dispatcher exists, so `real_controls_satisfied()` is False and `real` stays
-denied end to end. There is no adapter-scoped bypass of this all-or-nothing gate.
+Every control is True. `C-LLMBROKER` flipped with the production claude-proxy dispatcher wired
+into the real-launch lifecycle (ADR-020 §31). The manifest is necessary, not sufficient: the
+prelaunch/fence evaluators still answer `real_launch_not_supported`, the worker permit reads
+`ELIGIBLE_EXECUTION_CLASSES`, and the shipped reaper `accepted_classes` is empty. There is no
+adapter-scoped bypass of this all-or-nothing gate.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ REAL_REQUIRED_CONTROLS: MappingProxyType[str, bool] = MappingProxyType(
         "C-EGRESS": True,
         "C-HTTPS-SCOPE": True,
         "C-UDS": True,
-        "C-LLMBROKER": False,
+        "C-LLMBROKER": True,
         "C-SIDECAR": True,
         "C-IMAGE": True,
         "C-REAPER": True,
